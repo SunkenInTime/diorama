@@ -119,6 +119,7 @@ final class SharedDrawingsTest {
 			// A Diorama that takes it off anyway (an old or changed one) gets it back: the server decides.
 			context.runOnClient(mc -> ServerDrawings.remove(find(border)));
 			waitFor(context, () -> find(border) != null, 400, "the server to put back " + OTHER + "'s border after I removed it without the right", wrong);
+			expect(wrong, read(file).contains(border.toString()), "the server's file lost " + OTHER + "'s border after I removed it without the right");
 
 			// The pen with Shared on: a stroke across the middle, drawn with the mouse.
 			click(context, widget(context, s -> s.drawMode().shareButton()));
@@ -139,6 +140,7 @@ final class SharedDrawingsTest {
 			expect(wrong, sent != null && context.computeOnClient(mc -> DrawingStore.get().in(OVERWORLD).size() == ownBefore
 					&& DrawingStore.get().in(OVERWORLD).stream().noneMatch(d -> d.id.equals(sent.id))),
 				"my own copy of the shared stroke is still among my drawings");
+			expect(wrong, sent != null && read(file).contains(sent.id.toString()), "my shared stroke came back before the server's file had it");
 			moveTo(context, 800, 10);
 			context.waitTicks(3);
 			context.takeScreenshot("shared-drawings-03-shared-stroke");
@@ -155,11 +157,13 @@ final class SharedDrawingsTest {
 				choose(context, "Stop sharing");
 				waitFor(context, () -> find(sent.id) == null && DrawingStore.get().in(OVERWORLD).stream().anyMatch(d -> d.id.equals(sent.id)), 400,
 					"Stop sharing to make my stroke my own again", wrong);
+				waitFor(context, () -> !read(file).contains(sent.id.toString()), 400, "the server's file to drop the stroke I stopped sharing", wrong);
 				List<String> onOwn = menuOn(context, sent.id);
 				expect(wrong, onOwn.contains("Share drawing") && onOwn.stream().noneMatch(label -> label.startsWith("Shared by")), "the menu on my own stroke has " + onOwn);
 				choose(context, "Share drawing");
 				waitFor(context, () -> find(sent.id) != null && DrawingStore.get().in(OVERWORLD).stream().noneMatch(d -> d.id.equals(sent.id)), 400,
 					"Share drawing to share my stroke again", wrong);
+				expect(wrong, read(file).contains(sent.id.toString()), "the server's file hasn't the stroke shared again");
 				context.setScreen(() -> null);
 			}
 
@@ -177,11 +181,26 @@ final class SharedDrawingsTest {
 				}
 			}
 
+			// Dying makes the game a new player object on the same connection: sharing still works after.
+			server.command("kill " + me);
+			context.waitFor(mc -> mc.player != null && mc.player.isDeadOrDying(), 400);
+			context.runOnClient(mc -> mc.player.respawn());
+			context.waitFor(mc -> mc.player != null && mc.player.isAlive() && !(mc.gui.screen() instanceof net.minecraft.client.gui.screens.DeathScreen), 400);
+			context.waitTicks(20);
+			UUID respawned = context.computeOnClient(mc -> {
+				Drawing note = new Drawing(Drawing.Kind.NOTE, OVERWORLD, 0xFFFFFFFF,
+					new double[] {Projection.u(-SIDE / 2.0, -SIDE / 2.0), Projection.v(-SIDE / 2.0, 64, -SIDE / 2.0)}, "After respawning");
+				DrawingStore.get().add(note);
+				ServerDrawings.share(note);
+				return note.id;
+			});
+			waitFor(context, () -> find(respawned) != null, 400, "a share after respawning to come back from the server", wrong);
+
 			// An operator erases anyone's.
 			server.command("op " + me);
 			context.waitTicks(40);
 			context.runOnClient(mc -> ServerDrawings.remove(find(border)));
-			context.waitTicks(200);
+			waitFor(context, () -> !read(file).contains(border.toString()), 400, "the server's file to drop " + OTHER + "'s border an operator erased", wrong);
 			expect(wrong, context.computeOnClient(mc -> find(border) == null), "an operator couldn't erase " + OTHER + "'s border");
 			RealServer.leave(context);
 		}

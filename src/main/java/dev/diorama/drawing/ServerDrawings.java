@@ -36,6 +36,10 @@ public final class ServerDrawings {
 	private static final Map<UUID, Drawing> shared = new LinkedHashMap<>();
 	/** Drawings asked to be shared, until the server says yes or no. */
 	private static final Set<UUID> pending = new HashSet<>();
+	/** The player's own drawings now shared, whose own copy goes once their world's drawings are open. */
+	private static final Set<UUID> moved = new HashSet<>();
+	/** Whether what's drawn next is shared: off on each server until the player turns it on there. */
+	private static boolean shareNew;
 	private static @Nullable Component said;
 	private static long saidAt;
 
@@ -45,6 +49,15 @@ public final class ServerDrawings {
 	/** Whether the server shares drawings. */
 	public static boolean available() {
 		return available;
+	}
+
+	/** Whether what's drawn next is shared, where the server lets the player share. */
+	public static boolean shareNew() {
+		return shareNew && canShare();
+	}
+
+	static void shareNew(boolean on) {
+		shareNew = on;
 	}
 
 	/** Whether the player can share drawings here. */
@@ -90,32 +103,29 @@ public final class ServerDrawings {
 	}
 
 	/**
-	 * Asks the server to share one of the player's own drawings. It stays theirs until the server
-	 * sends it back. A pen stroke with more points than a shared one can have is thinned to fit.
+	 * Asks the server to share one of the player's own drawings. It stays theirs, as drawn, until the
+	 * server sends it back. A pen stroke with more points than a shared one can have is shared thinned.
 	 */
 	public static void share(Drawing drawing) {
 		if (!canShare()) {
 			return;
 		}
+		double[] points = drawing.points;
 		if (drawing.pointCount() > SharedDrawings.MAX_POINTS) {
-			List<double[]> points = new ArrayList<>();
-			for (int i = 0; i + 1 < drawing.points.length; i += 2) {
-				points.add(new double[] {drawing.points[i], drawing.points[i + 1]});
+			List<double[]> list = new ArrayList<>();
+			for (int i = 0; i + 1 < points.length; i += 2) {
+				list.add(new double[] {points[i], points[i + 1]});
 			}
 			double tolerance = 0.25;
-			double[] thinned = drawing.points;
-			while (thinned.length / 2 > SharedDrawings.MAX_POINTS) {
-				thinned = DrawMode.thin(points, tolerance);
+			while (points.length / 2 > SharedDrawings.MAX_POINTS) {
+				points = DrawMode.thin(list, tolerance);
 				tolerance *= 2;
-			}
-			drawing.points(thinned);
-			DrawingStore store = DrawingStore.get();
-			if (store != null) {
-				store.saveNow();
 			}
 		}
 		pending.add(drawing.id);
-		ShareProtocol.sendToServer(SharedDrawings.ask(entry(drawing), null, null));
+		SharedDrawings.Entry entry = entry(drawing);
+		ShareProtocol.sendToServer(SharedDrawings.ask(new SharedDrawings.Entry(entry.id(), entry.owner(), entry.ownerName(), entry.kind(), entry.dimension(),
+			entry.color(), entry.turns(), entry.text(), points), null, null));
 	}
 
 	/**
@@ -177,8 +187,8 @@ public final class ServerDrawings {
 			}
 			switch (kind) {
 				case SharedDrawings.ADD -> {
+					boolean joining = in.readBoolean();
 					int count = in.readInt();
-					Set<UUID> ids = new HashSet<>();
 					for (int i = 0; i < count; i++) {
 						Drawing drawing = drawing(SharedDrawings.read(in, true));
 						Drawing known = shared.get(drawing.id);
@@ -188,13 +198,16 @@ public final class ServerDrawings {
 						} else {
 							shared.put(drawing.id, drawing);
 						}
-						pending.remove(drawing.id);
-						ids.add(drawing.id);
+						// The player's own copy goes only when this answers their share, or when, as they
+						// join, it's theirs: a share answered after they left. Not one they took back and
+						// then put back with undo before the answer came.
+						if (pending.remove(drawing.id) || joining && mine(drawing)) {
+							moved.add(drawing.id);
+						}
 					}
 					DrawingStore store = DrawingStore.get();
 					if (store != null) {
-						// Shared now: the player's own copy goes.
-						store.forget(ids);
+						settle(store);
 					}
 				}
 				case SharedDrawings.REMOVE -> {
@@ -230,9 +243,19 @@ public final class ServerDrawings {
 		}
 	}
 
+	/** Lets go of the player's own copies of drawings now shared, once their world's drawings are open. */
+	static void settle(DrawingStore store) {
+		if (!moved.isEmpty()) {
+			store.forget(moved);
+			moved.clear();
+		}
+	}
+
 	/** Left the server, or a network moved the player to another of its servers: the server's drawings go. */
 	public static void clear() {
 		available = false;
+		shareNew = false;
+		moved.clear();
 		canShare = false;
 		canEraseAny = false;
 		shared.clear();

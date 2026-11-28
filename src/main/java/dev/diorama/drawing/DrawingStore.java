@@ -135,6 +135,7 @@ public final class DrawingStore {
 	 * as shared shows once, as shared.
 	 */
 	public List<Drawing> shown(String dimension) {
+		ServerDrawings.settle(this);
 		List<Drawing> out = ServerDrawings.in(dimension);
 		for (Drawing drawing : this.drawings) {
 			if (drawing.dimension.equals(dimension) && !ServerDrawings.sharedId(drawing.id)) {
@@ -156,11 +157,6 @@ public final class DrawingStore {
 		if (removed) {
 			this.save();
 		}
-	}
-
-	/** Saves a change made to a drawing in place. */
-	void saveNow() {
-		this.save();
 	}
 
 	public List<Drawing> all() {
@@ -186,9 +182,17 @@ public final class DrawingStore {
 		this.save();
 	}
 
-	/** Removes a drawing; returns where it was in the order, or -1 if it wasn't here. */
+	/**
+	 * Removes a drawing, or the player's own one with its ID (Stop sharing makes a new copy of a
+	 * drawing undo still holds); returns where it was in the order, or -1 if it wasn't here.
+	 */
 	public int remove(Drawing drawing) {
 		int index = this.drawings.indexOf(drawing);
+		for (int i = 0; index < 0 && i < this.drawings.size(); i++) {
+			if (this.drawings.get(i).id.equals(drawing.id)) {
+				index = i;
+			}
+		}
 		if (index >= 0) {
 			this.drawings.remove(index);
 			this.save();

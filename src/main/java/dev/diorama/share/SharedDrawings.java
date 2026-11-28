@@ -45,7 +45,10 @@ import org.jspecify.annotations.Nullable;
  * can erase it, and so can operators; no one else can. {@code share-drawings} in
  * {@code config/diorama-server.properties} says who can share: everyone (the default), operators
  * only, or no one. Each player can share {@link #PER_PLAYER} drawings, the server keeps
- * {@link #MOST}, and changes come at most {@link #RATE} a second, a burst of {@link #BURST}.
+ * {@link #MOST} with {@link #MOST_POINTS} points between them, and shares come at most
+ * {@link #RATE} a second, a burst of {@link #BURST}. A drawing counts as shared once it's in the
+ * file: only then does the server send it to anyone, its owner included, whose Diorama then lets
+ * its own copy go.
  *
  * <p>Only dedicated servers share drawings, as only they share the map. Loads on a dedicated
  * server, so nothing here may name a client class; the client's half is
@@ -56,8 +59,9 @@ import org.jspecify.annotations.Nullable;
  * <ul>
  *   <li>{@link #HELLO}, server to client, as the player joins: {@link #VERSION} as a short, whether
  *   the player can share drawings, and whether they can erase anyone's.</li>
- *   <li>{@link #ADD}, server to client: a count, then that many drawings ({@link #write} with the
- *   owner); every one as the player joins, then each one shared or changed. Client to server: one
+ *   <li>{@link #ADD}, server to client: whether these are the ones sent as the player joins, a
+ *   count, then that many drawings ({@link #write} with the owner); every one as the player joins,
+ *   then each one shared or changed, once it's saved. Client to server: one
  *   drawing without its owner, then whether an owner follows, and if so their UUID and name: a
  *   drawing erased and put back with undo keeps whoever drew it.</li>
  *   <li>{@link #REMOVE}, both ways: a drawing's UUID.</li>
@@ -95,13 +99,18 @@ public final class SharedDrawings {
 	/** The most the server keeps. */
 	public static final int MOST = 5000;
 	/**
+	 * The most points between them: about 8 MB as a player joins, and what the map draws each frame
+	 * stays small, however detailed the borders.
+	 */
+	public static final int MOST_POINTS = 500_000;
+	/**
 	 * The most points a shared drawing has: at 16 bytes a point it fits in a message to the server,
 	 * whose limit is 32 KB. The client thins a longer pen stroke to fit.
 	 */
 	public static final int MAX_POINTS = 1500;
 	/** As long as a note can be typed. */
 	public static final int NOTE_LENGTH = 60;
-	/** Changes a player can make each second, once a burst is spent: enough for an eraser drag. */
+	/** Shares a player can make each second, once a burst is spent; erasing their own costs nothing. */
 	private static final double RATE = 4;
 	private static final double BURST = 60;
 	/** Drawings in one message to a client, well under the game's 1 MB. */
@@ -126,14 +135,29 @@ public final class SharedDrawings {
 	public record Entry(UUID id, UUID owner, String ownerName, int kind, String dimension, int color, int turns, String text, double[] points) {
 	}
 
-	/** One player's Diorama, listening: the player as they joined, and their allowance for changes. */
+	/**
+	 * One player's Diorama, listening, and their allowance for shares. By their connection: the game
+	 * makes a new player object when they respawn, on the same connection.
+	 */
 	private static final class Listener {
-		final ServerPlayer player;
+		final Object connection;
+		ServerPlayer player;
 		double allowance = BURST;
 		long refilledAt = System.nanoTime();
 
 		Listener(ServerPlayer player) {
+			this.connection = player.connection;
 			this.player = player;
+		}
+
+		/** The player as they are now, if still on this connection; null once they've left. */
+		@Nullable ServerPlayer current(MinecraftServer server) {
+			ServerPlayer now = server.getPlayerList().getPlayer(this.player.getUUID());
+			if (now == null || now.connection != this.connection) {
+				return null;
+			}
+			this.player = now;
+			return now;
 		}
 
 		boolean spend() {
@@ -160,8 +184,13 @@ public final class SharedDrawings {
 		thread.setDaemon(true);
 		return thread;
 	});
-	/** Counts changes, so a write that a newer one follows can be skipped. */
-	private final java.util.concurrent.atomic.AtomicLong changes = new java.util.concurrent.atomic.AtomicLong();
+	/** What to do once each change is in the file, or couldn't be written; guarded by itself. */
+	private final List<Saved> waiting = new ArrayList<>();
+	/** Counts changes, so a write that a newer one follows can be skipped; guarded by {@link #waiting}. */
+	private long changes;
+
+	private record Saved(Runnable written, Runnable failed) {
+	}
 
 	private SharedDrawings(MinecraftServer server, Who who, Path file) {
 		this.server = server;
@@ -203,7 +232,7 @@ public final class SharedDrawings {
 			return;
 		}
 		// Players who left go as others join, so a server where no one draws doesn't keep them.
-		shared.listeners.values().removeIf(l -> l.player.hasDisconnected());
+		shared.listeners.values().removeIf(l -> l.current(shared.server) == null);
 		shared.listeners.put(player.getUUID(), new Listener(player));
 		boolean op = op(player);
 		ShareProtocol.send(player, message(HELLO, out -> {
@@ -230,9 +259,10 @@ public final class SharedDrawings {
 			return;
 		}
 		Listener listener = shared.listeners.get(player.getUUID());
-		if (listener == null || listener.player != player) {
+		if (listener == null || listener.connection != player.connection) {
 			return;
 		}
+		listener.player = player;
 		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
 			in.readUnsignedByte();
 			in.readUTF();
@@ -270,25 +300,52 @@ public final class SharedDrawings {
 			why = NOT_YOURS;
 		} else if (existing == null && !op && this.drawings.values().stream().filter(d -> d.owner().equals(player.getUUID())).count() >= PER_PLAYER) {
 			why = YOUR_LIMIT;
-		} else if (existing == null && this.drawings.size() >= MOST) {
+		} else if (existing == null && (this.drawings.size() >= MOST
+			|| this.drawings.values().stream().mapToInt(d -> d.points().length / 2).sum() + asked.points().length / 2 > MOST_POINTS)) {
 			why = FULL;
 		}
 		if (why >= 0) {
-			int reason = why;
-			ShareProtocol.send(player, message(REFUSED, out -> {
-				out.writeLong(asked.id().getMostSignificantBits());
-				out.writeLong(asked.id().getLeastSignificantBits());
-				out.writeByte(reason);
-			}));
+			refuse(player, asked.id(), why);
 			return;
 		}
 		UUID keptOwner = existing != null ? existing.owner() : owner != null ? owner : player.getUUID();
-		String keptName = existing != null ? existing.ownerName() : owner != null && ownerName != null ? ownerName : player.getName().getString();
+		// A name only an operator's undo names: everyone else's drawings carry their own.
+		String keptName = existing != null ? existing.ownerName()
+			: !keptOwner.equals(player.getUUID()) && ownerName != null ? ownerName : player.getName().getString();
 		Entry entry = new Entry(asked.id(), keptOwner, keptName, asked.kind(), asked.dimension(), 0xFF000000 | asked.color(), Math.floorMod(asked.turns(), 4),
 			asked.text().strip(), asked.points());
 		this.drawings.put(entry.id(), entry);
-		this.broadcast(adds(List.of(entry)));
-		this.save();
+		this.save(() -> this.broadcast(adds(List.of(entry), false)), () -> {
+			// Not in the file: no one has it, and its owner's Diorama keeps its own copy.
+			if (this.drawings.get(entry.id()) == entry) {
+				if (existing != null) {
+					this.drawings.put(entry.id(), existing);
+				} else {
+					this.drawings.remove(entry.id());
+				}
+			}
+			ServerPlayer now = listener.current(this.server);
+			if (now != null) {
+				refuse(now, entry.id(), BAD);
+			}
+			// One who joined meanwhile was sent it.
+			this.broadcast(existing != null ? adds(List.of(existing), false) : removal(entry.id()));
+		});
+	}
+
+	private static void refuse(ServerPlayer player, UUID id, int why) {
+		ShareProtocol.send(player, message(REFUSED, out -> {
+			out.writeLong(id.getMostSignificantBits());
+			out.writeLong(id.getLeastSignificantBits());
+			out.writeByte(why);
+		}));
+	}
+
+	private static byte[] removal(UUID id) {
+		return message(REMOVE, out -> {
+			out.writeLong(id.getMostSignificantBits());
+			out.writeLong(id.getLeastSignificantBits());
+		});
 	}
 
 	private void remove(Listener listener, UUID id) {
@@ -298,17 +355,17 @@ public final class SharedDrawings {
 			return;
 		}
 		ServerPlayer player = listener.player;
-		if (!listener.spend() || !existing.owner().equals(player.getUUID()) && !op(player)) {
-			// Their Diorama took it off their map: it goes back.
-			ShareProtocol.send(player, adds(List.of(existing)));
+		if (!existing.owner().equals(player.getUUID()) && !op(player)) {
+			// Their Diorama took it off their map: it goes back, while they ask within their allowance.
+			if (listener.spend()) {
+				ShareProtocol.send(player, adds(List.of(existing), false));
+			}
 			return;
 		}
 		this.drawings.remove(id);
-		this.broadcast(message(REMOVE, out -> {
-			out.writeLong(id.getMostSignificantBits());
-			out.writeLong(id.getLeastSignificantBits());
-		}));
-		this.save();
+		byte[] removed = removal(id);
+		// Gone from memory either way: a file that can't be written keeps it until the next write.
+		this.save(() -> this.broadcast(removed), () -> this.broadcast(removed));
 	}
 
 	/** Whether a drawing has what its kind needs, and nothing a client couldn't have drawn. */
@@ -339,13 +396,13 @@ public final class SharedDrawings {
 			batch.add(entry);
 			bytes += 64 + entry.points().length * 8 + entry.text().length() * 3 + entry.dimension().length() + entry.ownerName().length();
 			if (bytes >= BATCH_BYTES) {
-				ShareProtocol.send(player, adds(batch));
+				ShareProtocol.send(player, adds(batch, true));
 				batch.clear();
 				bytes = 0;
 			}
 		}
 		if (!batch.isEmpty()) {
-			ShareProtocol.send(player, adds(batch));
+			ShareProtocol.send(player, adds(batch, true));
 		}
 	}
 
@@ -353,8 +410,8 @@ public final class SharedDrawings {
 	private void broadcast(byte[] data) {
 		Iterator<Listener> it = this.listeners.values().iterator();
 		while (it.hasNext()) {
-			ServerPlayer player = it.next().player;
-			if (player.hasDisconnected() || this.server.getPlayerList().getPlayer(player.getUUID()) != player) {
+			ServerPlayer player = it.next().current(this.server);
+			if (player == null) {
 				it.remove();
 				continue;
 			}
@@ -362,8 +419,9 @@ public final class SharedDrawings {
 		}
 	}
 
-	private static byte[] adds(List<Entry> entries) {
+	private static byte[] adds(List<Entry> entries, boolean joining) {
 		return message(ADD, out -> {
+			out.writeBoolean(joining);
 			out.writeInt(entries.size());
 			for (Entry entry : entries) {
 				write(out, entry, true);
@@ -530,24 +588,42 @@ public final class SharedDrawings {
 		}
 	}
 
-	/** Writes the drawings as they are now, off the server thread; a write a newer one follows is skipped. */
-	private void save() {
+	/**
+	 * Writes the drawings as they are now, off the server thread, then runs {@code written}, or
+	 * {@code failed} if the file couldn't be written, back on the server thread. A write a newer one
+	 * follows is skipped, and the newer one answers for both, in order.
+	 */
+	private void save(Runnable written, Runnable failed) {
 		List<Entry> now = new ArrayList<>(this.drawings.values());
-		long change = this.changes.incrementAndGet();
+		long change;
+		synchronized (this.waiting) {
+			change = ++this.changes;
+			this.waiting.add(new Saved(written, failed));
+		}
 		try {
 			this.saver.execute(() -> {
-				if (this.changes.get() != change) {
-					return;
+				List<Saved> done;
+				synchronized (this.waiting) {
+					if (this.changes != change) {
+						return;
+					}
+					done = new ArrayList<>(this.waiting);
+					this.waiting.clear();
 				}
+				boolean ok;
 				try {
 					Path temp = this.file.resolveSibling(FILE + ".tmp");
 					try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
 						GSON.toJson(now, writer);
 					}
 					Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+					ok = true;
 				} catch (IOException | RuntimeException e) {
+					ok = false;
 					Diorama.LOGGER.error("Couldn't save the shared drawings to {}", this.file, e);
 				}
+				boolean saved = ok;
+				this.server.execute(() -> done.forEach(s -> (saved ? s.written() : s.failed()).run()));
 			});
 		} catch (java.util.concurrent.RejectedExecutionException e) {
 			// The server is stopping.

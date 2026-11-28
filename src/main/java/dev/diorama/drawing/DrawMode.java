@@ -75,8 +75,6 @@ public final class DrawMode {
 	// The tool and colour stay picked for the rest of the session.
 	private static Tool tool = Tool.PEN;
 	private static int color = Waypoint.PALETTE[2];
-	/** Whether what's drawn next is shared on the server, where it can be: off until the player picks it. */
-	private static boolean shareNext;
 
 	private boolean active;
 	private final List<Button> toolButtons = new ArrayList<>();
@@ -163,11 +161,11 @@ public final class DrawMode {
 		this.shareButton = null;
 		if (ServerDrawings.canShare()) {
 			this.shareButton = Button.builder(Component.empty(), b -> {
-					shareNext = !shareNext;
+					ServerDrawings.shareNew(!ServerDrawings.shareNew());
 					this.shareTooltip();
 				})
 				.bounds(LEFT, y, BUTTON, BUTTON)
-				.createNarration(n -> Component.translatable(shareNext ? "diorama.draw.shared.on" : "diorama.draw.shared.off"))
+				.createNarration(n -> Component.translatable(ServerDrawings.shareNew() ? "diorama.draw.shared.on" : "diorama.draw.shared.off"))
 				.build();
 			this.shareTooltip();
 			add.accept(this.shareButton);
@@ -191,7 +189,7 @@ public final class DrawMode {
 
 	private void shareTooltip() {
 		if (this.shareButton != null) {
-			this.shareButton.setTooltip(Tooltip.create(Component.translatable(shareNext ? "diorama.draw.shared.on" : "diorama.draw.shared.off")));
+			this.shareButton.setTooltip(Tooltip.create(Component.translatable(ServerDrawings.shareNew() ? "diorama.draw.shared.on" : "diorama.draw.shared.off")));
 		}
 	}
 
@@ -587,7 +585,7 @@ public final class DrawMode {
 			return;
 		}
 		store.add(drawing);
-		if (shareNext && ServerDrawings.canShare()) {
+		if (ServerDrawings.shareNew()) {
 			// It stays the player's own until the server has it.
 			ServerDrawings.share(drawing);
 		}
@@ -701,8 +699,9 @@ public final class DrawMode {
 			graphics.fill(x + 1, y + 1, x + 11, y + 11, 0xFF000000 | color);
 		}
 		if (this.shareButton != null) {
-			icon(graphics, SHARE_ICON, this.shareButton.getX(), this.shareButton.getY(), shareNext ? 0xFFFFFFFF : 0xFFA0A0A0);
-			if (shareNext) {
+			boolean on = ServerDrawings.shareNew();
+			icon(graphics, SHARE_ICON, this.shareButton.getX(), this.shareButton.getY(), on ? 0xFFFFFFFF : 0xFFA0A0A0);
+			if (on) {
 				outline(graphics, this.shareButton.getX(), this.shareButton.getY(), BUTTON, BUTTON, 0xFFFFFFFF);
 			}
 		}
@@ -763,7 +762,7 @@ public final class DrawMode {
 			return refused;
 		}
 		Component help = Component.translatable("diorama.draw.help." + tool.name().toLowerCase(java.util.Locale.ROOT));
-		return shareNext && this.shareButton != null && tool != Tool.ERASE && tool != Tool.MEASURE
+		return ServerDrawings.shareNew() && this.shareButton != null && tool != Tool.ERASE && tool != Tool.MEASURE
 			? Component.translatable("diorama.draw.help.shared", help) : help;
 	}
 

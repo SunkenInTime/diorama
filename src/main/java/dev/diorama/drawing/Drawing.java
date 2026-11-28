@@ -72,12 +72,6 @@ public final class Drawing {
 		return this.shown;
 	}
 
-	/** New points, for a drawing thinned to be shared. */
-	void points(double[] points) {
-		this.points = points;
-		this.shown = null;
-	}
-
 	/** Takes what the server now has of a shared drawing. */
 	void update(Drawing from) {
 		this.kind = from.kind;
@@ -87,7 +81,8 @@ public final class Drawing {
 		this.turns = from.turns;
 		this.owner = from.owner;
 		this.ownerName = from.ownerName;
-		this.points(from.points);
+		this.points = from.points;
+		this.shown = null;
 	}
 
 	/** A copy fixed on the map as it faces now, for work that goes on after the map could turn. */
