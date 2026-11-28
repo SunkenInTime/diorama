@@ -29,16 +29,30 @@ final class SecondPlayer implements AutoCloseable {
 	private final Process process;
 	private final Path commands;
 	private final Path folder;
+	private final List<String> started;
 
-	private SecondPlayer(String name, Process process, Path commands, Path folder) {
+	private SecondPlayer(String name, Process process, Path commands, Path folder, List<String> started) {
 		this.name = name;
 		this.process = process;
 		this.commands = commands;
 		this.folder = folder;
+		this.started = started;
 	}
 
 	/** Starts the game as {@code name} and waits until the server says they joined. */
 	static SecondPlayer join(String name, RealServer server) {
+		long joined = joins(server, name);
+		SecondPlayer player = start(name, server.port);
+		player.waitUntil(() -> joins(server, name) > joined, () -> pause(1000));
+		return player;
+	}
+
+	/**
+	 * Starts the game as {@code name}, joining the server on this machine at {@code port}, and
+	 * returns at once: a singleplayer world open to LAN only lets them in while the test waits
+	 * ticks. {@link #waitUntil} waits for them.
+	 */
+	static SecondPlayer start(String name, int port) {
 		String program = ProcessHandle.current().info().command().orElseThrow(() -> new AssertionError("Can't tell how this game was started"));
 		String[] started;
 		try {
@@ -90,25 +104,30 @@ final class SecondPlayer implements AutoCloseable {
 			}
 			command.add(argument);
 		}
-		command.addAll(List.of("--username", name, "--gameDir", folder.toAbsolutePath().toString(), "--quickPlayMultiplayer", "127.0.0.1:" + server.port));
-		long joined = joins(server, name);
+		command.addAll(List.of("--username", name, "--gameDir", folder.toAbsolutePath().toString(), "--quickPlayMultiplayer", "127.0.0.1:" + port));
 		Process process;
 		try {
 			process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(folder.resolve("game.log").toFile()).start();
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
-		SecondPlayer player = new SecondPlayer(name, process, commands, folder);
+		return new SecondPlayer(name, process, commands, folder, command);
+	}
+
+	/**
+	 * Waits until {@code joined} says the player is on the server, doing {@code pause} between
+	 * looks. If their game stops first, or 15 minutes pass, it's stopped and this throws with its log.
+	 */
+	void waitUntil(java.util.function.BooleanSupplier joined, Runnable pause) {
 		long deadline = System.currentTimeMillis() + 900_000;
-		while (joins(server, name) <= joined) {
-			if (!process.isAlive() || System.currentTimeMillis() > deadline) {
-				String log = player.log();
-				player.close();
-				throw new AssertionError("The second player " + name + " never joined. Started with " + command + "\n" + log);
+		while (!joined.getAsBoolean()) {
+			if (!this.process.isAlive() || System.currentTimeMillis() > deadline) {
+				String log = this.log();
+				this.close();
+				throw new AssertionError("The second player " + this.name + " never joined. Started with " + this.started + "\n" + log);
 			}
-			pause(1000);
+			pause.run();
 		}
-		return player;
 	}
 
 	private static long joins(RealServer server, String name) {
