@@ -50,6 +50,12 @@ public final class BackupExportScreen extends Screen {
 	private final Map<Path, CompletableFuture<Long>> sizes = new HashMap<>();
 	private @Nullable Button export;
 	private boolean exporting;
+	/** The checkboxes with where each sits unscrolled: a world with many folders scrolls them. */
+	private final List<Checkbox> boxes = new ArrayList<>();
+	private final List<Integer> boxYs = new ArrayList<>();
+	private int scroll;
+	private int rows;
+	private int contentBottom;
 
 	public BackupExportScreen(MapsScreen parent, String dimension, String map) {
 		super(Component.translatable("diorama.backup.export_title"));
@@ -111,6 +117,8 @@ public final class BackupExportScreen extends Screen {
 	@Override
 	protected void init() {
 		this.collectMarkers();
+		this.boxes.clear();
+		this.boxYs.clear();
 		int left = this.left();
 		int right = left + COLUMN + 8;
 		int y = TOP + 14;
@@ -122,7 +130,7 @@ public final class BackupExportScreen extends Screen {
 			CompletableFuture<Long> size = folder == null ? null : this.sizes.get(folder);
 			String bytes = size != null && size.isDone() && !size.isCompletedExceptionally() ? Maps.readableSize(size.join()) : CommonComponents.ELLIPSIS.getString();
 			Component label = Component.translatable("diorama.backup.map_choice", Waypoints.dimensionName(dimension), name, bytes);
-			this.addRenderableWidget(this.checkbox(label, this.mapsOn.contains(dimension), COLUMN, left, y, on -> {
+			this.box(this.checkbox(label, this.mapsOn.contains(dimension), COLUMN, left, y, on -> {
 				if (on) {
 					this.mapsOn.add(dimension);
 				} else {
@@ -138,7 +146,7 @@ public final class BackupExportScreen extends Screen {
 		for (Map.Entry<String, Integer> folder : this.folders.entrySet()) {
 			String key = folder.getKey();
 			Component label = Component.translatable("diorama.backup.count", this.folderName(key, store), folder.getValue());
-			this.addRenderableWidget(this.checkbox(label, !this.foldersOff.contains(key), rightWidth, right, ry, on -> {
+			this.box(this.checkbox(label, !this.foldersOff.contains(key), rightWidth, right, ry, on -> {
 				if (on) {
 					this.foldersOff.remove(key);
 				} else {
@@ -149,7 +157,7 @@ public final class BackupExportScreen extends Screen {
 		}
 		if (this.drawingCount > 0) {
 			Component label = Component.translatable("diorama.backup.count", Component.translatable("diorama.backup.drawings"), this.drawingCount);
-			this.addRenderableWidget(this.checkbox(label, this.drawings, rightWidth, right, ry, on -> this.drawings = on));
+			this.box(this.checkbox(label, this.drawings, rightWidth, right, ry, on -> this.drawings = on));
 		}
 		int half = (WIDTH - 4) / 2;
 		int footer = this.height - 28;
@@ -157,6 +165,45 @@ public final class BackupExportScreen extends Screen {
 			.bounds(left, footer, half, 20).build());
 		this.export.active = !this.exporting && !this.mapsOn.isEmpty();
 		this.addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, b -> this.onClose()).bounds(left + WIDTH - half, footer, half, 20).build());
+		// The hint sits above the footer; the checkboxes scroll in what's left above it.
+		this.contentBottom = this.hintTop() - 6;
+		this.rows = Math.max(this.maps.size(), this.folders.size() + (this.drawingCount > 0 ? 1 : 0));
+		this.scrollTo(this.scroll);
+	}
+
+	private void box(Checkbox box) {
+		this.boxes.add(this.addRenderableWidget(box));
+		this.boxYs.add(box.getY());
+	}
+
+	private int hintTop() {
+		return this.height - 28 - 8 - this.font.split(Component.translatable("diorama.backup.export_hint"), WIDTH).size() * 11;
+	}
+
+	private int visibleRows() {
+		return Math.max(1, (this.contentBottom - (TOP + 14) + PITCH - 20) / PITCH);
+	}
+
+	private void scrollTo(int scroll) {
+		this.scroll = Math.max(0, Math.min(scroll, this.rows - this.visibleRows()));
+		for (int i = 0; i < this.boxes.size(); i++) {
+			Checkbox box = this.boxes.get(i);
+			int y = this.boxYs.get(i) - this.scroll * PITCH;
+			box.setY(y);
+			box.visible = y >= TOP + 14 && y + 20 <= this.contentBottom;
+			box.active = box.visible;
+		}
+	}
+
+	// The mouse wheel had only the one axis on 1.20.1.
+	@Override
+	//? if >=1.21 {
+	public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
+	//?} else {
+	/*public boolean mouseScrolled(double x, double y, double scrollY) {
+	*///?}
+		this.scrollTo(this.scroll - (int) Math.signum(scrollY));
+		return true;
 	}
 
 	private Component folderName(String key, @Nullable WaypointStore store) {
@@ -259,8 +306,13 @@ public final class BackupExportScreen extends Screen {
 		if (this.folders.isEmpty() && this.drawingCount == 0) {
 			graphics.text(this.font, Component.translatable("diorama.backup.no_waypoints"), left + COLUMN + 8, TOP + 20, LABEL, true);
 		}
-		int rows = Math.max(this.maps.size(), this.folders.size() + (this.drawingCount > 0 ? 1 : 0));
-		int y = TOP + 14 + rows * PITCH + 8;
+		if (this.rows > this.visibleRows()) {
+			int track = this.contentBottom - (TOP + 14);
+			int handle = Math.max(dev.diorama.waypoint.ScreenArt.SCROLLER_MIN, track * this.visibleRows() / this.rows);
+			int top = (track - handle) * this.scroll / Math.max(1, this.rows - this.visibleRows());
+			dev.diorama.waypoint.ScreenArt.scrollbar(graphics, left + WIDTH + 6, TOP + 14, this.contentBottom, handle, top);
+		}
+		int y = this.hintTop();
 		for (var line : this.font.split(Component.translatable("diorama.backup.export_hint"), WIDTH)) {
 			graphics.text(this.font, line, left, y, LABEL, true);
 			y += 11;
