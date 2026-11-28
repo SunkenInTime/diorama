@@ -69,6 +69,10 @@ public final class BackupExportScreen extends Screen {
 		}
 		if (all != null) {
 			dimensions.addAll(all.dimensions());
+			// A dimension with a map but no list entry, a modded one the player only used Main in, by the server's names.
+			if (here != null && mc.getConnection() != null) {
+				dimensions.addAll(all.saved(here, mc.getConnection().levels().stream().map(level -> level.identifier().toString()).toList()));
+			}
 		}
 		WaypointStore store = WaypointStore.get();
 		for (String each : dimensions) {
@@ -145,7 +149,7 @@ public final class BackupExportScreen extends Screen {
 		WaypointStore store = WaypointStore.get();
 		for (Map.Entry<String, Integer> folder : this.folders.entrySet()) {
 			String key = folder.getKey();
-			Component label = Component.translatable("diorama.backup.count", this.folderName(key, store), folder.getValue());
+			Component label = Component.translatable("diorama.backup.count", this.folderName(key), folder.getValue());
 			this.box(this.checkbox(label, !this.foldersOff.contains(key), rightWidth, right, ry, on -> {
 				if (on) {
 					this.foldersOff.remove(key);
@@ -206,7 +210,7 @@ public final class BackupExportScreen extends Screen {
 		return true;
 	}
 
-	private Component folderName(String key, @Nullable WaypointStore store) {
+	private Component folderName(String key) {
 		if (key.startsWith("dim:")) {
 			return Waypoints.dimensionName(key.substring(4));
 		}
@@ -216,7 +220,14 @@ public final class BackupExportScreen extends Screen {
 		return Component.literal(key);
 	}
 
-	private Checkbox checkbox(Component label, boolean selected, int maxWidth, int x, int y, Consumer<Boolean> changed) {
+	private Checkbox checkbox(Component full, boolean selected, int maxWidth, int x, int y, Consumer<Boolean> changed) {
+		// One line within the column on every version: 1.20.1's checkbox draws its whole label.
+		String text = full.getString();
+		Component label = full;
+		if (24 + this.font.width(text) > maxWidth) {
+			String ellipsis = CommonComponents.ELLIPSIS.getString();
+			label = Component.literal(this.font.plainSubstrByWidth(text, Math.max(0, maxWidth - 24 - this.font.width(ellipsis))) + ellipsis);
+		}
 		//? if >=1.21 {
 		Checkbox box = Checkbox.builder(label, this.font).selected(selected).maxWidth(maxWidth).onValueChange((b, value) -> changed.accept(value)).build();
 		//?} else {

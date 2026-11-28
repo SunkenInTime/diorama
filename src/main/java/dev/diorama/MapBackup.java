@@ -71,6 +71,10 @@ public final class MapBackup {
 	 */
 	private static final int MAX_GROWTH = 4;
 	private static final long GROWTH_ALLOWANCE = 64L << 20;
+	/** The most {@code backup.json} may unpack to, read for every backup the Import screen lists. */
+	private static final long MAX_MANIFEST = 1L << 20;
+	/** One import at a time, from any screen: each throws away what an earlier one left unpacked. */
+	private static final java.util.concurrent.atomic.AtomicBoolean IMPORTING = new java.util.concurrent.atomic.AtomicBoolean();
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final DateTimeFormatter NAME = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH.mm.ss");
 	private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -259,7 +263,7 @@ public final class MapBackup {
 				return new Found(file, size, null, "not_backup");
 			}
 			Manifest manifest;
-			try (InputStream in = zip.getInputStream(entry)) {
+			try (InputStream in = bounded(zip.getInputStream(entry), MAX_MANIFEST)) {
 				manifest = GSON.fromJson(new InputStreamReader(in, StandardCharsets.UTF_8), Manifest.class);
 			}
 			if (manifest == null || !clean(manifest)) {
@@ -301,10 +305,25 @@ public final class MapBackup {
 	public record Unpacked(Manifest manifest, List<Path> folders, List<Waypoint> waypoints, List<Drawing> drawings) {
 	}
 
+	/** Whether an import is running now. */
+	public static boolean importing() {
+		return IMPORTING.get();
+	}
+
+	/** Starts an import unless one is running; {@link #importDone} ends it. */
+	public static boolean startImport() {
+		return IMPORTING.compareAndSet(false, true);
+	}
+
+	public static void importDone() {
+		IMPORTING.set(false);
+	}
+
 	/**
 	 * Unpacks each of the backup's maps into a folder of its own beside the world's maps, named so
-	 * no map uses it. Off the client thread, one at a time. A backup with a file that would land
-	 * outside its folder, or that unpacks to far more than its size, is refused.
+	 * no map uses it. Off the client thread, between {@link #startImport} and {@link #importDone}.
+	 * A backup is refused if a file in it would land outside its folder, it unpacks to far more
+	 * than its size, or it lacks files its manifest lists.
 	 */
 	public static Unpacked unpack(Path file, Path worldFolder) throws IOException {
 		Found found = read(file);
@@ -314,6 +333,7 @@ public final class MapBackup {
 		Manifest manifest = found.manifest();
 		discardLeftovers(worldFolder);
 		List<Path> folders = new ArrayList<>();
+		int[] tiles = new int[manifest.maps.size()];
 		String stamp = Long.toHexString(System.nanoTime());
 		long budget = found.size() * MAX_GROWTH + GROWTH_ALLOWANCE;
 		try (ZipFile zip = new ZipFile(file.toFile())) {
@@ -349,15 +369,26 @@ public final class MapBackup {
 				try (InputStream in = zip.getInputStream(entry); OutputStream to = Files.newOutputStream(out)) {
 					budget -= copy(in, to, budget);
 				}
+				if (name.endsWith(".omt")) {
+					// Counted even when empty, an overview tile deleted while the backup was made, as export counted it.
+					tiles[index]++;
+				}
 				if (Files.size(out) == 0) {
-					// An overview tile deleted while the backup was made.
 					Files.delete(out);
 				}
 			}
+			for (int i = 0; i < tiles.length; i++) {
+				if (tiles[i] < manifest.maps.get(i).tiles) {
+					throw new IOException("The backup has " + tiles[i] + " of the " + manifest.maps.get(i).tiles + " tiles it lists for " + manifest.maps.get(i).dimension);
+				}
+			}
 			List<Waypoint> waypoints = readList(zip, WAYPOINTS, new TypeToken<List<Waypoint>>() {
-			});
+			}, budget);
 			List<Drawing> drawings = readList(zip, DRAWINGS, new TypeToken<List<Drawing>>() {
-			});
+			}, budget);
+			if (waypoints.stream().filter(w -> !w.deleted).count() < manifest.waypoints || drawings.size() < manifest.drawings) {
+				throw new IOException("The backup lacks waypoints or drawings it lists");
+			}
 			return new Unpacked(manifest, folders, waypoints, drawings);
 		} catch (IOException | RuntimeException e) {
 			for (Path folder : folders) {
@@ -365,6 +396,31 @@ public final class MapBackup {
 			}
 			throw e;
 		}
+	}
+
+	/** A stream that throws once more than {@code limit} bytes are read from it. */
+	private static InputStream bounded(InputStream in, long limit) {
+		return new java.io.FilterInputStream(in) {
+			private long left = limit;
+
+			@Override
+			public int read() throws IOException {
+				int read = super.read();
+				if (read >= 0 && --this.left < 0) {
+					throw new IOException("The backup unpacks to far more than its size");
+				}
+				return read;
+			}
+
+			@Override
+			public int read(byte[] buffer, int offset, int length) throws IOException {
+				int read = super.read(buffer, offset, length);
+				if (read > 0 && (this.left -= read) < 0) {
+					throw new IOException("The backup unpacks to far more than its size");
+				}
+				return read;
+			}
+		};
 	}
 
 	/** Copies at most {@code budget} bytes, and throws if there are more. Returns how many it copied. */
@@ -413,16 +469,23 @@ public final class MapBackup {
 	/**
 	 * Replaces the map in use in each of the backup's dimensions with the backup's: its tiles,
 	 * waypoints and drawings. A map that's open is saved and closed first, as on a dimension
-	 * change, and opens again on the next tick from the backup. Client thread. Returns how many
-	 * were replaced; one that couldn't be moved aside is left as it was.
+	 * change, and opens again on the next tick from the backup. Client thread. {@code confirmed}
+	 * is the map that was in use in each dimension when the player confirmed: a dimension switched
+	 * to another map since is left alone. Returns how many were replaced; one that couldn't be
+	 * moved aside is left as it was.
 	 */
-	public static int replace(Unpacked unpacked, Maps maps) {
+	public static int replace(Unpacked unpacked, Maps maps, java.util.Map<String, String> confirmed) {
 		int replaced = 0;
 		for (int i = 0; i < unpacked.manifest().maps.size(); i++) {
 			MapEntry entry = unpacked.manifest().maps.get(i);
 			String id = maps.active(entry.dimension);
 			Path target = maps.tileFolder(entry.dimension, id);
 			Path from = unpacked.folders().get(i);
+			if (!id.equals(confirmed.get(entry.dimension))) {
+				Diorama.LOGGER.warn("Not replacing the {} map: another is in use than when the player confirmed", entry.dimension);
+				deleteTree(from);
+				continue;
+			}
 			MapSession.mapChanged(entry.dimension);
 			// Named as an unpacked backup is, so one a game that quit left is thrown away at the next import.
 			Path old = target.resolveSibling(UNPACKING + Long.toHexString(System.nanoTime()) + "-replaced");
@@ -491,12 +554,12 @@ public final class MapBackup {
 		}
 	}
 
-	private static <T> List<T> readList(ZipFile zip, String name, TypeToken<List<T>> type) throws IOException {
+	private static <T> List<T> readList(ZipFile zip, String name, TypeToken<List<T>> type, long budget) throws IOException {
 		ZipEntry entry = zip.getEntry(name);
 		if (entry == null) {
 			return List.of();
 		}
-		try (InputStream in = zip.getInputStream(entry)) {
+		try (InputStream in = bounded(zip.getInputStream(entry), budget)) {
 			JsonElement root = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8));
 			List<T> read = GSON.fromJson(root, type.getType());
 			List<T> out = new ArrayList<>();

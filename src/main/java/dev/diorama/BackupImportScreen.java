@@ -49,6 +49,7 @@ public final class BackupImportScreen extends Screen {
 	private boolean loading = true;
 	private @Nullable Path selected;
 	private boolean armed;
+	/** This screen started an import that hasn't finished. Another screen's shows as busy too ({@link MapBackup#importing}). */
 	private boolean busy;
 	private @Nullable Component result;
 	private boolean failed;
@@ -143,8 +144,13 @@ public final class BackupImportScreen extends Screen {
 	private void run(boolean replacing) {
 		MapBackup.Found found = this.selectedFound();
 		Maps maps = Maps.get();
-		if (found == null || found.problem() != null || maps == null || this.busy) {
+		if (found == null || found.problem() != null || maps == null || !MapBackup.startImport()) {
 			return;
+		}
+		// The maps Replace was confirmed for: one switched while the backup unpacks is left alone.
+		java.util.Map<String, String> confirmed = new java.util.HashMap<>();
+		for (MapBackup.MapEntry entry : found.manifest().maps) {
+			confirmed.put(entry.dimension, maps.active(entry.dimension));
 		}
 		this.busy = true;
 		this.armed = false;
@@ -160,6 +166,7 @@ public final class BackupImportScreen extends Screen {
 			}
 		}).whenComplete((unpacked, error) -> Minecraft.getInstance().execute(() -> {
 			this.busy = false;
+			MapBackup.importDone();
 			Maps now = Maps.get();
 			if (error != null || unpacked == null) {
 				Diorama.LOGGER.error("Couldn't import the backup {}", found.file(), error);
@@ -171,7 +178,7 @@ public final class BackupImportScreen extends Screen {
 				this.failed = true;
 				this.result = Component.translatable("diorama.backup.import_failed");
 			} else {
-				int done = replacing ? MapBackup.replace(unpacked, now) : MapBackup.addAsNew(unpacked, now);
+				int done = replacing ? MapBackup.replace(unpacked, now, confirmed) : MapBackup.addAsNew(unpacked, now);
 				int all = unpacked.manifest().maps.size();
 				this.failed = done < all;
 				this.result = done == all
@@ -202,29 +209,43 @@ public final class BackupImportScreen extends Screen {
 		*///?}
 	}
 
-	/** Backups dropped on the window are copied into the folder, beside any of the same name. */
+	/**
+	 * Backups dropped on the window are copied into the folder, beside any of the same name, in
+	 * the background: a big one from a slow drive takes a while. The last one is selected.
+	 */
 	@Override
 	public void onFilesDrop(List<Path> files) {
 		Path folder = MapBackup.folder();
-		try {
-			Files.createDirectories(folder);
-			for (Path file : files) {
-				String name = file.getFileName().toString();
-				if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".zip") || file.getParent() != null && file.getParent().equals(folder)) {
-					continue;
+		this.loading = true;
+		CompletableFuture.supplyAsync(() -> {
+			Path last = null;
+			try {
+				Files.createDirectories(folder);
+				for (Path file : files) {
+					String name = file.getFileName().toString();
+					if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".zip") || file.getParent() != null && file.getParent().equals(folder)) {
+						continue;
+					}
+					Path target = folder.resolve(name);
+					String base = name.substring(0, name.length() - 4);
+					for (int i = 2; Files.exists(target); i++) {
+						target = folder.resolve(base + " (" + i + ").zip");
+					}
+					Path part = target.resolveSibling(target.getFileName() + ".part");
+					Files.copy(file, part, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+					Files.move(part, target);
+					last = target;
 				}
-				Path target = folder.resolve(name);
-				String base = name.substring(0, name.length() - 4);
-				for (int i = 2; Files.exists(target); i++) {
-					target = folder.resolve(base + " (" + i + ").zip");
-				}
-				Files.copy(file, target);
-				this.selected = target;
+			} catch (IOException e) {
+				Diorama.LOGGER.warn("Couldn't copy a dropped backup into {}", folder, e);
 			}
-		} catch (IOException e) {
-			Diorama.LOGGER.warn("Couldn't copy a dropped backup into {}", folder, e);
-		}
-		this.reload();
+			return last;
+		}).thenAccept(last -> Minecraft.getInstance().execute(() -> {
+			if (last != null) {
+				this.selected = last;
+			}
+			this.reload();
+		}));
 	}
 
 	private List<Button> rowActions() {
@@ -243,7 +264,7 @@ public final class BackupImportScreen extends Screen {
 	private void placeRowButtons() {
 		MapBackup.Found found = this.selectedFound();
 		int index = found == null ? -1 : this.rows.indexOf(found) - this.scroll;
-		boolean shown = index >= 0 && index < this.visibleRows && !this.busy;
+		boolean shown = index >= 0 && index < this.visibleRows && !MapBackup.importing();
 		List<Button> buttons = this.rowActions();
 		int span = this.actionsWidth();
 		int right = this.width / 2 + LIST_WIDTH / 2 - 2;
@@ -338,7 +359,7 @@ public final class BackupImportScreen extends Screen {
 			graphics.text(this.font, this.fit(found.file().getFileName().toString(), room), left + 6, y + 4, 0xFFFFFFFF, true);
 			graphics.text(this.font, this.fit(detail(found), room), left + 6, y + 14, found.problem() != null ? RED : DETAIL, true);
 		}
-		if (this.busy) {
+		if (MapBackup.importing()) {
 			graphics.centeredText(this.font, Component.translatable("diorama.backup.importing"), cx, this.listBottom + 6, HINT);
 		} else if (this.result != null) {
 			graphics.centeredText(this.font, this.result, cx, this.listBottom + 6, this.failed ? RED : DONE);
@@ -412,7 +433,7 @@ public final class BackupImportScreen extends Screen {
 	}
 
 	private boolean clicked(double x, double y, int button) {
-		if (button != InputConstants.MOUSE_BUTTON_LEFT || this.busy) {
+		if (button != InputConstants.MOUSE_BUTTON_LEFT || MapBackup.importing()) {
 			return false;
 		}
 		int row = this.rowAt(x, y);

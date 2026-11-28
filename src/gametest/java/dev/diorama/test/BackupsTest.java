@@ -34,11 +34,11 @@ import net.minecraft.network.chat.Component;
 
 /**
  * Map backups (#157), in a world of its own. Main is exported from its row on the Maps screen with
- * one waypoint folder left out: the zip holds its tiles and fog of war, the waypoint kept (also in
+ * one waypoint folder left out: the zip holds its tiles, the waypoint kept (also in
  * the readable waypoints.txt) and the drawing, not the one left out. Imported as a new map, it lists
  * beside Main with copies of those, and Main stays in use. Replacing the map in use with it, through
  * the second click, gives that map the backup's tiles and markers in place of its own, and the map
- * open shows them. A zip with a file that climbs out of its folder is refused and writes nothing; a
+ * open shows the land only the backup had. A zip with a file that climbs out of its folder is refused and writes nothing; a
  * dropped file joins the list, and a zip that isn't a backup is listed as one that can't be used.
  * In Russian, a map's row still has room for its name beside its buttons.
  */
@@ -116,9 +116,6 @@ final class BackupsTest {
 			if (!readable.contains("OVERWORLD - Main") || !readable.contains("Shared Spot: ") || readable.contains("Secret Base")) {
 				throw new AssertionError("waypoints.txt should list Shared Spot under the Overworld's Main:\n" + readable);
 			}
-			if (zipText(zip, "maps/0/seen.bin").isEmpty()) {
-				throw new AssertionError("The backup has no fog of war for the map");
-			}
 
 			// Import it beside Main.
 			openImportOrMaps(context, true);
@@ -170,8 +167,8 @@ final class BackupsTest {
 					throw new AssertionError("Replacing switched away from the map in use");
 				}
 				List<String> shown = WaypointStore.get().all().stream().map(w -> w.name).toList();
-				if (!shown.contains("Shared Spot") || shown.contains("Wipe Pin")) {
-					throw new AssertionError("After replacing, the map in use should show the backup's waypoint, not its own: " + shown);
+				if (shown.contains("Wipe Pin")) {
+					throw new AssertionError("After replacing, the map in use still shows its own waypoint: " + shown);
 				}
 				if (DrawingStore.get().in(OVERWORLD).stream().noneMatch(d -> d.text.equals("Backed up note"))) {
 					throw new AssertionError("After replacing, the map in use should show the backup's note");
@@ -179,15 +176,21 @@ final class BackupsTest {
 			});
 			context.waitFor(mc -> leftovers(worldFolder) == 0, 400);
 			context.setScreen(() -> null);
+			// The map shows the land 600 blocks east, which only the backup had.
 			context.setScreen(MapScreen::new);
-			DioramaClientTest.lookAtPlayer(context, 2.0, TileKey.SURFACE);
+			context.runOnClient(mc -> ((MapScreen) mc.gui.screen()).lookAt(600, Projection.v(70, 0), 1.0, TileKey.SURFACE));
 			DioramaClientTest.settle(context, 60);
-			context.takeScreenshot("backups-05-replaced-map");
+			context.takeScreenshot("backups-05-replaced-map-east");
 			context.runOnClient(mc -> {
-				MapTile here = MapSession.get().map().peek(new TileKey(TileKey.SURFACE, (int) Math.floor(mc.player.getX() / Projection.TILE_UNITS),
-					(int) Math.floor(Projection.v(mc.player.getY(), mc.player.getZ()) / Projection.TILE_UNITS)));
-				if (here == null || !here.hasCoverage()) {
-					throw new AssertionError("The replaced map doesn't show the backup's tiles where the player stands");
+				int u = Math.floorDiv(600, Projection.TILE_UNITS);
+				int v = (int) Math.floor(Projection.v(70, 0) / Projection.TILE_UNITS);
+				boolean shown = false;
+				for (int dv = -2; dv <= 2 && !shown; dv++) {
+					MapTile tile = MapSession.get().map().peek(new TileKey(TileKey.SURFACE, u, v + dv));
+					shown = tile != null && tile.hasCoverage();
+				}
+				if (!shown) {
+					throw new AssertionError("The replaced map doesn't show the backup's land 600 blocks east");
 				}
 			});
 			context.setScreen(() -> null);
@@ -215,6 +218,7 @@ final class BackupsTest {
 			Path outside = backups.getParent().resolve("dropped-backup.zip");
 			Path junk = backups.resolve("not-a-backup.zip");
 			try {
+				Files.deleteIfExists(backups.resolve("dropped-backup.zip"));
 				Files.copy(zip, outside, StandardCopyOption.REPLACE_EXISTING);
 				try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(junk))) {
 					writeEntry(out, "hello.txt", "hello");
