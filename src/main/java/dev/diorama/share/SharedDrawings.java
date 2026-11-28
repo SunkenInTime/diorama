@@ -177,6 +177,8 @@ public final class SharedDrawings {
 	private final Path file;
 	/** In the order they were shared, which is the order they draw in. Server thread. */
 	private final LinkedHashMap<UUID, Entry> drawings = new LinkedHashMap<>();
+	/** What is on disk and sent to joining players. Server thread. */
+	private final LinkedHashMap<UUID, Entry> committed = new LinkedHashMap<>();
 	private final Map<UUID, Listener> listeners = new HashMap<>();
 	/** Writes the file off the server thread, one write at a time. */
 	private final ExecutorService saver = Executors.newSingleThreadExecutor(r -> {
@@ -184,10 +186,10 @@ public final class SharedDrawings {
 		thread.setDaemon(true);
 		return thread;
 	});
-	/** What to do once each change is in the file, or couldn't be written; guarded by itself. */
-	private final List<Saved> waiting = new ArrayList<>();
-	/** Counts changes, so a write that a newer one follows can be skipped; guarded by {@link #waiting}. */
-	private long changes;
+	/** What to do once the next write finishes; server thread only. */
+	private final List<Saved> queued = new ArrayList<>();
+	/** Whether a write is running or waiting to report back on the server thread. */
+	private boolean saving;
 
 	private record Saved(Runnable written, Runnable failed) {
 	}
@@ -300,8 +302,10 @@ public final class SharedDrawings {
 			why = NOT_YOURS;
 		} else if (existing == null && !op && this.drawings.values().stream().filter(d -> d.owner().equals(player.getUUID())).count() >= PER_PLAYER) {
 			why = YOUR_LIMIT;
-		} else if (existing == null && (this.drawings.size() >= MOST
-			|| this.drawings.values().stream().mapToInt(d -> d.points().length / 2).sum() + asked.points().length / 2 > MOST_POINTS)) {
+		} else if (existing == null && this.drawings.size() >= MOST) {
+			why = FULL;
+		} else if (this.drawings.values().stream().mapToInt(d -> d.points().length / 2).sum()
+			- (existing != null ? existing.points().length / 2 : 0) + asked.points().length / 2 > MOST_POINTS) {
 			why = FULL;
 		}
 		if (why >= 0) {
@@ -318,8 +322,9 @@ public final class SharedDrawings {
 		this.save(() -> this.broadcast(adds(List.of(entry), false)), () -> {
 			// Not in the file: no one has it, and its owner's Diorama keeps its own copy.
 			if (this.drawings.get(entry.id()) == entry) {
-				if (existing != null) {
-					this.drawings.put(entry.id(), existing);
+				Entry kept = this.committed.get(entry.id());
+				if (kept != null) {
+					this.drawings.put(entry.id(), kept);
 				} else {
 					this.drawings.remove(entry.id());
 				}
@@ -328,8 +333,6 @@ public final class SharedDrawings {
 			if (now != null) {
 				refuse(now, entry.id(), BAD);
 			}
-			// One who joined meanwhile was sent it.
-			this.broadcast(existing != null ? adds(List.of(existing), false) : removal(entry.id()));
 		});
 	}
 
@@ -364,8 +367,19 @@ public final class SharedDrawings {
 		}
 		this.drawings.remove(id);
 		byte[] removed = removal(id);
-		// Gone from memory either way: a file that can't be written keeps it until the next write.
-		this.save(() -> this.broadcast(removed), () -> this.broadcast(removed));
+		this.save(() -> this.broadcast(removed), () -> {
+			Entry kept = this.committed.get(id);
+			if (kept != null) {
+				if (!this.drawings.containsKey(id)) {
+					this.drawings.put(id, kept);
+				}
+				// Their Diorama took it off their map; put back what's still in the file.
+				ServerPlayer now = listener.current(this.server);
+				if (now != null) {
+					ShareProtocol.send(now, adds(List.of(kept), false));
+				}
+			}
+		});
 	}
 
 	/** Whether a drawing has what its kind needs, and nothing a client couldn't have drawn. */
@@ -388,11 +402,11 @@ public final class SharedDrawings {
 		};
 	}
 
-	/** Sends every drawing to a player who just joined, in messages of a few hundred KB. */
+	/** Sends every committed drawing to a player who just joined, in messages of a few hundred KB. */
 	private void sendAll(ServerPlayer player) {
 		List<Entry> batch = new ArrayList<>();
 		int bytes = 0;
-		for (Entry entry : this.drawings.values()) {
+		for (Entry entry : this.committed.values()) {
 			batch.add(entry);
 			bytes += 64 + entry.points().length * 8 + entry.text().length() * 3 + entry.dimension().length() + entry.ownerName().length();
 			if (bytes >= BATCH_BYTES) {
@@ -577,6 +591,7 @@ public final class SharedDrawings {
 			damaged = true;
 			Diorama.LOGGER.error("Couldn't read the shared drawings in {}", this.file, e);
 		}
+		this.committed.putAll(this.drawings);
 		if (damaged) {
 			Path backup = this.file.resolveSibling(FILE + ".unreadable-" + System.currentTimeMillis());
 			try {
@@ -589,44 +604,61 @@ public final class SharedDrawings {
 	}
 
 	/**
-	 * Writes the drawings as they are now, off the server thread, then runs {@code written}, or
-	 * {@code failed} if the file couldn't be written, back on the server thread. A write a newer one
-	 * follows is skipped, and the newer one answers for both, in order.
+	 * Queues a write of the drawings off the server thread, one write in flight at a time, then
+	 * runs {@code written} or {@code failed} back on the server thread before snapshotting any
+	 * changes queued meanwhile. That way a failed write's rollback takes effect before the next
+	 * write snapshots {@link #drawings}.
 	 */
 	private void save(Runnable written, Runnable failed) {
-		List<Entry> now = new ArrayList<>(this.drawings.values());
-		long change;
-		synchronized (this.waiting) {
-			change = ++this.changes;
-			this.waiting.add(new Saved(written, failed));
+		this.queued.add(new Saved(written, failed));
+		if (!this.saving) {
+			this.writeNext();
 		}
+	}
+
+	private void writeNext() {
+		if (this.queued.isEmpty()) {
+			return;
+		}
+		this.saving = true;
+		List<Saved> batch = new ArrayList<>(this.queued);
+		this.queued.clear();
+		LinkedHashMap<UUID, Entry> snapshot = new LinkedHashMap<>(this.drawings);
+		List<Entry> entries = new ArrayList<>(snapshot.values());
 		try {
 			this.saver.execute(() -> {
-				List<Saved> done;
-				synchronized (this.waiting) {
-					if (this.changes != change) {
-						return;
+				boolean ok = this.writeFile(entries);
+				this.server.execute(() -> {
+					this.saving = false;
+					if (ok) {
+						this.committed.clear();
+						this.committed.putAll(snapshot);
+						batch.forEach(s -> s.written().run());
+					} else {
+						for (int i = batch.size() - 1; i >= 0; i--) {
+							batch.get(i).failed().run();
+						}
 					}
-					done = new ArrayList<>(this.waiting);
-					this.waiting.clear();
-				}
-				boolean ok;
-				try {
-					Path temp = this.file.resolveSibling(FILE + ".tmp");
-					try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-						GSON.toJson(now, writer);
-					}
-					Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-					ok = true;
-				} catch (IOException | RuntimeException e) {
-					ok = false;
-					Diorama.LOGGER.error("Couldn't save the shared drawings to {}", this.file, e);
-				}
-				boolean saved = ok;
-				this.server.execute(() -> done.forEach(s -> (saved ? s.written() : s.failed()).run()));
+					this.writeNext();
+				});
 			});
 		} catch (java.util.concurrent.RejectedExecutionException e) {
 			// The server is stopping.
+			this.saving = false;
+		}
+	}
+
+	private boolean writeFile(List<Entry> entries) {
+		try {
+			Path temp = this.file.resolveSibling(FILE + ".tmp");
+			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
+				GSON.toJson(entries, writer);
+			}
+			Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			return true;
+		} catch (IOException | RuntimeException e) {
+			Diorama.LOGGER.error("Couldn't save the shared drawings to {}", this.file, e);
+			return false;
 		}
 	}
 }

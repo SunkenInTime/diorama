@@ -7,6 +7,7 @@ import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +37,11 @@ public final class ServerDrawings {
 	private static final Map<UUID, Drawing> shared = new LinkedHashMap<>();
 	/** Drawings asked to be shared, until the server says yes or no. */
 	private static final Set<UUID> pending = new HashSet<>();
+	/**
+	 * Restores of other players' drawings sent by undo, until the server says yes or no, so a
+	 * refusal puts the undo entry back even if an earlier removal reply arrives first.
+	 */
+	private static final Map<UUID, Runnable> restoring = new HashMap<>();
 	/** The player's own drawings now shared, whose own copy goes once their world's drawings are open. */
 	private static final Set<UUID> moved = new HashSet<>();
 	/** Whether what's drawn next is shared: off on each server until the player turns it on there. */
@@ -135,15 +141,35 @@ public final class ServerDrawings {
 	public static void remove(Drawing drawing) {
 		shared.remove(drawing.id);
 		pending.remove(drawing.id);
+		restoring.remove(drawing.id);
 		ShareProtocol.sendToServer(SharedDrawings.askRemove(drawing.id));
 	}
 
-	/** Puts back a shared drawing that was erased, as whoever drew it: undo. */
-	static void restore(Drawing drawing) {
+	/**
+	 * Puts back a shared drawing that was erased, as whoever drew it: undo. For the player's own
+	 * drawing, keeps a personal copy until the server acknowledges the restore (same as
+	 * {@link #share}), so neither an earlier removal reply nor disconnecting can lose it. For
+	 * another player's drawing, runs {@code onRefused} if the server refuses the restore.
+	 */
+	static void restore(Drawing drawing, @Nullable Runnable onRefused) {
 		if (!available) {
 			return;
 		}
-		shared.put(drawing.id, drawing);
+		if (mine(drawing)) {
+			DrawingStore store = DrawingStore.get();
+			if (store != null && !store.holds(drawing.id)) {
+				Drawing own = new Drawing(drawing.kind, drawing.dimension, drawing.color, drawing.points, drawing.text);
+				own.id = drawing.id;
+				own.turns = drawing.turns;
+				store.add(own);
+			}
+			pending.add(drawing.id);
+		} else {
+			shared.put(drawing.id, drawing);
+			if (onRefused != null) {
+				restoring.put(drawing.id, onRefused);
+			}
+		}
 		ShareProtocol.sendToServer(SharedDrawings.ask(entry(drawing), drawing.owner, drawing.ownerName));
 	}
 
@@ -191,6 +217,7 @@ public final class ServerDrawings {
 					int count = in.readInt();
 					for (int i = 0; i < count; i++) {
 						Drawing drawing = drawing(SharedDrawings.read(in, true));
+						restoring.remove(drawing.id);
 						Drawing known = shared.get(drawing.id);
 						if (known != null) {
 							// The same object, so undo still finds it.
@@ -217,13 +244,10 @@ public final class ServerDrawings {
 					UUID id = new UUID(in.readLong(), in.readLong());
 					int why = in.readUnsignedByte();
 					pending.remove(id);
-					Drawing back = shared.remove(id);
-					DrawingStore store = DrawingStore.get();
-					if (back != null && mine(back) && store != null && !store.holds(id)) {
-						// Put back with undo and refused: it's the player's own again.
-						back.owner = null;
-						back.ownerName = "";
-						store.add(back);
+					shared.remove(id);
+					Runnable retry = restoring.remove(id);
+					if (retry != null) {
+						retry.run();
 					}
 					said = Component.translatable("diorama.draw.shared.refused." + switch (why) {
 						case SharedDrawings.NOT_ALLOWED -> "not_allowed";
@@ -260,6 +284,7 @@ public final class ServerDrawings {
 		canEraseAny = false;
 		shared.clear();
 		pending.clear();
+		restoring.clear();
 		said = null;
 	}
 

@@ -644,7 +644,10 @@ public final class DrawMode {
 				if (change.removedFrom < 0) {
 					take(store, change.drawing);
 				} else if (change.shared) {
-					ServerDrawings.restore(change.drawing);
+					ServerDrawings.restore(change.drawing, () -> {
+						this.undo.push(List.of(change));
+						this.showWidgets();
+					});
 				} else {
 					store.restore(change.drawing, change.removedFrom);
 				}
