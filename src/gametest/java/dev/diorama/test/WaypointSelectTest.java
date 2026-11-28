@@ -58,10 +58,10 @@ final class WaypointSelectTest {
 			DioramaClientTest.clickAt(context, context.computeOnClient(mc -> DioramaClientTest.buttonLabelled(mc.gui.screen(), ">")));
 		}
 
-		// One row, as before: Edit, Hide, Teleport, Delete, and no Move.
+		// One row, as before: Edit, Hide, Face, Teleport, Delete, and no Move.
 		click(context, spots.get(0), false, false);
 		expect(context, wrong, "a click on Spot 1", List.of("Spot 1"));
-		if (!rowButtons(context).equals(List.of("Edit", "Hide", "Teleport", "Delete")) && !rowButtons(context).equals(List.of("Edit", "Hide", "Delete"))) {
+		if (!rowButtons(context).equals(List.of("Edit", "Hide", "Face", "Teleport", "Delete")) && !rowButtons(context).equals(List.of("Edit", "Hide", "Face", "Delete"))) {
 			wrong.add("one selected row had the buttons " + rowButtons(context));
 		}
 		context.takeScreenshot("select-01-one");
