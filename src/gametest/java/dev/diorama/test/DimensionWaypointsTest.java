@@ -111,6 +111,8 @@ final class DimensionWaypointsTest {
 			}
 			context.getInput().setCursorPos(0, 0);
 			context.waitTicks(2);
+			// Only a folder of the player's own has Rename: the arrows reached Trips.
+			context.computeOnClient(mc -> DioramaClientTest.buttonLabelled(mc.gui.screen(), Component.translatable("diorama.folder.rename").getString()));
 			context.takeScreenshot("dimension-waypoints-05-own-folder");
 			context.setScreen(() -> null);
 
@@ -145,6 +147,11 @@ final class DimensionWaypointsTest {
 			context.waitTicks(5);
 			showHere(context, true);
 			context.setScreen(() -> null);
+			context.runOnClient(mc -> {
+				if (!WaypointStore.open(WaypointStore.get().worldKey()).showsIn(OVERWORLD, OVERWORLD)) {
+					throw new AssertionError("The Overworld's waypoints read back from the folders file as still switched off");
+				}
+			});
 			expect(context, camp, mine, "07-shown-again", true);
 		} finally {
 			context.setScreen(() -> null);

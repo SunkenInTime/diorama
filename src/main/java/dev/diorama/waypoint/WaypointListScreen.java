@@ -439,7 +439,9 @@ public final class WaypointListScreen extends Screen {
 			}
 			this.resort(store);
 		}
-		this.empty = store == null || store.all().isEmpty() && store.customFolders().isEmpty() && store.waystones().isEmpty();
+		// With this dimension's waypoints switched off here, the folder bar stays to switch them on again.
+		this.empty = store == null || store.all().isEmpty() && store.customFolders().isEmpty() && store.waystones().isEmpty()
+			&& (here == null || store.showsIn(here, here));
 		this.waystoneChanges = Waystones.changes();
 		this.hadWaystones = store != null && !store.waystones().isEmpty();
 		// -1 with no store: one that comes later, at revision 0, still makes the rows again.
@@ -1074,8 +1076,10 @@ public final class WaypointListScreen extends Screen {
 			Waypoint waypoint = this.rows.get(row);
 			boolean other = this.otherStart >= 0 && row >= this.otherStart;
 			// Dimmed when it doesn't show: hidden itself, in a hidden folder (a row from another folder by
-			// that folder's switch, not this one's), or in a dimension whose waypoints are switched off.
-			boolean shown = store == null ? waypoint.visible : store.shown(waypoint);
+			// that folder's switch, not this one's), or in a dimension whose waypoints are switched off,
+			// unless it shows here as a copy, which goes by this dimension's switch.
+			boolean shown = store == null ? waypoint.visible : store.shown(waypoint)
+				|| !waypoint.dimension.equals(here) && store.showsIn(here, waypoint.dimension) && waypoint.visible && !store.folderHidden(store.folderKey(waypoint));
 			boolean selected = waypoint == this.selected;
 			if (selected || this.marked.contains(waypoint)) {
 				ScreenArt.selection(graphics, left, y, right, y + ROW);
