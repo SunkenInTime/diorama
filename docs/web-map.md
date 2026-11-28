@@ -72,13 +72,15 @@ These are read when the server starts. A dimension allowed again is drawn whole 
 
 ## Markers
 
-An operator can mark named places on the page for everyone: spawn, a shop, a nether hub.
+The page's markers are the server's waypoints: named places an operator marks for everyone, such as spawn, a shop or a nether hub. Players with Diorama see the same places in the game, in a Server folder of their waypoint list, which they can hide but not change. The web map doesn't need to be on for that.
 
-- `/diorama-web marker add <name>` marks where you stand. With a name that's already there, it moves that marker. From the console, say where: `execute in minecraft:overworld positioned 0 64 0 run diorama-web marker add Spawn`.
-- `/diorama-web marker remove <name>` takes one off.
-- `/diorama-web marker list` lists them.
+- `/diorama-server waypoint add <name>` marks where you stand. With a name that's already there, it moves that waypoint. From the console, say where: `execute in minecraft:overworld positioned 0 64 0 run diorama-server waypoint add Spawn`.
+- `/diorama-server waypoint remove <name>` takes one off.
+- `/diorama-server waypoint list` lists them.
 
-These aren't players' waypoints, which stay on each player's own computer; the page shows only what an operator put there. Up to 500 markers, names up to 48 characters. They're kept in `diorama-web-markers.json` in the world folder, and the page reads `markers.json` in the map's folder, which the server writes from it. A marker in a dimension the map leaves out isn't in that file. The server writes it when it starts and when a marker changes: if you serve the folder with a web server of your own, a marker in a dimension you've just turned off stays reachable until the Minecraft server has started, as the old pictures do.
+`/diorama-web marker add|remove|list`, which placed the markers before, does the same.
+
+These aren't players' own waypoints, which stay on each player's own computer; the page and the Server folder show only what an operator put there. Up to 500, names up to 48 characters. They're kept in `diorama-web-markers.json` in the world folder, and the page reads `markers.json` in the map's folder, which the server writes from it. A waypoint in a dimension the map leaves out isn't in that file, and one in a dimension in `map-off-dimensions` isn't sent to players either. The server writes the file when it starts and when a waypoint changes: if you serve the folder with a web server of your own, a marker in a dimension you've just turned off stays reachable until the Minecraft server has started, as the old pictures do.
 
 ## Serving it yourself
 
@@ -107,7 +109,7 @@ For operators:
 
 - `/diorama-web status` says what it's doing.
 - `/diorama-web redraw` draws everything again.
-- `/diorama-web marker add|remove|list`: see Markers above.
+- `/diorama-server waypoint add|remove|list`: see Markers above.
 
 Changing `share-land` redraws the whole map by itself the next time the server starts.
 

@@ -83,6 +83,7 @@ public final class ShareServer {
 
 	/** The server started; {@code configFolder} is the loader's config folder. */
 	public static void started(MinecraftServer server, Path configFolder) {
+		OperatorWaypoints.started(server);
 		if (!server.isDedicatedServer()) {
 			// Singleplayer shares nothing, but a modpack's own file can still lock settings.
 			ServerLocks locks = ServerLocks.load(configFolder, false);
@@ -126,6 +127,7 @@ public final class ShareServer {
 
 	public static void stopped(MinecraftServer server) {
 		FarPlayers.stopped(server);
+		OperatorWaypoints.stopped(server);
 		Locked locks = locked;
 		if (locks != null && locks.server == server) {
 			locked = null;
@@ -141,7 +143,8 @@ public final class ShareServer {
 	/**
 	 * A player whose client has Diorama's channel joined, or said it has the channel. Server thread.
 	 * Tells them the settings it locks, if any, and on a dedicated server what it shares, which also
-	 * tells their Diorama this server has Diorama. On any server, LAN too, they hear of far players.
+	 * tells their Diorama this server has Diorama. On any server, LAN too, they hear of far players
+	 * and the operators' waypoints.
 	 */
 	public static void listening(ServerPlayer player) {
 		Locked locks = locked;
@@ -149,6 +152,7 @@ public final class ShareServer {
 			ShareProtocol.send(player, locks.locks.encode());
 		}
 		FarPlayers.listening(player);
+		OperatorWaypoints.listening(player);
 		ShareServer share = running;
 		if (share == null || player.level().getServer() != share.server) {
 			return;

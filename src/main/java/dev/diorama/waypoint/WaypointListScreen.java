@@ -116,7 +116,7 @@ public final class WaypointListScreen extends Screen {
 	 * keyboard focus, and must not act on a row it no longer sits on.
 	 */
 	private final List<Button> actions = new ArrayList<>();
-	/** Edit and Delete, which a waystone's row goes without, and Teleport, which can be off for another dimension. */
+	/** Edit and Delete, which a waystone's or server waypoint's row goes without, and Teleport, which can be off for another dimension. */
 	private @Nullable Button edit;
 	private @Nullable Button face;
 	private @Nullable Button teleport;
@@ -157,12 +157,13 @@ public final class WaypointListScreen extends Screen {
 	private @Nullable Waypoint lastClicked;
 	private boolean canTeleport;
 	/**
-	 * {@link Waystones#changes} when the rows were made. When it moves on, the screen is made again
-	 * if it shows the Waystones folder or that folder comes or goes, and otherwise left alone, as
-	 * making it again resets the search box's cursor.
+	 * {@link WaypointStore#outsideChanges} when the rows were made. When it moves on, the screen is
+	 * made again if it shows the Waystones or Server folder or one of those comes or goes, and
+	 * otherwise left alone, as making it again resets the search box's cursor.
 	 */
-	private int waystoneChanges;
-	private boolean hadWaystones;
+	private int outsideChanges;
+	/** The keys of the Waystones and Server folders listed when the rows were made. */
+	private List<String> hadOutside = List.of();
 	/**
 	 * The store's {@link WaypointStore#revision} the rows were made from, set only when they're
 	 * made. Whenever the store's is another, by the player's own change here or an addon's, the
@@ -209,7 +210,7 @@ public final class WaypointListScreen extends Screen {
 	/**
 	 * The folders: the Overworld, the Nether and the End always, any other dimension with waypoints
 	 * or the player in it, then the player's own in name order, then Waystones when
-	 * the Waystones mod has told the player of any.
+	 * the Waystones mod has told the player of any, then Server when the server has waypoints.
 	 */
 	private void collectFolders(@Nullable WaypointStore store, @Nullable String here) {
 		this.folders.clear();
@@ -237,12 +238,28 @@ public final class WaypointListScreen extends Screen {
 			if (!store.waystones().isEmpty()) {
 				this.folders.add(new Folder(WaypointStore.WAYSTONES_KEY, Component.translatable("diorama.folder.waystones"), null, null));
 			}
+			if (!store.serverWaypoints().isEmpty()) {
+				this.folders.add(new Folder(WaypointStore.SERVER_KEY, Component.translatable("diorama.folder.server"), null, null));
+			}
 		}
 		if (this.folderKey == null || this.folders.stream().noneMatch(f -> f.key().equals(this.folderKey))) {
 			this.folderKey = here != null ? WaypointStore.dimensionKey(here) : this.folders.get(0).key();
 			this.selected = null;
 			this.marked.clear();
 		}
+	}
+
+	/** The keys of the Waystones and Server folders, of those with waypoints in them now. */
+	private List<String> outsideFolders() {
+		WaypointStore store = WaypointStore.get();
+		List<String> keys = new ArrayList<>();
+		if (store != null && !store.waystones().isEmpty()) {
+			keys.add(WaypointStore.WAYSTONES_KEY);
+		}
+		if (store != null && !store.serverWaypoints().isEmpty()) {
+			keys.add(WaypointStore.SERVER_KEY);
+		}
+		return keys;
 	}
 
 	private Folder folder() {
@@ -259,7 +276,7 @@ public final class WaypointListScreen extends Screen {
 		WaypointStore store = WaypointStore.get();
 		java.util.Map<String, Integer> counts = new java.util.HashMap<>();
 		if (store != null) {
-			for (List<Waypoint> list : List.of(store.all(), store.waystones())) {
+			for (List<Waypoint> list : List.of(store.all(), store.outside())) {
 				for (Waypoint waypoint : list) {
 					counts.merge(store.folderKey(waypoint), 1, Integer::sum);
 				}
@@ -319,7 +336,7 @@ public final class WaypointListScreen extends Screen {
 		}
 	}
 
-	/** The selected rows that can be moved and deleted: all but waystones. */
+	/** The selected rows that can be moved and deleted: all but waystones and server waypoints. */
 	private List<Waypoint> movable() {
 		return this.marked.stream().filter(Waypoint::editable).toList();
 	}
@@ -396,17 +413,17 @@ public final class WaypointListScreen extends Screen {
 
 	/**
 	 * A selected row's waypoint as the rows are made again: the same one, if it's still listed. A
-	 * waystone is a new object each time the server sends it, so it's found again among the
-	 * waystones by its ID; only Hide, Show and Teleport act on one.
+	 * waystone can be a new object each time the server sends it, so it's found again among the
+	 * waystones and server waypoints by its ID; only Hide, Show and Teleport act on one.
 	 */
-	private static @Nullable Waypoint again(Waypoint waypoint, java.util.Set<Waypoint> listed, java.util.Map<UUID, Waypoint> waystones) {
+	private static @Nullable Waypoint again(Waypoint waypoint, java.util.Set<Waypoint> listed, java.util.Map<UUID, Waypoint> outside) {
 		if (listed.contains(waypoint)) {
 			return waypoint;
 		}
-		return waypoint.kind == Waypoint.Kind.WAYSTONE ? waystones.get(waypoint.id) : null;
+		return waypoint.kind.outside() ? outside.get(waypoint.id) : null;
 	}
 
-	/** What the Delete waiting for its second click deletes: the selected rows but waystones, or the one row. */
+	/** What the Delete waiting for its second click deletes: the selected rows but waystones and server waypoints, or the one row. */
 	private List<Waypoint> deleting() {
 		return this.marked.size() > 1 ? this.movable() : this.selected == null ? List.of() : List.of(this.selected);
 	}
@@ -433,7 +450,7 @@ public final class WaypointListScreen extends Screen {
 		this.collectFolders(store, here);
 		if (store != null && viewer != null && here != null) {
 			String key = this.folder().key();
-			for (List<Waypoint> list : List.of(store.all(), store.waystones())) {
+			for (List<Waypoint> list : List.of(store.all(), store.outside())) {
 				for (Waypoint waypoint : list) {
 					(store.folderKey(waypoint).equals(key) ? this.all : this.others).add(waypoint);
 				}
@@ -441,10 +458,10 @@ public final class WaypointListScreen extends Screen {
 			this.resort(store);
 		}
 		// With this dimension's waypoints switched off here, the folder bar stays to switch them on again.
-		this.empty = store == null || store.all().isEmpty() && store.customFolders().isEmpty() && store.waystones().isEmpty()
+		this.empty = store == null || store.all().isEmpty() && store.customFolders().isEmpty() && store.outside().isEmpty()
 			&& (here == null || store.showsIn(here, here));
-		this.waystoneChanges = Waystones.changes();
-		this.hadWaystones = store != null && !store.waystones().isEmpty();
+		this.outsideChanges = WaypointStore.outsideChanges();
+		this.hadOutside = this.outsideFolders();
 		// -1 with no store: one that comes later, at revision 0, still makes the rows again.
 		this.storeRevision = store == null ? -1 : store.revision();
 		this.folderArmed = false;
@@ -456,17 +473,17 @@ public final class WaypointListScreen extends Screen {
 			java.util.Set<Waypoint> listed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 			listed.addAll(this.all);
 			listed.addAll(this.others);
-			java.util.Map<UUID, Waypoint> waystones = new java.util.HashMap<>();
+			java.util.Map<UUID, Waypoint> outside = new java.util.HashMap<>();
 			for (Waypoint waypoint : listed) {
-				if (waypoint.kind == Waypoint.Kind.WAYSTONE) {
-					waystones.putIfAbsent(waypoint.id, waypoint);
+				if (waypoint.kind.outside()) {
+					outside.putIfAbsent(waypoint.id, waypoint);
 				}
 			}
-			this.selected = this.selected == null ? null : again(this.selected, listed, waystones);
+			this.selected = this.selected == null ? null : again(this.selected, listed, outside);
 			List<Waypoint> wasMarked = List.copyOf(this.marked);
 			this.marked.clear();
 			for (Waypoint waypoint : wasMarked) {
-				Waypoint now = again(waypoint, listed, waystones);
+				Waypoint now = again(waypoint, listed, outside);
 				if (now != null) {
 					this.marked.add(now);
 				}
@@ -830,7 +847,7 @@ public final class WaypointListScreen extends Screen {
 	/**
 	 * The selected row's buttons, right-aligned inside it: Edit, Hide or Show, Face, Teleport, then
 	 * Delete in red. Once Delete is clicked they become one red Click again to delete across them.
-	 * A waystone's row has only Hide or Show, Face and Teleport. Several rows have Move, Hide or
+	 * A waystone's or server waypoint's row has only Hide or Show, Face and Teleport. Several rows have Move, Hide or
 	 * Show and Delete, on the row clicked last.
 	 */
 	private void placeRowButtons() {
@@ -941,9 +958,9 @@ public final class WaypointListScreen extends Screen {
 	}
 
 	/**
-	 * The buttons the selected row has: all but Move, and for a waystone not Edit and Delete either.
-	 * Several rows have Move, Hide or Show and Delete; Move and Delete only with a row among them
-	 * that isn't a waystone.
+	 * The buttons the selected row has: all but Move, and for a waystone or server waypoint not Edit
+	 * and Delete either. Several rows have Move, Hide or Show and Delete; Move and Delete only with
+	 * a row among them that's the player's.
 	 */
 	private List<Button> rowActions() {
 		List<Button> buttons = new ArrayList<>(this.actions);
@@ -1527,21 +1544,21 @@ public final class WaypointListScreen extends Screen {
 
 	@Override
 	public void tick() {
-		// A waystone renamed, moved or gone while the list is open, or the Waystones folder coming or going.
-		int changes = Waystones.changes();
-		if (changes != this.waystoneChanges) {
-			this.waystoneChanges = changes;
+		// A waystone or server waypoint renamed, moved or gone while the list is open, or the
+		// Waystones or Server folder coming or going.
+		int changes = WaypointStore.outsideChanges();
+		if (changes != this.outsideChanges) {
+			this.outsideChanges = changes;
 			// The open list of folders has the counts from before: closed, to be opened on the new ones.
 			this.folderMenu = null;
 			WaypointStore store = WaypointStore.get();
-			boolean hasWaystones = store != null && !store.waystones().isEmpty();
-			// A search may have waystones among its rows whatever the folder.
-			if (hasWaystones != this.hadWaystones || WaypointStore.WAYSTONES_KEY.equals(this.folderKey) || !this.query().isEmpty()) {
+			// A search may have them among its rows whatever the folder.
+			if (!this.outsideFolders().equals(this.hadOutside) || this.hadOutside.contains(this.folderKey) || !this.query().isEmpty()) {
 				this.rebuildWidgets();
 			} else if (store != null) {
-				// Nothing typed and another folder shown: the waystones a search would look through, made anew.
-				this.others.removeIf(w -> w.kind == Waypoint.Kind.WAYSTONE);
-				this.others.addAll(store.waystones());
+				// Nothing typed and another folder shown: the ones a search would look through, made anew.
+				this.others.removeIf(w -> w.kind.outside());
+				this.others.addAll(store.outside());
 				this.resort(store);
 			}
 		}
@@ -1558,14 +1575,14 @@ public final class WaypointListScreen extends Screen {
 	}
 
 	/**
-	 * Whether the store still has every one of these rows' waypoints (a waystone is the Waystones
-	 * mod's, and always counts). If one went since the rows were made, by an addon say, the rows
+	 * Whether the store still has every one of these rows' waypoints (a waystone or server waypoint
+	 * is its owner's, and always counts). If one went since the rows were made, by an addon say, the rows
 	 * are made again now and the click does nothing: the player sees what's there and can click
 	 * again.
 	 */
 	private boolean stillHeld(WaypointStore store, java.util.Collection<Waypoint> acting) {
 		for (Waypoint waypoint : acting) {
-			if (waypoint.kind != Waypoint.Kind.WAYSTONE && !store.holds(waypoint)) {
+			if (!waypoint.kind.outside() && !store.holds(waypoint)) {
 				this.refreshRows();
 				return false;
 			}
