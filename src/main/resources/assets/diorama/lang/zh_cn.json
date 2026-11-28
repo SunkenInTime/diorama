@@ -416,6 +416,7 @@
 	"diorama.folder.rename": "重命名",
 	"diorama.folder.show_here": "在此显示",
 	"diorama.folder.show_here.tooltip": "当你在%2$s时，%1$s的路径点也会以半透明显示在地图和世界中，位于对应的%2$s坐标处。持续到你离开世界为止。",
+	"diorama.folder.show_here.own_tooltip": "%1$s所有文件夹中的路径点都会在这里显示在地图和世界中。关闭后，在重新打开之前一个也不显示。“隐藏”只隐藏这个文件夹里的。",
 	"diorama.folder.rename_title": "重命名文件夹",
 	"diorama.settings.frame": "边框",
 	"diorama.settings.frame.classic": "经典",
