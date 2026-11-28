@@ -193,7 +193,10 @@ public final class MapSession {
 		return server.overworld().getSeed();
 	}
 
-	/** Saves and ends the session. For closing the game; leaving a world is noticed by {@link #tick}. */
+	/**
+	 * Saves and ends the session. For closing the game, and for a world whose folder changed
+	 * ({@link ServerAddresses}): the next tick starts one there. Leaving a world is noticed by {@link #tick}.
+	 */
 	public static void close() {
 		if (current != null) {
 			current.end();
