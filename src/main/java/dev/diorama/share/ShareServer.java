@@ -42,7 +42,8 @@ import org.jspecify.annotations.Nullable;
  * go out, only of the level the player is in, and only the view from the sky.
  *
  * <p>Only dedicated servers share. In singleplayer the client reads the save itself, and a LAN
- * world's host has no settings file for it.
+ * world's host has no settings file for it. What a LAN world does have is players, who see their
+ * teammates from afar as on a server ({@link FarPlayers}).
  */
 public final class ShareServer {
 	/** The most chunks a player can have waiting; older asks past this are dropped, and asked again. */
@@ -84,7 +85,10 @@ public final class ShareServer {
 	public static void started(MinecraftServer server, Path configFolder) {
 		if (!server.isDedicatedServer()) {
 			// Singleplayer shares nothing, but a modpack's own file can still lock settings.
-			lock(server, ServerLocks.load(configFolder, false));
+			ServerLocks locks = ServerLocks.load(configFolder, false);
+			lock(server, locks);
+			// Opened to LAN, its players see their teammates from afar; until then it sends nothing.
+			FarPlayers.started(server, configFolder, locks);
 			return;
 		}
 		ShareSettings settings = ShareSettings.load(configFolder);
@@ -137,19 +141,19 @@ public final class ShareServer {
 	/**
 	 * A player whose client has Diorama's channel joined, or said it has the channel. Server thread.
 	 * Tells them the settings it locks, if any, and on a dedicated server what it shares, which also
-	 * tells their Diorama this server has Diorama.
+	 * tells their Diorama this server has Diorama. On any server, LAN too, they hear of far players.
 	 */
 	public static void listening(ServerPlayer player) {
 		Locked locks = locked;
 		if (locks != null && player.level().getServer() == locks.server) {
 			ShareProtocol.send(player, locks.locks.encode());
 		}
+		FarPlayers.listening(player);
 		ShareServer share = running;
 		if (share == null || player.level().getServer() != share.server) {
 			return;
 		}
 		ShareProtocol.send(player, share.settings.encode());
-		FarPlayers.listening(player);
 	}
 
 	/** A message from a player's Diorama. Server thread. */

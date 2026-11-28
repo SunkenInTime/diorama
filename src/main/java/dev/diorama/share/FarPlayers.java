@@ -39,6 +39,10 @@ import org.jspecify.annotations.Nullable;
  * <p>Nothing is sent while the server's {@code radar-allowed} is false, and no one is told about a
  * player in a dimension the server keeps off the map. Where players are is never stored: each
  * message says who a player sees right now, and replaces the one before it.
+ *
+ * <p>A singleplayer world opened to LAN is a server too, and its players see each other the same
+ * way, by the same rule: the host has no settings file unless a modpack put one there, so it's
+ * teammates. Until the world is open, or has someone else on it, nothing is looked up or sent.
  */
 public final class FarPlayers {
 	/** Who a player with Diorama sees from any distance. */
@@ -65,6 +69,8 @@ public final class FarPlayers {
 	/** Every so many sends, each player is told again though nothing changed, in case their Diorama lost it. */
 	private static final int AGAIN = 40;
 	private static volatile @Nullable FarPlayers running;
+	/** The message that names no one. */
+	private static final byte[] NO_ONE = message(List.of());
 
 	private final MinecraftServer server;
 	private final Who who;
@@ -74,8 +80,15 @@ public final class FarPlayers {
 	private final AtomicBoolean waiting = new AtomicBoolean();
 	/** Counts {@link #send}s, for {@link #AGAIN}. */
 	private int sends;
+	/** Times the clock had the server look who to tell, for tests. Server thread. */
+	private int wakes;
 	private final Thread clock;
 	private volatile boolean stopped;
+	/**
+	 * Singleplayer, not open to LAN, with no one owed a message: the clock leaves the server be
+	 * until the world is opened or someone else joins. Set by {@link #send}.
+	 */
+	private volatile boolean quiet;
 
 	private FarPlayers(MinecraftServer server, Who who) {
 		this.server = server;
@@ -83,22 +96,30 @@ public final class FarPlayers {
 		this.teams = who == Who.TEAM ? Teams.installed() : List.of();
 		this.clock = new Thread(this::run, "diorama-far-players");
 		this.clock.setDaemon(true);
+		this.quiet = !server.isDedicatedServer();
 	}
 
-	/** A dedicated server started: reads the setting, adding it to the file if it isn't there. */
+	/**
+	 * A server started: reads the setting. A dedicated server adds it to the file if it isn't there;
+	 * singleplayer only reads a file a modpack put there, and writes nothing.
+	 */
 	static void started(MinecraftServer server, Path configFolder, ServerLocks locks) {
-		Who who = load(configFolder);
+		boolean dedicated = server.isDedicatedServer();
+		Who who = load(configFolder, dedicated);
 		if (who == Who.OFF || !locks.radarAllowed()) {
 			return;
 		}
 		FarPlayers far = new FarPlayers(server, who);
 		if (who == Who.TEAM && far.teams.isEmpty()) {
-			Diorama.LOGGER.info("Diorama on the server: far-players is team, and neither FTB Teams nor Open Parties and Claims is installed, so players see no one from afar");
+			if (dedicated) {
+				Diorama.LOGGER.info("Diorama on the server: far-players is team, and neither FTB Teams nor Open Parties and Claims is installed, so players see no one from afar");
+			}
 			return;
 		}
 		running = far;
 		far.clock.start();
-		Diorama.LOGGER.info("Diorama on the server: players with Diorama see {} from any distance", who == Who.EVERYONE ? "everyone" : "their team (" + String.join(", ", far.teams.stream().map(Teams::name).toList()) + ")");
+		Diorama.LOGGER.info("Diorama on the server: players with Diorama see {} from any distance{}", who == Who.EVERYONE ? "everyone" : "their team (" + String.join(", ", far.teams.stream().map(Teams::name).toList()) + ")",
+			dedicated ? "" : " once this world is open to LAN");
 	}
 
 	static void stopped(MinecraftServer server) {
@@ -119,7 +140,7 @@ public final class FarPlayers {
 		}
 	}
 
-	static Who load(Path configFolder) {
+	static Who load(Path configFolder, boolean addMissing) {
 		Path file = configFolder.resolve(ShareSettings.FILE);
 		Properties properties = new Properties();
 		if (Files.exists(file)) {
@@ -131,7 +152,7 @@ public final class FarPlayers {
 				return Who.OFF;
 			}
 		}
-		if (!properties.containsKey(KEY)) {
+		if (addMissing && !properties.containsKey(KEY)) {
 			try {
 				Files.createDirectories(configFolder);
 				Files.writeString(file, (Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "") + ABOUT + KEY + "=" + Who.TEAM.key() + "\n", StandardCharsets.UTF_8);
@@ -156,6 +177,10 @@ public final class FarPlayers {
 			} catch (InterruptedException e) {
 				return;
 			}
+			// Read off the server thread, so a moment late at worst: opening to LAN wakes it on the next look.
+			if (this.quiet && !this.server.isPublished() && this.server.getPlayerCount() < 2) {
+				continue;
+			}
 			// One at a time: a server that's behind isn't handed a queue of these.
 			if (this.waiting.compareAndSet(false, true)) {
 				this.server.execute(() -> {
@@ -170,12 +195,22 @@ public final class FarPlayers {
 
 	/** Tells each listening player who they see and where. Server thread. */
 	private void send() {
-		if (this.listeners.isEmpty()) {
-			return;
-		}
+		this.wakes++;
 		List<ServerPlayer> online = this.server.getPlayerList().getPlayers();
 		this.listeners.keySet().removeIf(id -> this.server.getPlayerList().getPlayer(id) == null);
-		if (this.listeners.isEmpty()) {
+		boolean alone = !this.server.isDedicatedServer() && !this.server.isPublished() && online.size() < 2;
+		if (alone) {
+			// Singleplayer, not open to LAN, or no longer: no one else to see. Whoever was told about
+			// someone is told once there's no one, and the rest are told nothing.
+			for (Map.Entry<UUID, byte[]> listener : this.listeners.entrySet()) {
+				if (listener.getValue().length > 0 && !Arrays.equals(listener.getValue(), NO_ONE)) {
+					listener.setValue(NO_ONE);
+					ShareProtocol.send(this.server.getPlayerList().getPlayer(listener.getKey()), NO_ONE);
+				}
+			}
+		}
+		this.quiet = alone;
+		if (alone || this.listeners.isEmpty()) {
 			return;
 		}
 		boolean again = ++this.sends % AGAIN == 0;
@@ -198,39 +233,56 @@ public final class FarPlayers {
 		}
 		for (Map.Entry<UUID, byte[]> listener : this.listeners.entrySet()) {
 			ServerPlayer player = this.server.getPlayerList().getPlayer(listener.getKey());
-			ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-			try (DataOutputStream out = new DataOutputStream(bytes)) {
-				out.writeByte(ShareProtocol.FAR_PLAYERS);
-				// Where the shared map's messages name a dimension. No dimension has this name, so a
-				// Diorama from before this message drops it there.
-				out.writeUTF("");
-				List<ServerPlayer> seen = new ArrayList<>();
-				for (ServerPlayer other : online) {
-					if (other != player && !ShareServer.mapOff((net.minecraft.server.level.ServerLevel) other.level())
-						&& (this.who == Who.EVERYONE || together(receives.get(player.getUUID()), shares.get(other.getUUID())))) {
-						seen.add(other);
-					}
+			List<ServerPlayer> seen = new ArrayList<>();
+			for (ServerPlayer other : online) {
+				if (other != player && !ShareServer.mapOff((net.minecraft.server.level.ServerLevel) other.level())
+					&& (this.who == Who.EVERYONE || together(receives.get(player.getUUID()), shares.get(other.getUUID())))) {
+					seen.add(other);
 				}
-				out.writeShort(Math.min(seen.size(), 0xFFFF));
-				for (int i = 0; i < Math.min(seen.size(), 0xFFFF); i++) {
-					ServerPlayer other = seen.get(i);
-					out.writeLong(other.getUUID().getMostSignificantBits());
-					out.writeLong(other.getUUID().getLeastSignificantBits());
-					out.writeUTF(other.level().dimension().identifier().toString());
-					// Whole blocks: fine enough for a map, and a player standing still sends nothing new.
-					out.writeInt(other.blockPosition().getX());
-					out.writeInt(other.blockPosition().getY());
-					out.writeInt(other.blockPosition().getZ());
-				}
-			} catch (IOException e) {
-				throw new UncheckedIOException(e);
 			}
-			byte[] message = bytes.toByteArray();
+			byte[] message = message(seen);
 			if (again || !Arrays.equals(message, listener.getValue())) {
 				listener.setValue(message);
 				ShareProtocol.send(player, message);
 			}
 		}
+	}
+
+	/** How many times this server looked who to tell about far players, or -1 if they don't run; for tests. Server thread. */
+	public static int wakes(MinecraftServer server) {
+		FarPlayers far = running;
+		return far != null && far.server == server ? far.wakes : -1;
+	}
+
+	/** The players whose Diorama this server tells about far players; for tests. Server thread. */
+	public static java.util.Set<UUID> listeners(MinecraftServer server) {
+		FarPlayers far = running;
+		return far != null && far.server == server ? java.util.Set.copyOf(far.listeners.keySet()) : java.util.Set.of();
+	}
+
+	/** A {@link ShareProtocol#FAR_PLAYERS} message naming these players. */
+	private static byte[] message(List<ServerPlayer> seen) {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		try (DataOutputStream out = new DataOutputStream(bytes)) {
+			out.writeByte(ShareProtocol.FAR_PLAYERS);
+			// Where the shared map's messages name a dimension. No dimension has this name, so a
+			// Diorama from before this message drops it there.
+			out.writeUTF("");
+			out.writeShort(Math.min(seen.size(), 0xFFFF));
+			for (int i = 0; i < Math.min(seen.size(), 0xFFFF); i++) {
+				ServerPlayer other = seen.get(i);
+				out.writeLong(other.getUUID().getMostSignificantBits());
+				out.writeLong(other.getUUID().getLeastSignificantBits());
+				out.writeUTF(other.level().dimension().identifier().toString());
+				// Whole blocks: fine enough for a map, and a player standing still sends nothing new.
+				out.writeInt(other.blockPosition().getX());
+				out.writeInt(other.blockPosition().getY());
+				out.writeInt(other.blockPosition().getZ());
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+		return bytes.toByteArray();
 	}
 
 	/** Whether a player who receives from these teams sees one who shares with those: the same team in some mod. */

@@ -118,6 +118,7 @@ public final class WaypointListScreen extends Screen {
 	private final List<Button> actions = new ArrayList<>();
 	/** Edit and Delete, which a waystone's row goes without, and Teleport, which can be off for another dimension. */
 	private @Nullable Button edit;
+	private @Nullable Button face;
 	private @Nullable Button teleport;
 	private @Nullable Button delete;
 	private final MapPiece piece = new MapPiece(88, 56, 12);
@@ -622,6 +623,8 @@ public final class WaypointListScreen extends Screen {
 		this.actions.add(this.move);
 		this.visibility = this.action(Component.translatable("diorama.waypoints.hide"), () -> this.toggleVisible(this.selected));
 		this.actions.add(this.visibility);
+		this.face = this.action(Component.translatable("diorama.waypoint.face"), () -> this.face(this.selected));
+		this.actions.add(this.face);
 		this.teleport = null;
 		if (this.canTeleport) {
 			this.teleport = this.action(Component.translatable("diorama.waypoint.teleport"), () -> this.teleport(this.selected));
@@ -825,10 +828,10 @@ public final class WaypointListScreen extends Screen {
 	}
 
 	/**
-	 * The selected row's buttons, right-aligned inside it: Edit, Hide or Show, Teleport, then
+	 * The selected row's buttons, right-aligned inside it: Edit, Hide or Show, Face, Teleport, then
 	 * Delete in red. Once Delete is clicked they become one red Click again to delete across them.
-	 * A waystone's row has only Hide or Show and Teleport. Several rows have Move, Hide or Show and
-	 * Delete, on the row clicked last.
+	 * A waystone's row has only Hide or Show, Face and Teleport. Several rows have Move, Hide or
+	 * Show and Delete, on the row clicked last.
 	 */
 	private void placeRowButtons() {
 		int row = this.selected == null ? -1 : this.rows.indexOf(this.selected);
@@ -862,6 +865,11 @@ public final class WaypointListScreen extends Screen {
 		Button teleport = this.teleport;
 		if (shown && teleport != null && buttons.contains(teleport)) {
 			teleport.active = !this.armed && Waypoints.canTeleport(this.selected.dimension);
+		}
+		Button face = this.face;
+		if (shown && face != null && buttons.contains(face)) {
+			// A waypoint of another dimension has a spot here only where its folder shows here too.
+			face.active = !this.armed && Waypoints.canFace() && Waypoints.standingHere(this.selected) != null;
 		}
 		Button confirm = this.confirm;
 		if (confirm != null) {
@@ -941,6 +949,7 @@ public final class WaypointListScreen extends Screen {
 		List<Button> buttons = new ArrayList<>(this.actions);
 		if (this.marked.size() > 1) {
 			buttons.remove(this.edit);
+			buttons.remove(this.face);
 			buttons.remove(this.teleport);
 			if (this.movable().isEmpty()) {
 				buttons.remove(this.move);
@@ -1669,6 +1678,16 @@ public final class WaypointListScreen extends Screen {
 		this.marked.clear();
 		this.armed = false;
 		this.rebuildWidgets();
+	}
+
+	/** Back in the world, looking at where the waypoint stands. */
+	private void face(@Nullable Waypoint waypoint) {
+		Waypoint here = waypoint == null ? null : Waypoints.standingHere(waypoint);
+		if (here == null || !Waypoints.canFace()) {
+			return;
+		}
+		Waypoints.face(here.x, here.y, here.z);
+		this.minecraft.gui.setScreen(null);
 	}
 
 	private void teleport(@Nullable Waypoint waypoint) {

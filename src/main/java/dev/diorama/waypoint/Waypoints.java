@@ -113,6 +113,63 @@ public final class Waypoints {
 		}
 	}
 
+	/**
+	 * Where a waypoint stands in the player's dimension: the waypoint itself in its own dimension,
+	 * the copy at this dimension's coordinates for one of a dimension shown here too
+	 * ({@link WaypointStore#shownIn}), else null.
+	 */
+	public static @Nullable Waypoint standingHere(Waypoint waypoint) {
+		String here = dimension();
+		WaypointStore store = WaypointStore.get();
+		if (here == null || store == null) {
+			return null;
+		}
+		if (waypoint.dimension.equals(here)) {
+			return waypoint;
+		}
+		for (Waypoint shown : store.shownIn(here)) {
+			if (shown.original != null && shown.id.equals(waypoint.id)) {
+				return shown;
+			}
+		}
+		return null;
+	}
+
+	/** Whether the camera is the player's own, to turn: not someone they're spectating through. */
+	public static boolean canFace() {
+		Minecraft mc = Minecraft.getInstance();
+		return mc.player != null && mc.getCameraEntity() == mc.player;
+	}
+
+	/**
+	 * Turns the player to look at the spot a waypoint at a block position has its marker in the
+	 * world, the shortest way round, as moving the mouse would: a way out found without teleporting
+	 * (issue #428). Right above or below it, the player looks straight up or down and keeps their heading.
+	 */
+	public static void face(int x, int y, int z) {
+		// Checked again here: a menu offering Face may have stayed open since the server put the camera on someone else.
+		if (!canFace()) {
+			return;
+		}
+		LocalPlayer player = Minecraft.getInstance().player;
+		// The marker's spot, as WaypointHud draws it: the middle of the block's top.
+		var eye = player.getEyePosition();
+		double dx = x + 0.5 - eye.x;
+		double dy = y + 1.0 - eye.y;
+		double dz = z + 0.5 - eye.z;
+		double flat = Math.sqrt(dx * dx + dz * dz);
+		float yaw = player.getYRot();
+		if (flat > 1.0E-3) {
+			yaw += net.minecraft.util.Mth.wrapDegrees((float) Math.toDegrees(Math.atan2(-dx, dz)) - yaw);
+		}
+		float pitch = flat > 1.0E-3 || Math.abs(dy) > 1.0E-3 ? (float) -Math.toDegrees(Math.atan2(dy, flat)) : player.getXRot();
+		player.setYRot(yaw);
+		player.setXRot(pitch);
+		// Snapped: the frame after doesn't swing over from where the player was looking.
+		player.yRotO = yaw;
+		player.xRotO = pitch;
+	}
+
 	private static boolean wasSleeping;
 
 	/**
