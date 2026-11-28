@@ -20,7 +20,7 @@ import net.minecraft.world.phys.Vec3;
  * Used as a player would, with the player looking the other way each time: the waypoint list's
  * Face button, the Face line of a pin's menu on the map, and Face here on a spot of the map. Each
  * leaves the game with the waypoint's marker on the crosshair. A Nether waypoint can be faced from
- * the Overworld only once its folder shows here, and then at its spot here, an eighth of the way out.
+ * the Overworld only once its folder shows here, and then at its spot here, at eight times its x and z.
  */
 final class FaceWaypointTest {
 	private static final String OVERWORLD = "minecraft:overworld";

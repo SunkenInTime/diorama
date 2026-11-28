@@ -1152,8 +1152,10 @@ public final class MapScreen extends Screen {
 		List<MapMenu.Item> items = new ArrayList<>();
 		items.add(MapMenu.Item.info(this.where(x, y, z)));
 		items.add(MapMenu.Item.action(Component.translatable("diorama.menu.face_here"), this.canFace(), () -> {
-			Waypoints.face(x, y, z);
-			this.minecraft.gui.setScreen(null);
+			if (this.canFace()) {
+				Waypoints.face(x, y, z);
+				this.minecraft.gui.setScreen(null);
+			}
 		}));
 		items.add(MapMenu.Item.action(Component.translatable("diorama.menu.teleport_here"), Waypoints.canTeleport(dimension), () -> {
 			Waypoints.teleport(dimension, x, y, z);
@@ -1194,8 +1196,11 @@ public final class MapScreen extends Screen {
 				this.minecraft.gui.setScreen(new WaypointEditScreen(this, waypoint, false)))));
 		}
 		items.add(MapMenu.Item.action(Component.translatable("diorama.waypoint.face"), this.canFace(), ifHeld(waypoint, () -> {
-			Waypoints.face(shown.x, shown.y, shown.z);
-			this.minecraft.gui.setScreen(null);
+			// The menu may have stayed open past a dimension change or the camera going to someone else.
+			if (this.canFace()) {
+				Waypoints.face(shown.x, shown.y, shown.z);
+				this.minecraft.gui.setScreen(null);
+			}
 		})));
 		items.add(MapMenu.Item.action(Component.translatable("diorama.waypoint.teleport"), Waypoints.canTeleport(waypoint.dimension), ifHeld(waypoint, () -> {
 			Waypoints.teleport(waypoint.dimension, waypoint.x, waypoint.y, waypoint.z);

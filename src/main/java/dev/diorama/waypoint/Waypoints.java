@@ -147,10 +147,11 @@ public final class Waypoints {
 	 * (issue #428). Right above or below it, the player looks straight up or down and keeps their heading.
 	 */
 	public static void face(int x, int y, int z) {
-		LocalPlayer player = Minecraft.getInstance().player;
-		if (player == null) {
+		// Checked again here: a menu offering Face may have stayed open since the server put the camera on someone else.
+		if (!canFace()) {
 			return;
 		}
+		LocalPlayer player = Minecraft.getInstance().player;
 		// The marker's spot, as WaypointHud draws it: the middle of the block's top.
 		var eye = player.getEyePosition();
 		double dx = x + 0.5 - eye.x;
