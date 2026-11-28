@@ -15,6 +15,7 @@ import dev.diorama.data.SavedBiomes;
 import dev.diorama.render.MapLevel;
 import dev.diorama.render.MapViewport;
 import dev.diorama.render.Markers;
+import dev.diorama.render.NightLook;
 import dev.diorama.render.Pins;
 import dev.diorama.render.Radar;
 import dev.diorama.render.SavedChunkImport;
@@ -99,6 +100,11 @@ public final class MapScreen extends Screen {
 	private static final int BAR = 16;
 	private static final int BOTTOM_BAR = 14;
 	private static final Component HELP = Component.translatable("diorama.map.help");
+	/**
+	 * Switches between day and night on the map, for Light: N, which the issue asked for, is the
+	 * letter on the facing button beside it. Fixed, as C for caves is.
+	 */
+	private static final int DAY_NIGHT_KEY = InputConstants.KEY_L;
 	private static final String STATUS_GAP = "   ·   ";
 	/** One press of a zoom button: two notches of the mouse wheel. */
 	private static final int ZOOM_BUTTON_STEPS = 2;
@@ -182,6 +188,11 @@ public final class MapScreen extends Screen {
 	/** That map while it's open. It's closed with the screen, and with each screen opened over this one. */
 	private @Nullable OtherMap otherMap;
 	private Button facingButton;
+	/**
+	 * Switches the sky view between day and night, as JourneyMap's Day and Night buttons do; Xaero's
+	 * World Map has only its Lighting setting. Changes Settings' Day and night, so the minimap follows.
+	 */
+	private Button dayNightButton;
 	/**
 	 * Opens the box for typed or pasted coordinates, as Xaero's World Map's "Hop to specified
 	 * coordinates" button does, at the left edge like it: above the dimension button's place.
@@ -334,6 +345,8 @@ public final class MapScreen extends Screen {
 		}).size(20, 20).createNarration(n -> Component.translatable("diorama.map.recenter")).build());
 		this.facingButton = this.addRenderableWidget(Button.builder(facingLetter(), b -> this.turn(DrawMode.shiftDown() ? -1 : 1))
 			.size(20, 20).createNarration(n -> Component.translatable("diorama.map.facing." + Projection.facing().id())).build());
+		this.dayNightButton = this.addRenderableWidget(Button.builder(Component.empty(), b -> this.flipDayNight())
+			.size(20, 20).createNarration(n -> this.dayNightName().copy()).build());
 		this.sliceUp = this.addRenderableWidget(Button.builder(Component.empty(), b -> {
 			this.menu = null;
 			this.shiftSlice(DepthGauge.STEP, MapSession.viewer());
@@ -532,6 +545,9 @@ public final class MapScreen extends Screen {
 		this.facingButton.setPosition(x - 22, y + 48);
 		// The draw tools can reach down this far on a short window, and turning moves what's being drawn on.
 		this.facingButton.visible = !this.draw.active();
+		// Only where the map has a night to show, and like the facing button not while drawing.
+		this.dayNightButton.visible = !this.draw.active() && this.hasNight();
+		this.dayNightButton.setPosition(x - 22, y + 22);
 		// Nothing to switch to until a second dimension has a map. Not while drawing, where the draw
 		// tools can reach down this far on a short window.
 		this.dimensionButton.visible = this.severalDimensions && Settings.get().mapDimensionButton && !this.draw.active();
@@ -722,6 +738,9 @@ public final class MapScreen extends Screen {
 		this.draw.drawControls(graphics);
 		if (this.export.visible) {
 			DrawMode.icon(graphics, PICTURE, this.export.getX(), this.export.getY(), 0xFFFFFFFF);
+		}
+		if (this.dayNightButton.visible) {
+			DrawMode.icon(graphics, this.showsNight() ? MOON : SUN, this.dayNightButton.getX(), this.dayNightButton.getY(), 0xFFFFFFFF);
 		}
 		if (this.dimensionButton.visible) {
 			this.drawDimensionIcon(graphics);
@@ -1391,6 +1410,9 @@ public final class MapScreen extends Screen {
 				this.toggleCaves();
 				return true;
 				}
+			case DAY_NIGHT_KEY -> {
+				return this.flipDayNight();
+				}
 			case InputConstants.KEY_PAGEUP -> {
 				this.menu = null;
 				this.shiftSlice(4, viewer);
@@ -1834,6 +1856,59 @@ public final class MapScreen extends Screen {
 		"....#...."
 	};
 
+	/** The day and night button's icons for what the map shows now: a sun and a crescent moon, 9 by 9. */
+	private static final String[] SUN = {
+		"....#....",
+		".#.....#.",
+		"...###...",
+		"..#####..",
+		"#.#####.#",
+		"..#####..",
+		"...###...",
+		".#.....#.",
+		"....#...."
+	};
+	private static final String[] MOON = {
+		"...###...",
+		".###.....",
+		".###.....",
+		"###......",
+		"###......",
+		"####.....",
+		".###.....",
+		".#####...",
+		"...###..."
+	};
+
+	/** Whether the view on screen gets dark at night: the sky view of the player's own dimension where time moves. */
+	private boolean hasNight() {
+		MapSession session = MapSession.get();
+		return this.otherDimension == null && session != null && NightLook.hasNight(session.map(), this.layer);
+	}
+
+	/** Whether the sky view is drawn as night right now, as the player's Day and night setting has it. */
+	private boolean showsNight() {
+		ClientLevel level = this.minecraft.level;
+		return level != null && NightLook.looksNight(Settings.get().dayNight, level);
+	}
+
+	/** "Day and night: World time", the setting the button changes, as the Look tab names it. */
+	private Component dayNightName() {
+		return Component.translatable("diorama.map.day_night",
+			Component.translatable("diorama.settings.day_night." + Settings.get().dayNight.name().toLowerCase(java.util.Locale.ROOT)));
+	}
+
+	/** The day and night button and key: shows the other one, where the map has a night; false where it hasn't. */
+	private boolean flipDayNight() {
+		ClientLevel level = this.minecraft.level;
+		if (level == null || !this.hasNight()) {
+			return false;
+		}
+		this.menu = null;
+		NightLook.flip(level);
+		return true;
+	}
+
 	/** A small up or down arrow on a slice button, grey when it can't go further. */
 	private void caret(GuiGraphicsExtractor graphics, Button button, boolean down) {
 		int colour = button.active ? 0xFFFFFFFF : 0xFFA0A0A0;
@@ -1855,7 +1930,7 @@ public final class MapScreen extends Screen {
 
 	/** Whether a point is on a shown button, whether or not it can be pressed right now. */
 	private boolean onButton(double x, double y) {
-		for (AbstractWidget widget : new AbstractWidget[] {this.facingButton, this.dimensionButton, this.goButton, this.goBox, this.mapsButton, this.waypointsButton, this.settingsButton, this.export, this.zoomIn, this.zoomOut, this.recenter, this.sliceUp, this.sliceDown, this.drawButton}) {
+		for (AbstractWidget widget : new AbstractWidget[] {this.facingButton, this.dayNightButton, this.dimensionButton, this.goButton, this.goBox, this.mapsButton, this.waypointsButton, this.settingsButton, this.export, this.zoomIn, this.zoomOut, this.recenter, this.sliceUp, this.sliceDown, this.drawButton}) {
 			if (on(widget, x, y)) {
 				return true;
 			}
@@ -1907,6 +1982,10 @@ public final class MapScreen extends Screen {
 				walk ? Component.translatable("diorama.map.facing_walk")
 					: DioramaClient.TURN_MAP.isUnbound() ? Component.translatable("diorama.map.facing_turn")
 					: Component.translatable("diorama.map.facing_turn_key", DioramaClient.TURN_MAP.getTranslatedKeyMessage()));
+		}
+		if (on(this.dayNightButton, x, y)) {
+			return tip(this.dayNightButton, this.dayNightName(),
+				Component.translatable(this.showsNight() ? "diorama.map.day_night.to_day" : "diorama.map.day_night.to_night", keyName(DAY_NIGHT_KEY)));
 		}
 		if (on(this.recenter, x, y)) {
 			return tip(this.recenter, Component.translatable("diorama.map.recenter"), key(keyName(InputConstants.KEY_SPACE)));
@@ -2146,6 +2225,11 @@ public final class MapScreen extends Screen {
 	/** For tests: the button that turns draw mode on and off. */
 	public Button drawButton() {
 		return this.drawButton;
+	}
+
+	/** For tests: the button that switches between day and night. */
+	public Button dayNightButton() {
+		return this.dayNightButton;
 	}
 
 	/** For tests: the button that steps through the dimensions. */
