@@ -106,7 +106,8 @@ public final class ServerAddressesScreen extends Screen {
 
 	private void use(@Nullable String address) {
 		String joined = this.joined;
-		if (address == null || joined == null) {
+		// The row in use is already the map: a double-click there mustn't skip the address it goes through.
+		if (address == null || joined == null || address.equals(this.inUse)) {
 			return;
 		}
 		this.failed = !ServerAddresses.link(joined, address);
