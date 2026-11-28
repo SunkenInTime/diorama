@@ -15,9 +15,11 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -189,11 +191,31 @@ public final class MapBackup {
 		Path folder = folder();
 		Files.createDirectories(folder);
 		String base = sanitize(snapshot.world()) + "_" + LocalDateTime.now().format(NAME);
-		Path file = folder.resolve(base + ".zip");
-		for (int i = 2; Files.exists(file); i++) {
-			file = folder.resolve(base + "_" + i + ".zip");
+		Path file;
+		Path part;
+		OutputStream stream;
+		for (int i = 1; ; i++) {
+			String name = i == 1 ? base + ".zip" : base + "_" + i + ".zip";
+			Path candidate = folder.resolve(name);
+			if (Files.exists(candidate)) {
+				continue;
+			}
+			Path temp = candidate.resolveSibling(name + ".part");
+			try {
+				OutputStream created = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+				if (Files.exists(candidate)) {
+					created.close();
+					Files.deleteIfExists(temp);
+					continue;
+				}
+				file = candidate;
+				part = temp;
+				stream = created;
+				break;
+			} catch (FileAlreadyExistsException e) {
+				// Another export is writing this slot right now.
+			}
 		}
-		Path part = file.resolveSibling(file.getFileName() + ".part");
 		Manifest manifest = new Manifest();
 		manifest.made = System.currentTimeMillis();
 		manifest.world = snapshot.world();
@@ -209,7 +231,7 @@ public final class MapBackup {
 			entry.bytes = each.stream().mapToLong(MapBackup::sizeOf).sum();
 			manifest.maps.add(entry);
 		}
-		try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(part))) {
+		try (ZipOutputStream zip = new ZipOutputStream(stream)) {
 			putText(zip, MANIFEST, GSON.toJson(manifest));
 			putText(zip, READABLE, snapshot.readable());
 			putText(zip, WAYPOINTS, GSON.toJson(snapshot.waypoints()));
@@ -460,8 +482,9 @@ public final class MapBackup {
 				deleteTree(target);
 				continue;
 			}
-			addMarkers(unpacked, entry.dimension, id);
-			added++;
+			if (putMarkers(unpacked, entry.dimension, id, false)) {
+				added++;
+			}
 		}
 		return added;
 	}
@@ -487,8 +510,8 @@ public final class MapBackup {
 				continue;
 			}
 			MapSession.mapChanged(entry.dimension);
-			// Named as an unpacked backup is, so one a game that quit left is thrown away at the next import.
-			Path old = target.resolveSibling(UNPACKING + Long.toHexString(System.nanoTime()) + "-replaced");
+			// Kept outside the UNPACKING prefix so a failed rollback isn't cleaned up by the next import.
+			Path old = target.resolveSibling("replaced-" + Long.toHexString(System.nanoTime()));
 			try {
 				if (Files.exists(target)) {
 					Files.move(target, old, StandardCopyOption.ATOMIC_MOVE);
@@ -506,31 +529,28 @@ public final class MapBackup {
 				deleteTree(from);
 				continue;
 			}
-			WaypointStore waypoints = WaypointStore.get();
-			if (waypoints != null) {
-				waypoints.clearMap(entry.dimension, id);
+			if (putMarkers(unpacked, entry.dimension, id, true)) {
+				deleteInBackground(old);
+				replaced++;
 			}
-			DrawingStore drawings = DrawingStore.get();
-			if (drawings != null) {
-				drawings.clearMap(entry.dimension, id);
-			}
-			addMarkers(unpacked, entry.dimension, id);
-			deleteInBackground(old);
-			replaced++;
 		}
 		return replaced;
 	}
 
-	/** The backup's waypoints and drawings of a dimension, on that dimension's map. */
-	private static void addMarkers(Unpacked unpacked, String dimension, String map) {
+	/** Puts or replaces the backup's waypoints and drawings of a dimension on that map. False if saving failed. */
+	private static boolean putMarkers(Unpacked unpacked, String dimension, String map, boolean replace) {
+		boolean saved = true;
 		WaypointStore waypoints = WaypointStore.get();
 		if (waypoints != null) {
-			waypoints.addToMap(dimension, map, unpacked.waypoints().stream().map(w -> copy(w, Waypoint.class)).toList());
+			List<Waypoint> copies = unpacked.waypoints().stream().map(w -> copy(w, Waypoint.class)).toList();
+			saved &= replace ? waypoints.replaceMap(dimension, map, copies) : waypoints.addToMap(dimension, map, copies);
 		}
 		DrawingStore drawings = DrawingStore.get();
 		if (drawings != null) {
-			drawings.addToMap(dimension, map, unpacked.drawings().stream().map(d -> copy(d, Drawing.class)).toList());
+			List<Drawing> copies = unpacked.drawings().stream().map(d -> copy(d, Drawing.class)).toList();
+			saved &= replace ? drawings.replaceMap(dimension, map, copies) : drawings.addToMap(dimension, map, copies);
 		}
+		return saved;
 	}
 
 	/** Throws away what a backup unpacked when it isn't going to be used. */

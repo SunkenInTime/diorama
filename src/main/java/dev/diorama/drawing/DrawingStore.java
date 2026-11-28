@@ -117,8 +117,22 @@ public final class DrawingStore {
 		return out;
 	}
 
-	/** Puts drawings from a backup on a dimension's map, over what's drawn there, shown if it's the map in use, with new IDs. */
-	public void addToMap(String dimension, String map, List<Drawing> added) {
+	/** Puts drawings from a backup on a dimension's map, over what's drawn there, shown if it's the map in use, with new IDs. Returns false if saving failed. */
+	public boolean addToMap(String dimension, String map, List<Drawing> added) {
+		return this.putOnMap(dimension, map, added, false);
+	}
+
+	/** Replaces a dimension's map's drawings with a backup's in one save. Returns false if saving failed. */
+	public boolean replaceMap(String dimension, String map, List<Drawing> added) {
+		return this.putOnMap(dimension, map, added, true);
+	}
+
+	private boolean putOnMap(String dimension, String map, List<Drawing> added, boolean clearFirst) {
+		if (clearFirst) {
+			java.util.function.Predicate<Drawing> on = d -> d.dimension.equals(dimension) && Maps.id(d.map).equals(map);
+			this.drawings.removeIf(on);
+			this.elsewhere.removeIf(on);
+		}
 		boolean inUse = Maps.of(this.worldKey).active(dimension).equals(map);
 		for (Drawing drawing : added) {
 			if (valid(drawing) && drawing.dimension.equals(dimension)) {
@@ -127,16 +141,7 @@ public final class DrawingStore {
 				(inUse ? this.drawings : this.elsewhere).add(drawing);
 			}
 		}
-		this.save();
-	}
-
-	/** Removes a dimension's map's drawings, for a backup that replaces it. */
-	public void clearMap(String dimension, String map) {
-		java.util.function.Predicate<Drawing> on = d -> d.dimension.equals(dimension) && Maps.id(d.map).equals(map);
-		boolean removed = this.drawings.removeIf(on);
-		if (this.elsewhere.removeIf(on) || removed) {
-			this.save();
-		}
+		return this.save();
 	}
 
 	/**
@@ -270,9 +275,9 @@ public final class DrawingStore {
 		return drawing.complete();
 	}
 
-	private void save() {
+	private boolean save() {
 		if (this.batching) {
-			return;
+			return true;
 		}
 		try {
 			Files.createDirectories(this.file.getParent());
@@ -283,9 +288,11 @@ public final class DrawingStore {
 				GSON.toJson(all, writer);
 			}
 			Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			return true;
 		} catch (IOException | RuntimeException e) {
 			// Gson wraps writer failures (a full disk, say) in unchecked exceptions.
 			Diorama.LOGGER.error("Couldn't save drawings to {}", this.file, e);
+			return false;
 		}
 	}
 }

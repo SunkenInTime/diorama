@@ -268,8 +268,23 @@ public final class WaypointStore {
 	/**
 	 * Puts waypoints from a backup on a dimension's map, shown if it's the map in use, with new IDs.
 	 * Their folders are made if this world has none of that name. Those a hand edit broke are left out.
+	 * Returns false if saving to disk failed.
 	 */
-	public void addToMap(String dimension, String map, List<Waypoint> added) {
+	public boolean addToMap(String dimension, String map, List<Waypoint> added) {
+		return this.putOnMap(dimension, map, added, false);
+	}
+
+	/** Replaces a dimension's map's waypoints with a backup's in one save. Returns false if saving failed. */
+	public boolean replaceMap(String dimension, String map, List<Waypoint> added) {
+		return this.putOnMap(dimension, map, added, true);
+	}
+
+	private boolean putOnMap(String dimension, String map, List<Waypoint> added, boolean clearFirst) {
+		if (clearFirst) {
+			java.util.function.Predicate<Waypoint> on = w -> w.dimension.equals(dimension) && Maps.id(w.map).equals(map);
+			this.waypoints.removeIf(on);
+			this.elsewhere.removeIf(on);
+		}
 		boolean inUse = Maps.of(this.worldKey).active(dimension).equals(map);
 		boolean folders = false;
 		for (Waypoint read : added) {
@@ -286,21 +301,10 @@ public final class WaypointStore {
 			}
 			(inUse ? this.waypoints : this.elsewhere).add(waypoint);
 		}
-		if (folders) {
-			this.saveFolders();
-		}
-		this.save();
+		this.foldersOwed |= folders;
+		boolean saved = this.save();
 		this.committed();
-	}
-
-	/** Removes a dimension's map's waypoints, for a backup that replaces it. */
-	public void clearMap(String dimension, String map) {
-		java.util.function.Predicate<Waypoint> on = w -> w.dimension.equals(dimension) && Maps.id(w.map).equals(map);
-		boolean removed = this.waypoints.removeIf(on);
-		if (this.elsewhere.removeIf(on) || removed) {
-			this.save();
-			this.committed();
-		}
+		return saved;
 	}
 
 	/** How many waypoints a dimension's map has, for the Maps screen. */

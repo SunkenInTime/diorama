@@ -86,7 +86,7 @@ public final class BackupImportScreen extends Screen {
 		int right = left + LIST_WIDTH;
 		int footer = this.height - 28;
 		this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> this.onClose()).bounds(cx - 100, footer, 200, 20).build());
-		this.listBottom = footer - (this.result != null ? 22 : 10);
+		this.listBottom = footer - (this.result != null || MapBackup.importing() ? 22 : 10);
 		Component open = Component.translatable("diorama.backup.open_folder");
 		int openWidth = this.font.width(open) + 16;
 		this.addRenderableWidget(Button.builder(open, b -> this.openFolder()).bounds(right - openWidth, TOP_Y, openWidth, 20).build());
@@ -232,9 +232,14 @@ public final class BackupImportScreen extends Screen {
 						target = folder.resolve(base + " (" + i + ").zip");
 					}
 					Path part = target.resolveSibling(target.getFileName() + ".part");
-					Files.copy(file, part, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-					Files.move(part, target);
-					last = target;
+					try {
+						Files.copy(file, part, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+						Files.move(part, target);
+						last = target;
+					} catch (IOException e) {
+						Files.deleteIfExists(part);
+						throw e;
+					}
 				}
 			} catch (IOException e) {
 				Diorama.LOGGER.warn("Couldn't copy a dropped backup into {}", folder, e);
