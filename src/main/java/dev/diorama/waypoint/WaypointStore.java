@@ -254,6 +254,59 @@ public final class WaypointStore {
 		}
 	}
 
+	/** A dimension's map's own waypoints, temporary ones left out, for a backup. */
+	public List<Waypoint> onMap(String dimension, String map) {
+		List<Waypoint> out = new ArrayList<>();
+		for (Waypoint waypoint : this.everyWaypoint()) {
+			if (waypoint.dimension.equals(dimension) && Maps.id(waypoint.map).equals(map) && waypoint.kind != Waypoint.Kind.TEMPORARY) {
+				out.add(waypoint);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Puts waypoints from a backup on a dimension's map, shown if it's the map in use, with new IDs.
+	 * Their folders are made if this world has none of that name. Those a hand edit broke are left out.
+	 * Returns false if saving to disk failed.
+	 */
+	public boolean addToMap(String dimension, String map, List<Waypoint> added) {
+		return this.putOnMap(dimension, map, added, false);
+	}
+
+	/** Replaces a dimension's map's waypoints with a backup's in one save. Returns false if saving failed. */
+	public boolean replaceMap(String dimension, String map, List<Waypoint> added) {
+		return this.putOnMap(dimension, map, added, true);
+	}
+
+	private boolean putOnMap(String dimension, String map, List<Waypoint> added, boolean clearFirst) {
+		if (clearFirst) {
+			java.util.function.Predicate<Waypoint> on = w -> w.dimension.equals(dimension) && Maps.id(w.map).equals(map);
+			this.waypoints.removeIf(on);
+			this.elsewhere.removeIf(on);
+		}
+		boolean inUse = Maps.of(this.worldKey).active(dimension).equals(map);
+		boolean folders = false;
+		for (Waypoint read : added) {
+			Waypoint waypoint = normalise(read);
+			if (waypoint == null || !waypoint.dimension.equals(dimension) || waypoint.kind == Waypoint.Kind.TEMPORARY) {
+				continue;
+			}
+			waypoint.id = UUID.randomUUID();
+			waypoint.map = Maps.noted(map);
+			waypoint.folder = waypoint.folder.trim();
+			if (!waypoint.folder.isEmpty() && this.folderName(waypoint.folder) == null) {
+				this.folders.custom.add(waypoint.folder);
+				folders = true;
+			}
+			(inUse ? this.waypoints : this.elsewhere).add(waypoint);
+		}
+		this.foldersOwed |= folders;
+		boolean saved = this.save();
+		this.committed();
+		return saved;
+	}
+
 	/** How many waypoints a dimension's map has, for the Maps screen. */
 	public int count(String dimension, String map) {
 		int count = 0;
