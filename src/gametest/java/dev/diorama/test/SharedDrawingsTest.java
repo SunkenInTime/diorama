@@ -221,6 +221,9 @@ final class SharedDrawingsTest {
 			context.waitTicks(40);
 			open(context);
 			click(context, widget(context, s -> s.drawButton()));
+			// Shared starts off on each server: turned on on the last one, it waits to be turned on here.
+			expect(wrong, !context.computeOnClient(mc -> ServerDrawings.shareNew()), "Shared was still on after joining the server again");
+			click(context, widget(context, s -> s.drawMode().shareButton()));
 			click(context, widget(context, s -> s.drawMode().toolButtons().get(0)));
 			int ownBefore = context.computeOnClient(mc -> DrawingStore.get().in(OVERWORLD).size());
 			float[] from = screen(context, -SIDE, SIDE / 2.0);
