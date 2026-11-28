@@ -55,7 +55,9 @@ final class FaceWaypointTest {
 			throw new AssertionError("The selected row's Face button is " + (face.visible ? "off" : "hidden"));
 		}
 		context.takeScreenshot("face-2-list");
-		DioramaClientTest.clickAt(context, face);
+		// Moved onto the button a frame before the click, as a hand does: the game turns the player by
+		// the mouse's moves in the frame a screen closes in, and the cursor jumped there in no time would turn them.
+		DioramaClientTest.clickWidget(context, face);
 		context.waitTicks(3);
 		facing(context, lookout.x, lookout.y, lookout.z, "the list's Face");
 		DioramaClientTest.settle(context, 10);
@@ -102,7 +104,7 @@ final class FaceWaypointTest {
 		context.takeScreenshot("face-7-nether-off");
 		context.runOnClient(mc -> WaypointStore.get().setShownIn(OVERWORLD, NETHER, true));
 		openFolder(context, NETHER, hub);
-		DioramaClientTest.clickAt(context, context.computeOnClient(mc -> DioramaClientTest.buttonLabelled(mc.gui.screen(), "Face")));
+		DioramaClientTest.clickWidget(context, context.computeOnClient(mc -> DioramaClientTest.buttonLabelled(mc.gui.screen(), "Face")));
 		context.waitTicks(3);
 		facing(context, hub.x * 8, hub.y, hub.z * 8, "Face on the Nether's Hub");
 		DioramaClientTest.settle(context, 10);
