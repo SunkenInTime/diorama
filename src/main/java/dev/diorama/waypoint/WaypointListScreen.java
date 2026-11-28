@@ -440,7 +440,9 @@ public final class WaypointListScreen extends Screen {
 			}
 			this.resort(store);
 		}
-		this.empty = store == null || store.all().isEmpty() && store.customFolders().isEmpty() && store.waystones().isEmpty();
+		// With this dimension's waypoints switched off here, the folder bar stays to switch them on again.
+		this.empty = store == null || store.all().isEmpty() && store.customFolders().isEmpty() && store.waystones().isEmpty()
+			&& (here == null || store.showsIn(here, here));
 		this.waystoneChanges = Waystones.changes();
 		this.hadWaystones = store != null && !store.waystones().isEmpty();
 		// -1 with no store: one that comes later, at revision 0, still makes the rows again.
@@ -547,9 +549,11 @@ public final class WaypointListScreen extends Screen {
 			}
 		}));
 		// Another dimension's waypoints, shown where the player is as well: Xaero's Minimap switches its
-		// waypoint list to another dimension for the same, and shows them at this one's scale.
+		// waypoint list to another dimension for the same, and shows them at this one's scale. On the
+		// folder of the dimension the player is in, the same switch is for that dimension's own: off,
+		// none of them show here, in whichever folder (#452), where Hide leaves those in their own folders.
 		String from = folder.dimension();
-		if (store != null && here != null && from != null && !from.equals(here)) {
+		if (store != null && here != null && from != null) {
 			Button showHere = this.action(CommonComponents.optionStatus(Component.translatable("diorama.folder.show_here"), store.showsIn(here, from)), () -> {
 				WaypointStore current = WaypointStore.get();
 				if (current != null) {
@@ -557,7 +561,9 @@ public final class WaypointListScreen extends Screen {
 					this.rebuildWidgets();
 				}
 			});
-			showHere.setTooltip(Tooltip.create(Component.translatable("diorama.folder.show_here.tooltip", Waypoints.dimensionName(from), Waypoints.dimensionName(here))));
+			showHere.setTooltip(Tooltip.create(from.equals(here)
+				? Component.translatable("diorama.folder.show_here.own_tooltip", Waypoints.dimensionName(here))
+				: Component.translatable("diorama.folder.show_here.tooltip", Waypoints.dimensionName(from), Waypoints.dimensionName(here))));
 			this.folderActions.add(showHere);
 		}
 		String custom = folder.custom();
@@ -1078,8 +1084,11 @@ public final class WaypointListScreen extends Screen {
 			}
 			Waypoint waypoint = this.rows.get(row);
 			boolean other = this.otherStart >= 0 && row >= this.otherStart;
-			// A row from another folder is dimmed when that folder is hidden, not when this one is.
-			boolean inHidden = other ? store != null && store.folderHidden(store.folderKey(waypoint)) : folderHidden;
+			// Dimmed when it doesn't show: hidden itself, in a hidden folder (a row from another folder by
+			// that folder's switch, not this one's), or in a dimension whose waypoints are switched off,
+			// unless it shows here as a copy, which goes by this dimension's switch.
+			boolean shown = store == null ? waypoint.visible : store.shown(waypoint)
+				|| !waypoint.dimension.equals(here) && store.showsIn(here, waypoint.dimension) && waypoint.visible && !store.folderHidden(store.folderKey(waypoint));
 			boolean selected = waypoint == this.selected;
 			if (selected || this.marked.contains(waypoint)) {
 				ScreenArt.selection(graphics, left, y, right, y + ROW);
@@ -1089,7 +1098,7 @@ public final class WaypointListScreen extends Screen {
 			int room = right - (selected ? this.actionsWidth() + 4 : 6) - (left + textLeft);
 			String full = waypoint.shownName();
 			String name = this.fit(full, room);
-			graphics.text(this.font, name, left + textLeft, y + 4, waypoint.visible && !inHidden ? 0xFFFFFFFF : HIDDEN, true);
+			graphics.text(this.font, name, left + textLeft, y + 4, shown ? 0xFFFFFFFF : HIDDEN, true);
 			String detail = waypoint.x + ", " + waypoint.y + ", " + waypoint.z;
 			if (!waypoint.dimension.equals(here)) {
 				detail = Waypoints.dimensionName(waypoint.dimension).getString() + " · " + detail;
