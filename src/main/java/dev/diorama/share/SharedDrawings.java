@@ -202,6 +202,8 @@ public final class SharedDrawings {
 		if (shared == null || player.level().getServer() != shared.server) {
 			return;
 		}
+		// Players who left go as others join, so a server where no one draws doesn't keep them.
+		shared.listeners.values().removeIf(l -> l.player.hasDisconnected());
 		shared.listeners.put(player.getUUID(), new Listener(player));
 		boolean op = op(player);
 		ShareProtocol.send(player, message(HELLO, out -> {

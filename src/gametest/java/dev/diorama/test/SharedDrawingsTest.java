@@ -1,7 +1,6 @@
 package dev.diorama.test;
 
 import com.mojang.blaze3d.platform.InputConstants;
-import dev.diorama.MapMenu;
 import dev.diorama.MapScreen;
 import dev.diorama.MapSession;
 import dev.diorama.Projection;
@@ -147,6 +146,23 @@ final class SharedDrawingsTest {
 			expect(wrong, help.startsWith("Shared · "), "the help line while sharing is \"" + help + "\"");
 			context.setScreen(() -> null);
 
+			// The menu on the player's own shared stroke: Stop sharing makes it theirs alone again,
+			// and Share drawing on it shares it once more.
+			if (sent != null) {
+				open(context);
+				List<String> onMine = menuOn(context, sent.id);
+				expect(wrong, onMine.contains("Shared by " + me) && onMine.contains("Stop sharing"), "the menu on my shared stroke has " + onMine);
+				choose(context, "Stop sharing");
+				waitFor(context, () -> find(sent.id) == null && DrawingStore.get().in(OVERWORLD).stream().anyMatch(d -> d.id.equals(sent.id)), 400,
+					"Stop sharing to make my stroke my own again", wrong);
+				List<String> onOwn = menuOn(context, sent.id);
+				expect(wrong, onOwn.contains("Share drawing") && onOwn.stream().noneMatch(label -> label.startsWith("Shared by")), "the menu on my own stroke has " + onOwn);
+				choose(context, "Share drawing");
+				waitFor(context, () -> find(sent.id) != null && DrawingStore.get().in(OVERWORLD).stream().noneMatch(d -> d.id.equals(sent.id)), 400,
+					"Share drawing to share my stroke again", wrong);
+				context.setScreen(() -> null);
+			}
+
 			if (Puppet.WORKS && mine != null) {
 				// The friend, with Diorama: they have the stroke, and a note they share comes to this map.
 				try (SecondPlayer bob = SecondPlayer.join(OTHER, server)) {
@@ -243,6 +259,35 @@ final class SharedDrawingsTest {
 		context.waitTicks(60);
 		moveTo(context, 800, 10);
 		context.waitTicks(3);
+	}
+
+	/** Right-clicks the middle point of a drawing, shared or the player's own, and returns the menu's lines. */
+	private static List<String> menuOn(ClientGameTestContext context, UUID id) {
+		float[] at = context.computeOnClient(mc -> {
+			MapViewport.View view = ((MapScreen) mc.gui.screen()).view();
+			Drawing drawing = find(id);
+			if (drawing == null) {
+				drawing = DrawingStore.get().in(OVERWORLD).stream().filter(d -> d.id.equals(id)).findFirst().orElseThrow();
+			}
+			double[] p = drawing.shown();
+			int k = drawing.pointCount() / 2 * 2;
+			return new float[] {view.screenX(p[k]), view.screenY(p[k + 1])};
+		});
+		moveTo(context, at[0], at[1]);
+		context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_RIGHT);
+		String finding = net.minecraft.client.resources.language.I18n.get("diorama.menu.finding");
+		context.waitFor(mc -> ((MapScreen) mc.gui.screen()).menu() != null && !((MapScreen) mc.gui.screen()).menu().labels().contains(finding), 200);
+		return context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).menu().labels());
+	}
+
+	/** Clicks a line of the open menu. */
+	private static void choose(ClientGameTestContext context, String label) {
+		float[] at = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).menu().centreOf(label));
+		if (at == null) {
+			throw new AssertionError("The menu has no " + label);
+		}
+		click(context, at);
+		context.waitTicks(2);
 	}
 
 	/** Where a place at y 64 is on the map screen, in GUI pixels. */

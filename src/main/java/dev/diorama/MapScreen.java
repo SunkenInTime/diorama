@@ -729,7 +729,9 @@ public final class MapScreen extends Screen {
 		this.statusShown = this.statusText(shown, viewer, caves, this.buttonsStart() - 2 - statusX);
 		graphics.text(this.font, this.statusShown, statusX, 4, 0xFFFFFFFF, false);
 		graphics.fill(0, this.height - BOTTOM_BAR, this.width, this.height, 0x90000000);
-		String help = (this.draw.active() ? this.draw.help() : HELP).getString();
+		// What the server just refused to share shows outside draw mode too: Share drawing is in the menu.
+		Component refused = ServerDrawings.said();
+		String help = (this.draw.active() ? this.draw.help() : refused != null ? refused : HELP).getString();
 		graphics.text(this.font, help, 6, this.height - 11, 0xFFC8D0DA, false);
 		this.drawMapName(graphics, 6 + this.font.width(help) + 12);
 		// Widgets (the buttons) draw over the map, then the icons on them.

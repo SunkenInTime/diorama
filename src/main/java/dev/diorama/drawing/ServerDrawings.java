@@ -151,7 +151,7 @@ public final class ServerDrawings {
 	}
 
 	/** What the server said no to last, while it's recent; null otherwise. */
-	static @Nullable Component said() {
+	public static @Nullable Component said() {
 		return said != null && System.currentTimeMillis() - saidAt < SAID_MS ? said : null;
 	}
 
