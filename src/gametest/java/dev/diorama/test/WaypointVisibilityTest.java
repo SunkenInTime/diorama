@@ -400,17 +400,17 @@ final class WaypointVisibilityTest {
 	}
 
 	/** The screenshot without the quarter the minimap is in. */
-	private static BufferedImage world(BufferedImage shot) {
+	static BufferedImage world(BufferedImage shot) {
 		return shot.getSubimage(0, 0, shot.getWidth() * 3 / 4, shot.getHeight());
 	}
 
 	/** The corner of the screenshot the minimap is in, and nothing of the world the other check covers. */
-	private static BufferedImage minimap(BufferedImage shot) {
+	static BufferedImage minimap(BufferedImage shot) {
 		return shot.getSubimage(shot.getWidth() * 3 / 4, 0, shot.getWidth() / 4, shot.getHeight() / 2);
 	}
 
 	/** Whether enough of the picture is this colour to be a pin's head, and not a stray pixel. */
-	private static boolean has(BufferedImage shot, int rgb) {
+	static boolean has(BufferedImage shot, int rgb) {
 		int count = 0;
 		for (int y = 0; y < shot.getHeight(); y++) {
 			for (int x = 0; x < shot.getWidth(); x++) {
@@ -423,7 +423,7 @@ final class WaypointVisibilityTest {
 		return count >= 12;
 	}
 
-	private static BufferedImage read(Path file) {
+	static BufferedImage read(Path file) {
 		try {
 			return ImageIO.read(file.toFile());
 		} catch (IOException e) {

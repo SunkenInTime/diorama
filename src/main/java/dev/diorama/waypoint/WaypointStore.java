@@ -92,7 +92,8 @@ public final class WaypointStore {
 	/**
 	 * Which dimensions' waypoints the player picked in the waypoint list to show in another
 	 * dimension too. Kept until they leave the world, as Xaero's Minimap keeps the dimension its
-	 * waypoint list was switched to, so nothing about it is saved.
+	 * waypoint list was switched to, so nothing about it is saved. A dimension's own waypoints in
+	 * itself are another matter, kept with the hidden folders ({@link #showsIn}).
 	 */
 	private final Set<ShownIn> shownIn = new LinkedHashSet<>();
 	/** Each dimension's coordinate scale, once known: 8 for the Nether, where a block is eight of the Overworld's. */
@@ -125,7 +126,10 @@ public final class WaypointStore {
 	 */
 	private static final class Folders {
 		List<String> custom = new ArrayList<>();
-		/** Folder keys, as {@link #folderKey} makes them. */
+		/**
+		 * Folder keys, as {@link #folderKey} makes them; hidden waystones' keys ({@link #waystoneKey});
+		 * and the dimensions whose waypoints are all hidden in them ({@link #dimensionOffKey}).
+		 */
 		Set<String> hidden = new LinkedHashSet<>();
 		/** A {@link WaypointSort} by name; none is Distance. Every folder of the world is sorted the same, as Xaero's sorts every set. */
 		@Nullable String sort;
@@ -347,14 +351,28 @@ public final class WaypointStore {
 		}
 	}
 
-	/** Whether {@code from}'s waypoints are shown in {@code in} too. */
+	/**
+	 * Whether {@code from}'s waypoints are shown in {@code in} too. A dimension's own are, unless the
+	 * player switched them off there: then none of its waypoints show in it, whichever folder each
+	 * is in (#452). Only a hidden folder hides its waypoints in one place and leaves the rest of the
+	 * dimension's showing; this is for a dimension the player wants clear of them all.
+	 */
 	public boolean showsIn(String in, String from) {
+		if (in.equals(from)) {
+			return !this.folders.hidden.contains(dimensionOffKey(in));
+		}
 		return this.shownIn.contains(new ShownIn(in, from));
 	}
 
-	/** Shows {@code from}'s waypoints in {@code in} too, or stops. */
+	/**
+	 * Shows {@code from}'s waypoints in {@code in} too, or stops. For a dimension's own waypoints
+	 * this is saved with the hidden folders, so a dimension switched off stays so: another
+	 * dimension's are only shown for a while, as they are in Xaero's.
+	 */
 	public void setShownIn(String in, String from, boolean shown) {
-		if (shown) {
+		if (in.equals(from)) {
+			this.setFolderHidden(dimensionOffKey(in), !shown);
+		} else if (shown) {
 			this.shownIn.add(new ShownIn(in, from));
 		} else {
 			this.shownIn.remove(new ShownIn(in, from));
@@ -435,6 +453,11 @@ public final class WaypointStore {
 	/** The key of a dimension's own folder. */
 	public static String dimensionKey(String dimension) {
 		return "dim:" + dimension;
+	}
+
+	/** The key saved with the hidden folders for a dimension whose own waypoints don't show in it. */
+	private static String dimensionOffKey(String dimension) {
+		return "all:" + dimension;
 	}
 
 	/** The key of the Waystones folder. */
@@ -567,9 +590,14 @@ public final class WaypointStore {
 		}
 	}
 
-	/** Whether a waypoint shows on the maps and in the world: it's visible and its folder isn't hidden. */
+	/**
+	 * Whether a waypoint shows on the maps and in the world: it's visible, its folder isn't hidden,
+	 * and its dimension's waypoints aren't switched off in it. A copy shown in another dimension
+	 * goes by that dimension's switch instead, which made it ({@link #addShownIn}).
+	 */
 	public boolean shown(Waypoint waypoint) {
-		return waypoint.visible && !this.folderHidden(this.folderKey(waypoint));
+		return waypoint.visible && !this.folderHidden(this.folderKey(waypoint))
+			&& (waypoint.original != null || this.showsIn(waypoint.dimension, waypoint.dimension));
 	}
 
 	/** {@link #shown} for the current world's store; a waypoint with no store loaded goes by its own setting. */
