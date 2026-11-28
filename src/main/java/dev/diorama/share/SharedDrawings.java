@@ -222,22 +222,25 @@ public final class SharedDrawings {
 		if (shared != null && shared.server == server) {
 			running = null;
 			shared.saver.shutdown();
+			boolean drained = false;
 			try {
 				// The last write, if one is still going.
-				shared.saver.awaitTermination(10, TimeUnit.SECONDS);
+				drained = shared.saver.awaitTermination(10, TimeUnit.SECONDS);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
-			if (shared.saving && shared.inFlightFailed) {
-				for (int i = shared.inFlight.size() - 1; i >= 0; i--) {
-					shared.inFlight.get(i).failed().run();
+			if (drained) {
+				if (shared.saving && shared.inFlightFailed) {
+					for (int i = shared.inFlight.size() - 1; i >= 0; i--) {
+						shared.inFlight.get(i).failed().run();
+					}
 				}
-			}
-			shared.saving = false;
-			shared.inFlight = List.of();
-			if (!shared.queued.isEmpty()) {
-				shared.queued.clear();
-				shared.writeFile(new ArrayList<>(shared.drawings.values()));
+				shared.saving = false;
+				shared.inFlight = List.of();
+				if (!shared.queued.isEmpty()) {
+					shared.queued.clear();
+					shared.writeFile(new ArrayList<>(shared.drawings.values()));
+				}
 			}
 		}
 	}
