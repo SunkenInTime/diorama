@@ -104,6 +104,41 @@ public final class DrawingStore {
 		}
 	}
 
+	/** A dimension's map's own drawings, in drawing order, for a backup. */
+	public List<Drawing> onMap(String dimension, String map) {
+		List<Drawing> out = new ArrayList<>();
+		for (List<Drawing> list : List.of(this.drawings, this.elsewhere)) {
+			for (Drawing drawing : list) {
+				if (drawing.dimension.equals(dimension) && Maps.id(drawing.map).equals(map)) {
+					out.add(drawing);
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Puts drawings from a backup on a dimension's map, over what's drawn there, shown if it's the map in use, with new IDs. */
+	public void addToMap(String dimension, String map, List<Drawing> added) {
+		boolean inUse = Maps.of(this.worldKey).active(dimension).equals(map);
+		for (Drawing drawing : added) {
+			if (valid(drawing) && drawing.dimension.equals(dimension)) {
+				drawing.id = UUID.randomUUID();
+				drawing.map = Maps.noted(map);
+				(inUse ? this.drawings : this.elsewhere).add(drawing);
+			}
+		}
+		this.save();
+	}
+
+	/** Removes a dimension's map's drawings, for a backup that replaces it. */
+	public void clearMap(String dimension, String map) {
+		java.util.function.Predicate<Drawing> on = d -> d.dimension.equals(dimension) && Maps.id(d.map).equals(map);
+		boolean removed = this.drawings.removeIf(on);
+		if (this.elsewhere.removeIf(on) || removed) {
+			this.save();
+		}
+	}
+
 	/**
 	 * Moves the dimension's drawings between the shown and kept-aside lists, each list keeping the
 	 * order they were drawn in, which is the order they draw in.

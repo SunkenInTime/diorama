@@ -30,20 +30,19 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * One dimension's maps ({@link Maps}), in vanilla's in-world list, laid out like the waypoint list.
- * The bar at the top steps through the dimensions, with New map at its right end. Clicking a row
- * selects it and shows its actions on it: Use this map, Rename and Delete, which asks for a second
- * click in place. The map in use can't be deleted. Double-clicking a row uses it. On a server, Server
- * addresses beside Done picks which address's maps these are ({@link ServerAddressesScreen}).
+ * The bar at the top steps through the dimensions, with Import and New map at its right end.
+ * Clicking a row selects it and shows its actions on it: Use this map, Rename, Export (a backup,
+ * {@link MapBackup}) and Delete, which asks for a second click in place. The map in use can't be
+ * deleted. Double-clicking a row uses it. On a server, Server addresses beside Done picks which
+ * address's maps these are ({@link ServerAddressesScreen}).
  */
 public final class MapsScreen extends Screen {
 	private static final int LIST_WIDTH = 340;
-	private static final int NEW_WIDTH = 100;
 	private static final int ROW = 24;
 	private static final int PITCH = 26;
 	private static final int BAR_Y = 22;
 	private static final int LIST_TOP = 48;
 	private static final int ARROW = 20;
-	private static final int NAME_WIDTH = 160;
 	private static final int TEXT_LEFT = 6;
 	private static final int ACTION_GAP = 2;
 	private static final long DOUBLE_CLICK_MS = 250;
@@ -63,6 +62,8 @@ public final class MapsScreen extends Screen {
 	private @Nullable Button use;
 	private @Nullable Button delete;
 	private @Nullable Button confirm;
+	/** The dimension's name between the arrows: what Import and New map leave of the bar. */
+	private int nameWidth;
 	private int scroll;
 	private int listBottom;
 	private int visibleRows;
@@ -145,13 +146,24 @@ public final class MapsScreen extends Screen {
 		}
 		this.listBottom = footer - 10;
 
-		// The dimension bar: its name between arrows that step through the dimensions, New map at the right.
-		int nameRight = left + ARROW + ACTION_GAP + NAME_WIDTH;
+		// The dimension bar: its name between arrows that step through the dimensions, Import and New
+		// map at the right, each as wide as its label.
+		Component newLabel = Component.translatable("diorama.maps.new");
+		Component importLabel = Component.translatable("diorama.backup.import");
+		int newWidth = Math.max(60, this.font.width(newLabel) + 12);
+		int importWidth = Math.max(50, this.font.width(importLabel) + 12);
+		this.nameWidth = LIST_WIDTH - 2 * ARROW - 3 * ACTION_GAP - 4 - importWidth - 4 - newWidth;
+		int nameRight = left + ARROW + ACTION_GAP + this.nameWidth;
 		this.addRenderableWidget(Button.builder(Component.literal("<"), b -> this.step(-1)).bounds(left, BAR_Y, ARROW, 20).build());
 		this.addRenderableWidget(Button.builder(Component.literal(">"), b -> this.step(1)).bounds(nameRight + ACTION_GAP, BAR_Y, ARROW, 20).build());
-		Button newMap = this.addRenderableWidget(Button.builder(Component.translatable("diorama.maps.new"), b ->
-			this.minecraft.gui.setScreen(new MapNameScreen(this, this.dimension, null))).bounds(left + LIST_WIDTH - NEW_WIDTH, BAR_Y, NEW_WIDTH, 20).build());
+		Button newMap = this.addRenderableWidget(Button.builder(newLabel, b ->
+			this.minecraft.gui.setScreen(new MapNameScreen(this, this.dimension, null))).bounds(left + LIST_WIDTH - newWidth, BAR_Y, newWidth, 20).build());
 		newMap.active = maps != null;
+		// A backup from another world or install, as new maps beside these or in place of the ones in use.
+		Button importButton = this.addRenderableWidget(Button.builder(importLabel, b ->
+			this.minecraft.gui.setScreen(new BackupImportScreen(this))).bounds(left + LIST_WIDTH - newWidth - 4 - importWidth, BAR_Y, importWidth, 20)
+			.tooltip(Tooltip.create(Component.translatable("diorama.backup.import_tooltip"))).build());
+		importButton.active = maps != null;
 
 		this.actions.clear();
 		this.use = this.action(Component.translatable("diorama.maps.use"), () -> this.use(this.selected));
@@ -161,6 +173,13 @@ public final class MapsScreen extends Screen {
 				this.minecraft.gui.setScreen(new MapNameScreen(this, this.dimension, this.selected));
 			}
 		}));
+		Button export = this.action(Component.translatable("diorama.backup.export"), () -> {
+			if (this.selected != null) {
+				this.minecraft.gui.setScreen(new BackupExportScreen(this, this.dimension, this.selected));
+			}
+		});
+		export.setTooltip(Tooltip.create(Component.translatable("diorama.backup.export_tooltip")));
+		this.actions.add(export);
 		this.delete = this.action(Component.translatable("diorama.waypoint.delete").withStyle(ChatFormatting.RED), () -> {
 			this.armed = true;
 			this.placeRowButtons();
@@ -297,9 +316,9 @@ public final class MapsScreen extends Screen {
 		int right = left + LIST_WIDTH;
 		graphics.centeredText(this.font, this.title, cx, 8, 0xFFFFFFFF);
 		int nameLeft = left + ARROW + ACTION_GAP;
-		ScreenArt.sprite(graphics, ScreenArt.TEXT_FIELD, nameLeft, BAR_Y, NAME_WIDTH, 20);
-		String label = this.fit(Waypoints.dimensionName(this.dimension).getString() + " (" + this.rows.size() + ")", NAME_WIDTH - 8);
-		graphics.centeredText(this.font, Component.literal(label), nameLeft + NAME_WIDTH / 2, BAR_Y + 6, 0xFFFFFFFF);
+		ScreenArt.sprite(graphics, ScreenArt.TEXT_FIELD, nameLeft, BAR_Y, this.nameWidth, 20);
+		String label = this.fit(Waypoints.dimensionName(this.dimension).getString() + " (" + this.rows.size() + ")", this.nameWidth - 8);
+		graphics.centeredText(this.font, Component.literal(label), nameLeft + this.nameWidth / 2, BAR_Y + 6, 0xFFFFFFFF);
 		ScreenArt.list(graphics, 0, LIST_TOP, this.width, this.listBottom);
 		if (this.rows.isEmpty()) {
 			graphics.centeredText(this.font, Component.translatable("diorama.maps.none"), cx, LIST_TOP + 20, HINT);
@@ -401,7 +420,7 @@ public final class MapsScreen extends Screen {
 			return false;
 		}
 		int nameLeft = this.width / 2 - LIST_WIDTH / 2 + ARROW + ACTION_GAP;
-		if (x >= nameLeft && x < nameLeft + NAME_WIDTH && y >= BAR_Y && y < BAR_Y + 20) {
+		if (x >= nameLeft && x < nameLeft + this.nameWidth && y >= BAR_Y && y < BAR_Y + 20) {
 			this.step(1);
 			return true;
 		}
