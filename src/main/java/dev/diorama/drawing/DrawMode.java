@@ -81,6 +81,7 @@ public final class DrawMode {
 	private @Nullable Button colourButton;
 	/** Shown only where the server shares drawings. */
 	private @Nullable Button shareButton;
+	private int shareY;
 	private @Nullable Button undoButton;
 	private @Nullable Button doneButton;
 	private @Nullable EditBox noteBox;
@@ -158,17 +159,17 @@ public final class DrawMode {
 			.build();
 		add.accept(this.colourButton);
 		y += BUTTON + 4;
-		this.shareButton = null;
+		this.shareY = y;
+		this.shareButton = Button.builder(Component.empty(), b -> {
+				ServerDrawings.shareNew(!ServerDrawings.shareNew());
+				this.shareTooltip();
+			})
+			.bounds(LEFT, y, BUTTON, BUTTON)
+			.createNarration(n -> Component.translatable(ServerDrawings.shareNew() ? "diorama.draw.shared.on" : "diorama.draw.shared.off"))
+			.build();
+		this.shareTooltip();
+		add.accept(this.shareButton);
 		if (ServerDrawings.canShare()) {
-			this.shareButton = Button.builder(Component.empty(), b -> {
-					ServerDrawings.shareNew(!ServerDrawings.shareNew());
-					this.shareTooltip();
-				})
-				.bounds(LEFT, y, BUTTON, BUTTON)
-				.createNarration(n -> Component.translatable(ServerDrawings.shareNew() ? "diorama.draw.shared.on" : "diorama.draw.shared.off"))
-				.build();
-			this.shareTooltip();
-			add.accept(this.shareButton);
 			y += BUTTON + 4;
 		}
 		this.undoButton = Button.builder(Component.empty(), b -> this.undo())
@@ -217,16 +218,27 @@ public final class DrawMode {
 	}
 
 	private void showWidgets() {
+		boolean canShare = ServerDrawings.canShare();
 		for (Button button : this.toolButtons) {
 			button.visible = this.active;
 		}
-		for (AbstractWidget widget : new AbstractWidget[] {this.colourButton, this.shareButton, this.undoButton, this.doneButton}) {
+		for (AbstractWidget widget : new AbstractWidget[] {this.colourButton, this.undoButton, this.doneButton}) {
 			if (widget != null) {
 				widget.visible = this.active;
 			}
 		}
+		if (this.shareButton != null) {
+			this.shareButton.visible = this.active && canShare;
+			this.shareButton.active = canShare;
+			this.shareTooltip();
+		}
+		int undoY = this.shareY + (canShare ? BUTTON + 4 : 0);
 		if (this.undoButton != null) {
+			this.undoButton.setY(undoY);
 			this.undoButton.active = !this.undo.isEmpty();
+		}
+		if (this.doneButton != null) {
+			this.doneButton.setY(undoY);
 		}
 		if (this.noteBox != null) {
 			this.noteBox.visible = this.active && this.notePoint != null;
@@ -701,7 +713,10 @@ public final class DrawMode {
 			graphics.fill(x, y, x + 12, y + 12, 0xFF000000);
 			graphics.fill(x + 1, y + 1, x + 11, y + 11, 0xFF000000 | color);
 		}
-		if (this.shareButton != null) {
+		if (this.shareButton != null && this.shareButton.active != ServerDrawings.canShare()) {
+			this.showWidgets();
+		}
+		if (this.shareButton != null && this.shareButton.visible) {
 			boolean on = ServerDrawings.shareNew();
 			icon(graphics, SHARE_ICON, this.shareButton.getX(), this.shareButton.getY(), on ? 0xFFFFFFFF : 0xFFA0A0A0);
 			if (on) {
@@ -755,7 +770,7 @@ public final class DrawMode {
 
 	/** For tests: the button that shares what's drawn next, or null where the server shares none. */
 	public @Nullable Button shareButton() {
-		return this.shareButton;
+		return this.shareButton != null && ServerDrawings.canShare() ? this.shareButton : null;
 	}
 
 	/** The help line for the tool in hand, saying so when it's shared; or what the server just refused. */

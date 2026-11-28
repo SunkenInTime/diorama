@@ -188,6 +188,10 @@ public final class SharedDrawings {
 	});
 	/** What to do once the next write finishes; server thread only. */
 	private final List<Saved> queued = new ArrayList<>();
+	/** The batch currently writing on {@link #saver}; server thread only. */
+	private List<Saved> inFlight = List.of();
+	/** Whether the current {@link #inFlight} write failed before its server-thread callback ran. */
+	private volatile boolean inFlightFailed;
 	/** Whether a write is running or waiting to report back on the server thread. */
 	private boolean saving;
 
@@ -223,6 +227,17 @@ public final class SharedDrawings {
 				shared.saver.awaitTermination(10, TimeUnit.SECONDS);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
+			}
+			if (shared.saving && shared.inFlightFailed) {
+				for (int i = shared.inFlight.size() - 1; i >= 0; i--) {
+					shared.inFlight.get(i).failed().run();
+				}
+			}
+			shared.saving = false;
+			shared.inFlight = List.of();
+			if (!shared.queued.isEmpty()) {
+				shared.queued.clear();
+				shared.writeFile(new ArrayList<>(shared.drawings.values()));
 			}
 		}
 	}
@@ -623,13 +638,19 @@ public final class SharedDrawings {
 		this.saving = true;
 		List<Saved> batch = new ArrayList<>(this.queued);
 		this.queued.clear();
+		this.inFlight = batch;
+		this.inFlightFailed = false;
 		LinkedHashMap<UUID, Entry> snapshot = new LinkedHashMap<>(this.drawings);
 		List<Entry> entries = new ArrayList<>(snapshot.values());
 		try {
 			this.saver.execute(() -> {
 				boolean ok = this.writeFile(entries);
+				if (!ok) {
+					this.inFlightFailed = true;
+				}
 				this.server.execute(() -> {
 					this.saving = false;
+					this.inFlight = List.of();
 					if (ok) {
 						this.committed.clear();
 						this.committed.putAll(snapshot);
@@ -645,6 +666,7 @@ public final class SharedDrawings {
 		} catch (java.util.concurrent.RejectedExecutionException e) {
 			// The server is stopping.
 			this.saving = false;
+			this.inFlight = List.of();
 		}
 	}
 
