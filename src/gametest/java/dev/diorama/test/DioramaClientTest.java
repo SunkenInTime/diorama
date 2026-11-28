@@ -542,6 +542,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		if (tests.contains("languages")) {
 			languages(context);
 		}
+		if (tests.contains("backups")) {
+			BackupsTest.run(context);
+		}
 		if (tests.contains("multiplayer")) {
 			multiplayer(context);
 		}
@@ -577,6 +580,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		}
 		if (tests.contains("web-map-markers")) {
 			WebMapMarkersTest.run(context);
+		}
+		if (tests.contains("server-waypoints")) {
+			ServerWaypointsTest.run(context);
 		}
 		if (tests.contains("far-players")) {
 			FarPlayersTest.run(context);
@@ -1517,7 +1523,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 	}
 
 	/** Whether a map folder has a full-detail surface tile in the column of map units that x is in. */
-	private static boolean hasTileAt(java.nio.file.Path folder, int x) {
+	static boolean hasTileAt(java.nio.file.Path folder, int x) {
 		String column = Math.floorDiv(x, Projection.TILE_UNITS) + "_";
 		try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.list(folder)) {
 			return files.filter(java.nio.file.Files::isDirectory).filter(d -> d.getFileName().toString().startsWith("surface")).anyMatch(d -> {
@@ -1579,7 +1585,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 	}
 
 	/** Clicks a row of the Maps screen's list by its place, with the mouse. */
-	private static void clickMapsRow(ClientGameTestContext context, int row) {
+	static void clickMapsRow(ClientGameTestContext context, int row) {
 		double[] at = context.computeOnClient(mc -> new double[] {mc.gui.screen().width / 2.0 - 100, 48 + 2 + row * 26 + 12});
 		clickAtGui(context, at[0], at[1]);
 		context.waitTicks(6);
@@ -6133,11 +6139,11 @@ public class DioramaClientTest implements FabricClientGameTest {
 	}
 
 	/** The name of the folder the waypoint list shows. */
-	private static String folderTitle(Minecraft mc) {
+	static String folderTitle(Minecraft mc) {
 		return ((WaypointListScreen) mc.gui.screen()).folderName();
 	}
 
-	private static List<String> visibleButtons(Minecraft mc) {
+	static List<String> visibleButtons(Minecraft mc) {
 		List<String> out = new java.util.ArrayList<>();
 		for (var child : mc.gui.screen().children()) {
 			if (child instanceof net.minecraft.client.gui.components.Button button && button.visible) {
@@ -7464,10 +7470,10 @@ public class DioramaClientTest implements FabricClientGameTest {
 		}
 		if (env == null || env.isBlank()) {
 			//? if >=1.21.4 && fabric {
-			return Set.of("tour", "radar", "radar-sneaking", "radar-categories", "go-to-coordinates", "face-waypoint", "xaero-icons", "model-faces", "waypoints", "waypoint-sort", "waypoint-search", "folder-list", "folder-editor", "folder-many", "waypoint-select", "icons", "portal-pins", "portal-roof", "portal-unlit", "portals-world", "waypoint-visibility", "xaero-import", "unnumbered-states", "failing-model", "failing-shape", "vanilla-table", "fog-of-war", "fog-mask", "fog-hud-layers", "settings", "overlays", "screens", "enlarge", "minimap-position", "boss-bars", "minimap-frames", "game-time", "day-night", "day-night-toggle", "light-flicker", "map-mouse-keys", "image-export", "tile-filter", "saved-chunks", "biome-edge", "facing", "packed-chunks", "redraw", "spectate", "dimensions", "saved-map", "recreated-world", "tall-world", "sub-maps", "map-dimensions", "multiplayer", "server-addresses", "share-settings", "shared-map", "unsent-chunks", "game-time-server", "spectate-server", "server-id", "tracked-players", "realms");
+			return Set.of("tour", "radar", "radar-sneaking", "radar-categories", "go-to-coordinates", "face-waypoint", "xaero-icons", "model-faces", "waypoints", "waypoint-sort", "waypoint-search", "folder-list", "folder-editor", "folder-many", "waypoint-select", "icons", "portal-pins", "portal-roof", "portal-unlit", "portals-world", "waypoint-visibility", "xaero-import", "unnumbered-states", "failing-model", "failing-shape", "vanilla-table", "fog-of-war", "fog-mask", "fog-hud-layers", "settings", "overlays", "screens", "enlarge", "minimap-position", "boss-bars", "minimap-frames", "game-time", "day-night", "day-night-toggle", "light-flicker", "map-mouse-keys", "image-export", "tile-filter", "saved-chunks", "biome-edge", "facing", "packed-chunks", "redraw", "spectate", "dimensions", "saved-map", "recreated-world", "tall-world", "sub-maps", "backups", "map-dimensions", "multiplayer", "server-addresses", "share-settings", "shared-map", "unsent-chunks", "game-time-server", "spectate-server", "server-id", "tracked-players", "realms");
 			//?} else {
 			/*// On NeoForge and before 1.21.4 the tests run on src/gameshim, which can't start a dedicated server.
-			return Set.of("tour", "radar", "radar-sneaking", "radar-categories", "go-to-coordinates", "face-waypoint", "xaero-icons", "model-faces", "waypoints", "waypoint-sort", "waypoint-search", "folder-list", "folder-editor", "folder-many", "waypoint-select", "icons", "portal-pins", "portal-roof", "portal-unlit", "portals-world", "waypoint-visibility", "xaero-import", "unnumbered-states", "failing-model", "failing-shape", "vanilla-table", "fog-of-war", "fog-mask", "fog-hud-layers", "settings", "overlays", "screens", "enlarge", "minimap-position", "boss-bars", "minimap-frames", "game-time", "day-night", "day-night-toggle", "light-flicker", "map-mouse-keys", "image-export", "tile-filter", "saved-chunks", "biome-edge", "facing", "packed-chunks", "redraw", "spectate", "dimensions", "saved-map", "recreated-world", "tall-world", "sub-maps", "map-dimensions");
+			return Set.of("tour", "radar", "radar-sneaking", "radar-categories", "go-to-coordinates", "face-waypoint", "xaero-icons", "model-faces", "waypoints", "waypoint-sort", "waypoint-search", "folder-list", "folder-editor", "folder-many", "waypoint-select", "icons", "portal-pins", "portal-roof", "portal-unlit", "portals-world", "waypoint-visibility", "xaero-import", "unnumbered-states", "failing-model", "failing-shape", "vanilla-table", "fog-of-war", "fog-mask", "fog-hud-layers", "settings", "overlays", "screens", "enlarge", "minimap-position", "boss-bars", "minimap-frames", "game-time", "day-night", "day-night-toggle", "light-flicker", "map-mouse-keys", "image-export", "tile-filter", "saved-chunks", "biome-edge", "facing", "packed-chunks", "redraw", "spectate", "dimensions", "saved-map", "recreated-world", "tall-world", "sub-maps", "backups", "map-dimensions");
 			*///?}
 		}
 		return Set.of(env.split(","));

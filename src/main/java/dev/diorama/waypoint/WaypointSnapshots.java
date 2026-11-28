@@ -51,9 +51,9 @@ final class WaypointSnapshots {
 	private Map<UUID, Snapshot> byId = Map.of();
 	/** What {@link dev.diorama.api.Waypoints#revision} reads: a new number each time the list changes; 0 before it's first made. */
 	private long published;
-	/** What the list was made from: the store's revision, Waystones' count of changes, and the portal pin setting. */
+	/** What the list was made from: the store's revision, Waystones' and the server's count of changes, and the portal pin setting. */
 	private int revision = -1;
-	private int waystoneChanges;
+	private int outsideChanges;
 	private boolean portalPins;
 
 	WaypointSnapshots(WaypointStore store) {
@@ -83,7 +83,7 @@ final class WaypointSnapshots {
 
 	/** Whether something changed since the list was made that may change it. */
 	boolean pending() {
-		return this.revision != this.store.revision() || this.waystoneChanges != Waystones.changes() || this.portalPins != Settings.get().portalMarkers;
+		return this.revision != this.store.revision() || this.outsideChanges != WaypointStore.outsideChanges() || this.portalPins != Settings.get().portalMarkers;
 	}
 
 	/** Makes the list again if it's out of date. */
@@ -103,7 +103,7 @@ final class WaypointSnapshots {
 		this.portalPins = Settings.get().portalMarkers;
 		List<Waypoint> listed = this.store.listed();
 		// After listing, which can count a change itself (Waystones' own list checked).
-		this.waystoneChanges = Waystones.changes();
+		this.outsideChanges = WaypointStore.outsideChanges();
 		List<Snapshot> next = new ArrayList<>(listed.size());
 		Map<UUID, Snapshot> nextById = new HashMap<>(listed.size() * 4 / 3 + 1);
 		Map<UUID, Snapshot> oldById = this.byId;
@@ -112,7 +112,7 @@ final class WaypointSnapshots {
 			if (dimension == null || nextById.containsKey(waypoint.id)) {
 				continue;
 			}
-			String folder = waypoint.kind == Waypoint.Kind.WAYSTONE ? null : this.store.folderName(waypoint.folder);
+			String folder = waypoint.kind.outside() ? null : this.store.folderName(waypoint.folder);
 			Snapshot old = oldById.get(waypoint.id);
 			Snapshot snapshot = old != null && old.source == waypoint && old.sameAs(waypoint, folder) ? old : new Snapshot(waypoint, dimension, folder);
 			next.add(snapshot);
@@ -211,6 +211,7 @@ final class WaypointSnapshots {
 			case NETHER_PORTAL -> dev.diorama.api.Waypoint.Kind.NETHER_PORTAL;
 			case END_PORTAL -> dev.diorama.api.Waypoint.Kind.END_PORTAL;
 			case END_GATEWAY -> dev.diorama.api.Waypoint.Kind.END_GATEWAY;
+			case SERVER -> dev.diorama.api.Waypoint.Kind.OTHER;
 		};
 	}
 
@@ -252,8 +253,8 @@ final class WaypointSnapshots {
 			this.visible = waypoint.visible;
 			this.folderName = folder;
 			this.folder = Optional.ofNullable(folder);
-			// A waystone keeps no map: it's on every one, and reads as the main.
-			this.map = waypoint.kind == Waypoint.Kind.WAYSTONE ? Maps.MAIN : Maps.id(waypoint.map);
+			// A waystone or a server waypoint keeps no map: it's on every one, and reads as the main.
+			this.map = waypoint.kind.outside() ? Maps.MAIN : Maps.id(waypoint.map);
 			this.mapId = WaypointSnapshots.mapId(this.map);
 			this.internalKind = waypoint.kind;
 			this.kind = WaypointSnapshots.kind(waypoint.kind);
@@ -267,7 +268,7 @@ final class WaypointSnapshots {
 			return this.id.equals(waypoint.id) && this.name.equals(waypoint.name) && this.initials.equals(waypoint.initials) && this.iconName.equals(waypoint.icon)
 				&& this.pos.x() == waypoint.x && this.pos.y() == waypoint.y && this.pos.z() == waypoint.z && this.dimensionName.equals(waypoint.dimension)
 				&& this.color == waypoint.color && this.visible == waypoint.visible && Objects.equals(this.folderName, folder)
-				&& this.map.equals(waypoint.kind == Waypoint.Kind.WAYSTONE ? Maps.MAIN : Maps.id(waypoint.map)) && this.internalKind == waypoint.kind
+				&& this.map.equals(waypoint.kind.outside() ? Maps.MAIN : Maps.id(waypoint.map)) && this.internalKind == waypoint.kind
 				&& Objects.equals(this.addedByName, waypoint.addedBy);
 		}
 

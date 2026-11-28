@@ -15,12 +15,13 @@ import java.util.regex.Pattern;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 
 /**
- * The markers an operator places on the server's web map (opt-in: {@code web-map-markers}, on a
- * real server: {@code --env DIORAMA_REAL_SERVER=1}). From the console: markers are added, one is
- * moved by adding it again and one removed, and the page's {@code markers.json} says so each
- * time. After a restart they're still there, and with the End in {@code map-off-dimensions} the
- * End's marker is off the page, still listed for the operator, and no new one can be placed
- * there. Photographs the page into {@code screenshots/web-map-markers/}.
+ * The markers on the server's web map, which are the server's waypoints (opt-in:
+ * {@code web-map-markers}, on a real server: {@code --env DIORAMA_REAL_SERVER=1}). From the
+ * console, through the old {@code /diorama-web marker} command: markers are added, one is moved by
+ * adding it again and one removed, and the page's {@code markers.json} says so each time. After a
+ * restart they're still there, and with the End in {@code map-off-dimensions} the End's markers
+ * are off the page, old or new, and still listed for the operator. Photographs the page into
+ * {@code screenshots/web-map-markers/}. {@link ServerWaypointsTest} has what players see.
  */
 final class WebMapMarkersTest {
 	private WebMapMarkersTest() {
@@ -77,12 +78,12 @@ final class WebMapMarkersTest {
 			waitFor(context, http, port, "\"name\":\"Old camp\"", false, wrong);
 			context.waitTicks(20);
 			String console = server.console();
-			expect(wrong, console.contains("Marked Spawn Town on the web map") && console.contains("Moved Spawn Town on the web map") && console.contains("Took Old camp off the web map")
-				&& console.contains("The web map has no marker named Nowhere"), "the console doesn't say what each marker command did");
+			expect(wrong, console.contains("Added Spawn Town at") && console.contains("Moved Spawn Town at") && console.contains("Removed the server's waypoint Old camp")
+				&& console.contains("The server has no waypoint named Nowhere"), "the console doesn't say what each marker command did");
 			ClientWebMapTest.photograph(page + view, out.resolve("2-moved-and-removed.png"));
 		}
 
-		// After a restart they're as they were. The End off: its marker isn't on the page, and none can be placed there.
+		// After a restart they're as they were. The End off: its markers aren't on the page, the one from before or one placed now.
 		write(config, base + "map-off-dimensions=minecraft:the_end\n");
 		try (RealServer server = RealServer.start(true)) {
 			String kept = waitForText(context, http, port, "/markers.json", "\"name\":\"Mine\"", 2400);
@@ -92,16 +93,19 @@ final class WebMapMarkersTest {
 			server.command("diorama-web marker list");
 			context.waitTicks(40);
 			String console = server.console();
-			expect(wrong, console.contains("The web map doesn't show this dimension"), "a marker could be placed in the End with the map off there");
-			expect(wrong, console.contains("Dragon: 0, 80, 0 in minecraft:the_end (not on the page"), "the list doesn't say the End's marker is kept but off the page");
-			expect(wrong, !get(http, port, "/markers.json").contains("Gateway"), "markers.json has a marker placed in a dimension with the map off");
+			expect(wrong, console.contains("Added Gateway at 10, 80, 10 for every player with Diorama, though they don't see it while the map is off in this dimension"),
+				"placing a marker in the End with the map off there didn't say players don't see it");
+			expect(wrong, console.contains("Dragon: 0, 80, 0 in minecraft:the_end (not shown"), "the list doesn't say the End's marker is kept but not shown");
+			expect(wrong, status(http, port, "/markers.json") == 200 && get(http, port, "/markers.json").contains("\"name\":\"Mine\"") && !get(http, port, "/markers.json").contains("Gateway"),
+				"markers.json isn't served without the marker placed in a dimension with the map off: " + get(http, port, "/markers.json"));
 		}
 
 		// The End on again: its marker is back.
 		write(config, base);
 		try (RealServer server = RealServer.start(true)) {
-			waitForText(context, http, port, "/markers.json", "\"name\":\"Dragon\"", 2400);
-			for (String name : new String[] {"Spawn Town", "Mine", "Dragon"}) {
+			String back = waitForText(context, http, port, "/markers.json", "\"name\":\"Dragon\"", 2400);
+			expect(wrong, back.contains(marker("Gateway", "minecraft:the_end", 10, 80, 10)), "the marker placed while the End was off isn't on the page once it's on: " + back);
+			for (String name : new String[] {"Spawn Town", "Mine", "Dragon", "Gateway"}) {
 				server.command("diorama-web marker remove " + name);
 			}
 			waitFor(context, http, port, "\"name\"", false, wrong);

@@ -29,10 +29,20 @@ public final class Waypoint {
 		/** A lit portal the map found ({@link Portals}). */
 		END_PORTAL,
 		/** A lit portal the map found ({@link Portals}). */
-		END_GATEWAY;
+		END_GATEWAY,
+		/** One the server's operators placed for everyone ({@link ServerWaypoints}). Never saved, and the server names it. */
+		SERVER;
 
 		public boolean isPortal() {
 			return this == NETHER_PORTAL || this == END_PORTAL || this == END_GATEWAY;
+		}
+
+		/**
+		 * Whether another owns it, Waystones or the server: it isn't the store's, isn't saved, and
+		 * comes anew each time its owner sends it; the player can only hide or show it.
+		 */
+		public boolean outside() {
+			return this == WAYSTONE || this == SERVER;
 		}
 	}
 
@@ -201,9 +211,9 @@ public final class Waypoint {
 		}
 	}
 
-	/** Whether the player can edit or delete it here: everything but waystones, which Waystones owns. */
+	/** Whether the player can edit or delete it here: everything but what another owns ({@link Kind#outside}). */
 	public boolean editable() {
-		return this.kind != Kind.WAYSTONE;
+		return !this.kind.outside();
 	}
 
 	/**

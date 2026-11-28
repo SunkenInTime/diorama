@@ -276,9 +276,7 @@ public final class Maps {
 		Dimension saved = this.saved.dimensions.computeIfAbsent(dimension, d -> new Dimension());
 		Entry entry = new Entry();
 		// Random rather than counted, so a map made after one was deleted can't find anything it left.
-		do {
-			entry.id = HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
-		} while (Files.exists(this.tileFolder(dimension, entry.id)) || saved.maps.stream().anyMatch(e -> e.id.equals(entry.id)));
+		entry.id = this.newId(dimension);
 		entry.name = trimmed;
 		entry.created = System.currentTimeMillis();
 		saved.maps.add(entry);
@@ -288,6 +286,45 @@ public final class Maps {
 		}
 		this.changed(dimension);
 		return entry.id;
+	}
+
+	/** An ID for a new map of the dimension, whose folder doesn't exist yet. */
+	public String newId(String dimension) {
+		Dimension saved = this.saved.dimensions.get(dimension);
+		while (true) {
+			String id = HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
+			if (!Files.exists(this.tileFolder(dimension, id)) && (saved == null || saved.maps.stream().noneMatch(e -> e.id.equals(id)))) {
+				return id;
+			}
+		}
+	}
+
+	/** This name, or with (2), (3), ... after it, whichever no other of the dimension's maps has. */
+	public String freeName(String dimension, String name) {
+		String base = name.trim().isEmpty() ? this.suggestedName(dimension) : name.trim();
+		if (base.length() > MAX_NAME) {
+			base = base.substring(0, MAX_NAME);
+		}
+		String candidate = base;
+		for (int n = 2; this.taken(dimension, candidate, null); n++) {
+			String suffix = " (" + n + ")";
+			candidate = base.substring(0, Math.min(base.length(), MAX_NAME - suffix.length())) + suffix;
+		}
+		return candidate;
+	}
+
+	/**
+	 * Lists a map whose folder a backup has just been unpacked into, without switching to it.
+	 * False if the list couldn't be saved, and then it isn't listed.
+	 */
+	public boolean addImported(String dimension, String id, String name, long created) {
+		String before = GSON.toJson(this.saved);
+		Entry entry = new Entry();
+		entry.id = id;
+		entry.name = this.freeName(dimension, name);
+		entry.created = created;
+		this.saved.dimensions.computeIfAbsent(dimension, d -> new Dimension()).maps.add(entry);
+		return this.saveOrUndo(before);
 	}
 
 	/**

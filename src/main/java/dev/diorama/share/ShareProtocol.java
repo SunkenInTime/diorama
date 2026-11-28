@@ -71,6 +71,12 @@ public final class ShareProtocol {
 	 */
 	public static final int FAR_PLAYERS = 6;
 	/**
+	 * Server to client, as the player joins and whenever an operator changes them: every waypoint
+	 * the server's operators placed for everyone ({@link OperatorWaypoints}). Not tied to
+	 * {@link #VERSION}; its body starts as {@link #FAR_PLAYERS}' does.
+	 */
+	public static final int WAYPOINTS = 7;
+	/**
 	 * Both ways, on a dedicated server: the drawings players share on its map ({@link SharedDrawings},
 	 * which says what each message holds). Like {@link #FAR_PLAYERS}, an empty string where the
 	 * shared map's messages name a dimension, and not tied to {@link #VERSION}.

@@ -69,6 +69,8 @@ Each world on a server gets its own map and waypoints. Diorama tells worlds behi
 
 Servers can limit Diorama with the same chat codes Xaero's Minimap uses. "Fair play" turns off the radar and only shows caves you've actually seen. "No minimap" turns the map off.
 
+When the server has Diorama too, its operators can place waypoints for everyone with `/diorama-server waypoint add <name>`. They show in a Server folder of your waypoint list: you can hide them, or the whole folder, but not change them. The server's [web map](docs/web-map.md) shows them as well.
+
 ## Works with
 
 - **Xaero's Minimap.** The waypoint list can import your Xaero waypoints, and export Diorama's as Xaero's files: copy the world's folder from the export into `.minecraft/xaero/minimap` while you're out of that world, because Xaero's can save the waypoints it has in memory over the copied files. Copying over a world Xaero's already has waypoints for replaces Xaero's waypoints there. In singleplayer that folder holds the map in use in each dimension, and every other map has a folder of its own in `Other maps` with a world folder inside: copy that world folder in instead. On a server each map is a sub-world you pick in Xaero's waypoint list. When you join a world where Xaero's has waypoints Diorama doesn't, a line in chat links to it. Shared Xaero waypoints get an [Add] link, and on servers with Xaero's player tracking you can see far-away players on the map.

@@ -12,6 +12,7 @@ import dev.diorama.data.ChunkSnapshot;
 import dev.diorama.data.ChunkTags;
 import dev.diorama.data.SavedChunk;
 import dev.diorama.data.SavedChunkSource;
+import dev.diorama.share.OperatorWaypoints;
 import dev.diorama.share.ServerLocks;
 import dev.diorama.share.ShareServer;
 import java.io.IOException;
@@ -96,8 +97,8 @@ public final class WebMap {
 	private final Object wake = new Object();
 	private final Thread thread;
 	private volatile @Nullable WebServer http;
-	/** The markers an operator placed on the page. */
-	final WebMarkers markers;
+	/** The page's markers: the server's waypoints. */
+	private final WebMarkers markers;
 	/** The players on the page, or null when the settings keep them off it. */
 	private final @Nullable WebPlayers players;
 	/** The land claims on the page, or null when the settings keep them off it or no claims mod is installed. */
@@ -122,7 +123,7 @@ public final class WebMap {
 		// Where the server lets no map in the game show players, the page shows none either. Players
 		// come from the map's own web server, so there are none to show without it.
 		this.players = settings.players() && settings.port() > 0 && ShareServer.locks(server).radarAllowed() ? new WebPlayers(server, this::leftOut) : null;
-		this.markers = new WebMarkers(server.getWorldPath(LevelResource.ROOT).resolve(WebMarkers.STORE), this.folder);
+		this.markers = new WebMarkers(this.folder);
 		// Claims, like players, come only from the map's own web server.
 		this.claims = settings.claims() && settings.port() > 0 ? WebClaims.of(server, this::leftOut) : null;
 		this.borders = WebBorder.Server.wanted() ? new WebBorder.Server(server, this.folder) : null;
@@ -354,8 +355,17 @@ public final class WebMap {
 			if (!out.isEmpty()) {
 				Diorama.LOGGER.info("Web map: not drawing {}, which this server's settings keep off the map (map-off-dimensions, or cave maps locked for a dimension under a roof)", String.join(", ", out));
 			}
-			// The page's markers, without those of a dimension turned off since they were placed.
-			this.markers.publish(this::leftOut);
+			// The page's markers, without those of a dimension turned off since they were placed, and
+			// again whenever an operator changes the server's waypoints.
+			OperatorWaypoints waypoints = OperatorWaypoints.of(this.server);
+			if (waypoints != null) {
+				waypoints.watch(() -> {
+					if (!this.stopping) {
+						this.markers.publish(waypoints, this::leftOut);
+					}
+				});
+			}
+			this.markers.publish(waypoints, this::leftOut);
 			this.writeMapJson();
 			this.updateBorders(true);
 			if (this.settings.port() > 0 && !this.stopping) {

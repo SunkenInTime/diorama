@@ -51,7 +51,10 @@ public record TileLabel(boolean underRoof, long pitch, boolean fog, Facing facin
 		if (rest.charAt(0) != '-') {
 			return null;
 		}
-		String[] words = rest.substring(1).split("-");
+		String[] words = rest.substring(1).split("-", -1);
+		if (words.length == 0) {
+			return null;
+		}
 		boolean fog = roofed && words[words.length - 1].equals(FOG);
 		int count = fog ? words.length - 1 : words.length;
 		if (count < 1 || count > 2) {

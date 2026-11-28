@@ -127,7 +127,7 @@ public final class WaypointStore {
 	private static final class Folders {
 		List<String> custom = new ArrayList<>();
 		/**
-		 * Folder keys, as {@link #folderKey} makes them; hidden waystones' keys ({@link #waystoneKey});
+		 * Folder keys, as {@link #folderKey} makes them; hidden waystones' and server waypoints' keys ({@link #outsideKey});
 		 * and the dimensions whose waypoints are all hidden in them ({@link #dimensionOffKey}).
 		 */
 		Set<String> hidden = new LinkedHashSet<>();
@@ -254,6 +254,59 @@ public final class WaypointStore {
 		}
 	}
 
+	/** A dimension's map's own waypoints, temporary ones left out, for a backup. */
+	public List<Waypoint> onMap(String dimension, String map) {
+		List<Waypoint> out = new ArrayList<>();
+		for (Waypoint waypoint : this.everyWaypoint()) {
+			if (waypoint.dimension.equals(dimension) && Maps.id(waypoint.map).equals(map) && waypoint.kind != Waypoint.Kind.TEMPORARY) {
+				out.add(waypoint);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Puts waypoints from a backup on a dimension's map, shown if it's the map in use, with new IDs.
+	 * Their folders are made if this world has none of that name. Those a hand edit broke are left out.
+	 * Returns false if saving to disk failed.
+	 */
+	public boolean addToMap(String dimension, String map, List<Waypoint> added) {
+		return this.putOnMap(dimension, map, added, false);
+	}
+
+	/** Replaces a dimension's map's waypoints with a backup's in one save. Returns false if saving failed. */
+	public boolean replaceMap(String dimension, String map, List<Waypoint> added) {
+		return this.putOnMap(dimension, map, added, true);
+	}
+
+	private boolean putOnMap(String dimension, String map, List<Waypoint> added, boolean clearFirst) {
+		if (clearFirst) {
+			java.util.function.Predicate<Waypoint> on = w -> w.dimension.equals(dimension) && Maps.id(w.map).equals(map);
+			this.waypoints.removeIf(on);
+			this.elsewhere.removeIf(on);
+		}
+		boolean inUse = Maps.of(this.worldKey).active(dimension).equals(map);
+		boolean folders = false;
+		for (Waypoint read : added) {
+			Waypoint waypoint = normalise(read);
+			if (waypoint == null || !waypoint.dimension.equals(dimension) || waypoint.kind == Waypoint.Kind.TEMPORARY) {
+				continue;
+			}
+			waypoint.id = UUID.randomUUID();
+			waypoint.map = Maps.noted(map);
+			waypoint.folder = waypoint.folder.trim();
+			if (!waypoint.folder.isEmpty() && this.folderName(waypoint.folder) == null) {
+				this.folders.custom.add(waypoint.folder);
+				folders = true;
+			}
+			(inUse ? this.waypoints : this.elsewhere).add(waypoint);
+		}
+		this.foldersOwed |= folders;
+		boolean saved = this.save();
+		this.committed();
+		return saved;
+	}
+
 	/** How many waypoints a dimension's map has, for the Maps screen. */
 	public int count(String dimension, String map) {
 		int count = 0;
@@ -292,7 +345,7 @@ public final class WaypointStore {
 		return this.waypoints.stream().filter(w -> w.dimension.equals(dimension)).toList();
 	}
 
-	/** The waypoints in a dimension, its known waystones included. */
+	/** The waypoints in a dimension, its known waystones and server waypoints included. */
 	public List<Waypoint> in(String dimension) {
 		List<Waypoint> out = new ArrayList<>();
 		for (Waypoint waypoint : this.waypoints) {
@@ -302,6 +355,9 @@ public final class WaypointStore {
 		}
 		for (Waypoint waystone : Waystones.in(dimension)) {
 			out.add(this.withVisibility(waystone));
+		}
+		for (Waypoint placed : ServerWaypoints.in(dimension)) {
+			out.add(this.withVisibility(placed));
 		}
 		return out;
 	}
@@ -433,17 +489,43 @@ public final class WaypointStore {
 		return out;
 	}
 
-	/** Waystones arrive fresh from the server, so whether one is hidden comes from the folders file. */
-	private Waypoint withVisibility(Waypoint waystone) {
-		waystone.visible = !this.folders.hidden.contains(waystoneKey(waystone.id));
-		return waystone;
+	/** The server's waypoints in every dimension, which sit in the Server folder. */
+	public List<Waypoint> serverWaypoints() {
+		List<Waypoint> out = new ArrayList<>();
+		for (Waypoint placed : ServerWaypoints.all()) {
+			out.add(this.withVisibility(placed));
+		}
+		return out;
+	}
+
+	/** What others own ({@link Waypoint.Kind#outside}): the waystones, then the server's waypoints. */
+	public List<Waypoint> outside() {
+		List<Waypoint> out = this.waystones();
+		out.addAll(this.serverWaypoints());
+		return out;
+	}
+
+	/** Moves on whenever Waystones or the server changes what they own. */
+	public static int outsideChanges() {
+		return Waystones.changes() + ServerWaypoints.changes();
+	}
+
+	/** Whether the owner of a waypoint that's {@link Waypoint.Kind#outside} still has it. */
+	public static boolean outsideHas(Waypoint waypoint) {
+		return waypoint.kind == Waypoint.Kind.SERVER ? ServerWaypoints.has(waypoint.id) : Waystones.has(waypoint.id);
+	}
+
+	/** Waystones and server waypoints arrive fresh from the server, so whether one is hidden comes from the folders file. */
+	private Waypoint withVisibility(Waypoint outside) {
+		outside.visible = !this.folders.hidden.contains(outsideKey(outside));
+		return outside;
 	}
 
 	/** Hides or shows one waypoint. */
 	public void setVisible(Waypoint waypoint, boolean visible) {
 		waypoint.visible = visible;
-		if (waypoint.kind == Waypoint.Kind.WAYSTONE) {
-			this.setFolderHidden(waystoneKey(waypoint.id), !visible);
+		if (waypoint.kind.outside()) {
+			this.setFolderHidden(outsideKey(waypoint), !visible);
 		} else {
 			this.save();
 			this.committed();
@@ -462,10 +544,12 @@ public final class WaypointStore {
 
 	/** The key of the Waystones folder. */
 	public static final String WAYSTONES_KEY = "waystones";
+	/** The key of the Server folder, of the server's waypoints. */
+	public static final String SERVER_KEY = "server";
 
-	/** The key a hidden waystone is saved under, with the hidden folders. */
-	private static String waystoneKey(UUID id) {
-		return "waystone:" + id;
+	/** The key a hidden waystone or server waypoint is saved under, with the hidden folders. */
+	private static String outsideKey(Waypoint waypoint) {
+		return (waypoint.kind == Waypoint.Kind.SERVER ? "server:" : "waystone:") + waypoint.id;
 	}
 
 	/** The key of a custom folder. */
@@ -473,10 +557,16 @@ public final class WaypointStore {
 		return "folder:" + name;
 	}
 
-	/** The folder a waypoint is in: Waystones for a waystone, else its custom folder if that still exists, else its dimension's. */
+	/**
+	 * The folder a waypoint is in: Waystones for a waystone, Server for a server waypoint, else its
+	 * custom folder if that still exists, else its dimension's.
+	 */
 	public String folderKey(Waypoint waypoint) {
 		if (waypoint.kind == Waypoint.Kind.WAYSTONE) {
 			return WAYSTONES_KEY;
+		}
+		if (waypoint.kind == Waypoint.Kind.SERVER) {
+			return SERVER_KEY;
 		}
 		String folder = this.folderName(waypoint.folder);
 		return folder != null ? customKey(folder) : dimensionKey(waypoint.dimension);
@@ -568,7 +658,7 @@ public final class WaypointStore {
 	public void setFolderHidden(String key, boolean hidden) {
 		if (hidden ? this.folders.hidden.add(key) : this.folders.hidden.remove(key)) {
 			this.saveFolders();
-			// A waystone's own switch is kept here.
+			// A waystone's or server waypoint's own switch is kept here.
 			this.committed();
 		}
 	}
@@ -705,10 +795,10 @@ public final class WaypointStore {
 		this.revision++;
 	}
 
-	/** What the waypoint list shows: the waypoints of the maps in use but hidden portal pins, then the waystones. */
+	/** What the waypoint list shows: the waypoints of the maps in use but hidden portal pins, then the waystones and the server's. */
 	List<Waypoint> listed() {
 		List<Waypoint> out = new ArrayList<>(this.all());
-		out.addAll(this.waystones());
+		out.addAll(this.outside());
 		return out;
 	}
 
@@ -762,7 +852,7 @@ public final class WaypointStore {
 		return applied.result(saved);
 	}
 
-	/** Every waypoint ID in use here: the store's, on any map, and the waystones'. */
+	/** Every waypoint ID in use here: the store's, on any map, the waystones' and the server's. */
 	Set<UUID> ids() {
 		Set<UUID> ids = new HashSet<>();
 		for (Waypoint waypoint : this.waypoints) {
@@ -772,6 +862,9 @@ public final class WaypointStore {
 			ids.add(waypoint.id);
 		}
 		for (Waypoint waypoint : Waystones.all()) {
+			ids.add(waypoint.id);
+		}
+		for (Waypoint waypoint : ServerWaypoints.all()) {
 			ids.add(waypoint.id);
 		}
 		return ids;

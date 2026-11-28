@@ -104,6 +104,46 @@ public final class DrawingStore {
 		}
 	}
 
+	/** A dimension's map's own drawings, in drawing order, for a backup. */
+	public List<Drawing> onMap(String dimension, String map) {
+		List<Drawing> out = new ArrayList<>();
+		for (List<Drawing> list : List.of(this.drawings, this.elsewhere)) {
+			for (Drawing drawing : list) {
+				if (drawing.dimension.equals(dimension) && Maps.id(drawing.map).equals(map)) {
+					out.add(drawing);
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Puts drawings from a backup on a dimension's map, over what's drawn there, shown if it's the map in use, with new IDs. Returns false if saving failed. */
+	public boolean addToMap(String dimension, String map, List<Drawing> added) {
+		return this.putOnMap(dimension, map, added, false);
+	}
+
+	/** Replaces a dimension's map's drawings with a backup's in one save. Returns false if saving failed. */
+	public boolean replaceMap(String dimension, String map, List<Drawing> added) {
+		return this.putOnMap(dimension, map, added, true);
+	}
+
+	private boolean putOnMap(String dimension, String map, List<Drawing> added, boolean clearFirst) {
+		if (clearFirst) {
+			java.util.function.Predicate<Drawing> on = d -> d.dimension.equals(dimension) && Maps.id(d.map).equals(map);
+			this.drawings.removeIf(on);
+			this.elsewhere.removeIf(on);
+		}
+		boolean inUse = Maps.of(this.worldKey).active(dimension).equals(map);
+		for (Drawing drawing : added) {
+			if (valid(drawing) && drawing.dimension.equals(dimension)) {
+				drawing.id = UUID.randomUUID();
+				drawing.map = Maps.noted(map);
+				(inUse ? this.drawings : this.elsewhere).add(drawing);
+			}
+		}
+		return this.save();
+	}
+
 	/**
 	 * Moves the dimension's drawings between the shown and kept-aside lists, each list keeping the
 	 * order they were drawn in, which is the order they draw in.
@@ -273,9 +313,9 @@ public final class DrawingStore {
 		return drawing.complete();
 	}
 
-	private void save() {
+	private boolean save() {
 		if (this.batching) {
-			return;
+			return true;
 		}
 		try {
 			Files.createDirectories(this.file.getParent());
@@ -286,9 +326,11 @@ public final class DrawingStore {
 				GSON.toJson(all, writer);
 			}
 			Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			return true;
 		} catch (IOException | RuntimeException e) {
 			// Gson wraps writer failures (a full disk, say) in unchecked exceptions.
 			Diorama.LOGGER.error("Couldn't save drawings to {}", this.file, e);
+			return false;
 		}
 	}
 }

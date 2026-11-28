@@ -150,7 +150,8 @@ public final class MapMemory {
 	 */
 	static @Nullable MapMemory open(Path folder, boolean keep) {
 		String from = note(folder);
-		if (from != null && !Files.isDirectory(folder.resolveSibling(from))) {
+		// Checked as a label before it's a path: a map can come from someone else's backup.
+		if (from != null && (TileLabel.parse(from) == null || !Files.isDirectory(folder.resolveSibling(from)))) {
 			from = null;
 		}
 		if (from == null && !hasTiles(folder)) {

@@ -123,7 +123,7 @@ final class WebServer {
 			Path file = root.resolve(path.substring(1)).normalize();
 			// Only what's in the folder, and only the page, its map file, the pictures and their chunks files.
 			String name = file.getFileName() == null ? "" : file.getFileName().toString();
-			if (name.equalsIgnoreCase(WebMarkers.STORE) || name.equalsIgnoreCase(WebMarkers.FILE) && !markers.getAsBoolean()) {
+			if (name.equalsIgnoreCase(dev.diorama.share.OperatorWaypoints.STORE) || name.equalsIgnoreCase(WebMarkers.FILE) && !markers.getAsBoolean()) {
 				// The markers of dimensions the map leaves out are in the first, and may be in the second until it's written again.
 				send(exchange, 404, "text/plain", null);
 				return;
