@@ -29,16 +29,30 @@ final class SecondPlayer implements AutoCloseable {
 	private final Process process;
 	private final Path commands;
 	private final Path folder;
+	private final List<String> started;
 
-	private SecondPlayer(String name, Process process, Path commands, Path folder) {
+	private SecondPlayer(String name, Process process, Path commands, Path folder, List<String> started) {
 		this.name = name;
 		this.process = process;
 		this.commands = commands;
 		this.folder = folder;
+		this.started = started;
 	}
 
 	/** Starts the game as {@code name} and waits until the server says they joined. */
 	static SecondPlayer join(String name, RealServer server) {
+		long joined = joins(server, name);
+		SecondPlayer player = start(name, server.port);
+		player.waitUntil(() -> joins(server, name) > joined, () -> pause(1000));
+		return player;
+	}
+
+	/**
+	 * Starts the game as {@code name}, joining the server on this machine at {@code port}, and
+	 * returns at once: a singleplayer world open to LAN only lets them in while the test waits
+	 * ticks. {@link #waitUntil} waits for them.
+	 */
+	static SecondPlayer start(String name, int port) {
 		String program = ProcessHandle.current().info().command().orElseThrow(() -> new AssertionError("Can't tell how this game was started"));
 		String[] started;
 		try {
@@ -90,25 +104,30 @@ final class SecondPlayer implements AutoCloseable {
 			}
 			command.add(argument);
 		}
-		command.addAll(List.of("--username", name, "--gameDir", folder.toAbsolutePath().toString(), "--quickPlayMultiplayer", "127.0.0.1:" + server.port));
-		long joined = joins(server, name);
+		command.addAll(List.of("--username", name, "--gameDir", folder.toAbsolutePath().toString(), "--quickPlayMultiplayer", "127.0.0.1:" + port));
 		Process process;
 		try {
 			process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(folder.resolve("game.log").toFile()).start();
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
-		SecondPlayer player = new SecondPlayer(name, process, commands, folder);
+		return new SecondPlayer(name, process, commands, folder, command);
+	}
+
+	/**
+	 * Waits until {@code joined} says the player is on the server, doing {@code pause} between
+	 * looks. If their game stops first, or 15 minutes pass, it's stopped and this throws with its log.
+	 */
+	void waitUntil(java.util.function.BooleanSupplier joined, Runnable pause) {
 		long deadline = System.currentTimeMillis() + 900_000;
-		while (joins(server, name) <= joined) {
-			if (!process.isAlive() || System.currentTimeMillis() > deadline) {
-				String log = player.log();
-				player.close();
-				throw new AssertionError("The second player " + name + " never joined. Started with " + command + "\n" + log);
+		while (!joined.getAsBoolean()) {
+			if (!this.process.isAlive() || System.currentTimeMillis() > deadline) {
+				String log = this.log();
+				this.close();
+				throw new AssertionError("The second player " + this.name + " never joined. Started with " + this.started + "\n" + log);
 			}
-			pause(1000);
+			pause.run();
 		}
-		return player;
 	}
 
 	private static long joins(RealServer server, String name) {
@@ -127,6 +146,34 @@ final class SecondPlayer implements AutoCloseable {
 	/** The player says a line in chat. */
 	void say(String line) {
 		this.command(Puppet.SAY + line);
+	}
+
+	/**
+	 * Who this player's own map has from afar, as "name x z" lines: asked of their game, with
+	 * {@code pause} between looks. Null if it didn't answer, or can't ({@link Puppet#WORKS}).
+	 */
+	String farPlayers(Runnable pause) {
+		if (!Puppet.WORKS) {
+			return null;
+		}
+		Path answer = this.commands.resolveSibling(Puppet.FAR_FILE);
+		try {
+			Files.deleteIfExists(answer);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+		this.command(Puppet.FAR);
+		for (int i = 0; i < 30; i++) {
+			pause.run();
+			if (Files.exists(answer)) {
+				try {
+					return Files.readString(answer);
+				} catch (IOException e) {
+					// Being moved in: look again.
+				}
+			}
+		}
+		return null;
 	}
 
 	/** The player holds the sneak key down, or lets it go. */

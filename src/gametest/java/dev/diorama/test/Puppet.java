@@ -19,6 +19,11 @@ public final class Puppet implements ClientModInitializer {
 	static final String SNEAK = "+sneak";
 	static final String STAND = "-sneak";
 	static final String SAY = "+say ";
+	/** Writes the players this game's map has from afar to {@link #FAR_FILE} beside the commands file. */
+	static final String FAR = "+far";
+	static final String FAR_FILE = "far.txt";
+	/** Whether the second player does what it's told here: only on Fabric. */
+	static final boolean WORKS = true;
 	private static volatile boolean sneaking;
 
 	@Override
@@ -43,6 +48,10 @@ public final class Puppet implements ClientModInitializer {
 					Minecraft mc = Minecraft.getInstance();
 					while (sent < lines.size() && mc.getConnection() != null && mc.player != null) {
 						String command = lines.get(sent++);
+						if (command.equals(FAR)) {
+							mc.execute(() -> far(mc, commands.resolveSibling(FAR_FILE)));
+							continue;
+						}
 						if (command.equals(SNEAK) || command.equals(STAND)) {
 							sneaking = command.equals(SNEAK);
 							mc.execute(() -> mc.options.keyShift.setDown(sneaking));
@@ -69,6 +78,24 @@ public final class Puppet implements ClientModInitializer {
 		reader.setDaemon(true);
 		reader.start();
 	}
+
+	/** One line a player the map has from afar: their name, x and z. Written whole, then moved in place. */
+	private static void far(Minecraft mc, Path file) {
+		if (mc.level == null) {
+			return;
+		}
+		StringBuilder text = new StringBuilder();
+		for (net.minecraft.client.player.RemotePlayer player : dev.diorama.TrackedPlayers.unloaded(mc.level)) {
+			text.append(player.getScoreboardName()).append(' ').append(player.blockPosition().getX()).append(' ').append(player.blockPosition().getZ()).append('\n');
+		}
+		try {
+			Path written = file.resolveSibling(FAR_FILE + ".new");
+			Files.writeString(written, text);
+			Files.move(written, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+		} catch (IOException e) {
+			// Asked again.
+		}
+	}
 }
 //?} else {
 /*final class Puppet {
@@ -76,5 +103,8 @@ public final class Puppet implements ClientModInitializer {
 	static final String SNEAK = "+sneak";
 	static final String STAND = "-sneak";
 	static final String SAY = "+say ";
+	static final String FAR = "+far";
+	static final String FAR_FILE = "far.txt";
+	static final boolean WORKS = false;
 }
 *///?}
