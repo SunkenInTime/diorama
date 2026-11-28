@@ -58,18 +58,19 @@ final class WaypointSelectTest {
 			DioramaClientTest.clickAt(context, context.computeOnClient(mc -> DioramaClientTest.buttonLabelled(mc.gui.screen(), ">")));
 		}
 
-		// One row, as before: Edit, Hide, Teleport, Delete, and no Move.
+		// One row, as before: Edit, Hide, Face, Teleport, Delete, and no Move.
 		click(context, spots.get(0), false, false);
 		expect(context, wrong, "a click on Spot 1", List.of("Spot 1"));
-		if (!rowButtons(context).equals(List.of("Edit", "Hide", "Teleport", "Delete")) && !rowButtons(context).equals(List.of("Edit", "Hide", "Delete"))) {
+		if (!rowButtons(context).equals(List.of("Edit", "Hide", "Face", "Teleport", "Delete")) && !rowButtons(context).equals(List.of("Edit", "Hide", "Face", "Delete"))) {
 			wrong.add("one selected row had the buttons " + rowButtons(context));
 		}
 		context.takeScreenshot("select-01-one");
 		// The same screen in the smallest window, at 1280 x 720 and on a full 1080p screen at GUI
 		// scales 3 and 4: the hint line clear of the list and Done. At scale 4 the rows fill the list
-		// to its end, so the hint has the least room it ever gets. Then in Belarusian, the longest.
+		// to its end, so the hint has the least room it ever gets. Then in Belarusian, the longest, and
+		// in Russian, whose row buttons are the widest: they stay inside the row, clear of the badge.
 		int guiScale = context.computeOnClient(mc -> mc.options.guiScale().get());
-		for (String language : new String[] {"en_us", "be_by"}) {
+		for (String language : new String[] {"en_us", "be_by", "ru_ru"}) {
 			if (!language.equals("en_us")) {
 				DioramaClientTest.switchLanguage(context, language);
 			}
@@ -79,6 +80,19 @@ final class WaypointSelectTest {
 				context.waitTicks(5);
 				String name = "select-01-hint-" + size[0] + "x" + size[1] + (size[1] == 1080 ? "-scale-" + size[2] : "") + (language.equals("en_us") ? "" : "-" + language);
 				context.takeScreenshot(name);
+				int overBadge = context.computeOnClient(mc -> {
+					int left = mc.gui.screen().width / 2 - 340 / 2;
+					int leftmost = Integer.MAX_VALUE;
+					for (var child : mc.gui.screen().children()) {
+						if (child instanceof Button button && button.visible && button.getY() > 70 && button.getY() < mc.gui.screen().height - 40) {
+							leftmost = Math.min(leftmost, button.getX());
+						}
+					}
+					return left + 24 - leftmost;
+				});
+				if (overBadge > 0) {
+					wrong.add("in " + name + " the row buttons reach " + overBadge + " px over the badge");
+				}
 			}
 		}
 		DioramaClientTest.switchLanguage(context, "en_us");

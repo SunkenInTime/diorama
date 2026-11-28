@@ -1177,6 +1177,12 @@ public final class MapScreen extends Screen {
 		String dimension = this.dimension();
 		List<MapMenu.Item> items = new ArrayList<>();
 		items.add(MapMenu.Item.info(this.where(x, y, z)));
+		items.add(MapMenu.Item.action(Component.translatable("diorama.menu.face_here"), this.canFace(), () -> {
+			if (this.canFace()) {
+				Waypoints.face(x, y, z);
+				this.minecraft.gui.setScreen(null);
+			}
+		}));
 		items.add(MapMenu.Item.action(Component.translatable("diorama.menu.teleport_here"), Waypoints.canTeleport(dimension), () -> {
 			Waypoints.teleport(dimension, x, y, z);
 			this.minecraft.gui.setScreen(null);
@@ -1203,8 +1209,8 @@ public final class MapScreen extends Screen {
 
 	/**
 	 * A pin's menu. For another dimension's waypoint shown on this map, the name, position and
-	 * copied coordinates are the pin's, here; everything else acts on the waypoint itself, so
-	 * Teleport takes the player to it in its own dimension, as Xaero's Minimap does.
+	 * copied coordinates and Face are the pin's, here; everything else acts on the waypoint itself,
+	 * so Teleport takes the player to it in its own dimension, as Xaero's Minimap does.
 	 */
 	private List<MapMenu.Item> waypointItems(Waypoint shown) {
 		Waypoint waypoint = shown.source();
@@ -1215,6 +1221,13 @@ public final class MapScreen extends Screen {
 			items.add(MapMenu.Item.action(Component.translatable("diorama.waypoints.edit"), true, ifHeld(waypoint, () ->
 				this.minecraft.gui.setScreen(new WaypointEditScreen(this, waypoint, false)))));
 		}
+		items.add(MapMenu.Item.action(Component.translatable("diorama.waypoint.face"), this.canFace(), ifHeld(waypoint, () -> {
+			// The menu may have stayed open past a dimension change or the camera going to someone else.
+			if (this.canFace()) {
+				Waypoints.face(shown.x, shown.y, shown.z);
+				this.minecraft.gui.setScreen(null);
+			}
+		})));
 		items.add(MapMenu.Item.action(Component.translatable("diorama.waypoint.teleport"), Waypoints.canTeleport(waypoint.dimension), ifHeld(waypoint, () -> {
 			Waypoints.teleport(waypoint.dimension, waypoint.x, waypoint.y, waypoint.z);
 			this.minecraft.gui.setScreen(null);
@@ -1254,6 +1267,11 @@ public final class MapScreen extends Screen {
 			})));
 		}
 		return items;
+	}
+
+	/** Whether Face can turn the player toward a spot on this map: one of the dimension they're in. */
+	private boolean canFace() {
+		return Waypoints.canFace() && this.dimension().equals(Waypoints.dimension());
 	}
 
 	/**
