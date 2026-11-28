@@ -584,6 +584,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		if (tests.contains("far-players-lan")) {
 			FarPlayersTest.lan(context);
 		}
+		if (tests.contains("shared-drawings")) {
+			SharedDrawingsTest.run(context);
+		}
 		if (tests.contains("e33chat-server")) {
 			E33ChatTest.server(context);
 		}

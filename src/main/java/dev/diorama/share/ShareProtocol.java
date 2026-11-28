@@ -70,6 +70,12 @@ public final class ShareProtocol {
 	 * Not tied to {@link #VERSION}.
 	 */
 	public static final int FAR_PLAYERS = 6;
+	/**
+	 * Both ways, on a dedicated server: the drawings players share on its map ({@link SharedDrawings},
+	 * which says what each message holds). Like {@link #FAR_PLAYERS}, an empty string where the
+	 * shared map's messages name a dimension, and not tied to {@link #VERSION}.
+	 */
+	public static final int DRAWINGS = 8;
 	/** The most chunks one ask names, so it fits in a message to the server. */
 	public static final int MAX_ASK = 3000;
 	/** The biggest packed chunk sent; one past it is said not to be shared. */

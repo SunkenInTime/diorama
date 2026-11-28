@@ -176,6 +176,44 @@ final class SecondPlayer implements AutoCloseable {
 		return null;
 	}
 
+	/**
+	 * The drawings shared on the server as this player's map has them, as "id owner kind text"
+	 * lines: asked of their game, with {@code pause} between looks. Null if it didn't answer, or
+	 * can't ({@link Puppet#WORKS}).
+	 */
+	String drawings(Runnable pause) {
+		if (!Puppet.WORKS) {
+			return null;
+		}
+		Path answer = this.commands.resolveSibling(Puppet.DRAWINGS_FILE);
+		try {
+			Files.deleteIfExists(answer);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+		for (int i = 0; i < 30; i++) {
+			// Asked again each look: the player's Diorama may not have heard from the server yet.
+			this.command(Puppet.DRAWINGS);
+			pause.run();
+			if (Files.exists(answer)) {
+				try {
+					String text = Files.readString(answer);
+					if (!text.isEmpty()) {
+						return text;
+					}
+				} catch (IOException e) {
+					// Being moved in: look again.
+				}
+			}
+		}
+		return null;
+	}
+
+	/** The player shares a note at a place in the Overworld. */
+	void note(double x, double z, String text) {
+		this.command(Puppet.NOTE + x + " " + z + " " + text);
+	}
+
 	/** The player holds the sneak key down, or lets it go. */
 	void sneak(boolean down) {
 		this.command(down ? Puppet.SNEAK : Puppet.STAND);

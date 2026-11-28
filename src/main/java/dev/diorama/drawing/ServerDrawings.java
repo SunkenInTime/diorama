@@ -1,0 +1,256 @@
+package dev.diorama.drawing;
+
+import dev.diorama.Diorama;
+import dev.diorama.share.ShareProtocol;
+import dev.diorama.share.SharedDrawings;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The client's half of {@link SharedDrawings}: the drawings shared on the server the player is on,
+ * which it keeps in memory only, and the player's own shares and erasures on their way there.
+ *
+ * <p>A drawing being shared stays among the player's own ({@link DrawingStore}) until the server
+ * sends it back as shared, which is when that copy goes. So a share the server refuses, or one cut
+ * off by leaving, is still the player's own drawing, on their disk. Client thread.
+ */
+public final class ServerDrawings {
+	/** How long a refusal shows in place of draw mode's help line. */
+	private static final long SAID_MS = 6000;
+
+	private static boolean available;
+	private static boolean canShare;
+	private static boolean canEraseAny;
+	/** In the order the server has them, which is the order they draw in. */
+	private static final Map<UUID, Drawing> shared = new LinkedHashMap<>();
+	/** Drawings asked to be shared, until the server says yes or no. */
+	private static final Set<UUID> pending = new HashSet<>();
+	private static @Nullable Component said;
+	private static long saidAt;
+
+	private ServerDrawings() {
+	}
+
+	/** Whether the server shares drawings. */
+	public static boolean available() {
+		return available;
+	}
+
+	/** Whether the player can share drawings here. */
+	public static boolean canShare() {
+		return available && canShare;
+	}
+
+	/** Whether the player can erase a shared drawing: their own, or anyone's for an operator. */
+	public static boolean canErase(Drawing drawing) {
+		return canEraseAny || mine(drawing);
+	}
+
+	/** Whether the player drew a shared drawing. */
+	public static boolean mine(Drawing drawing) {
+		Minecraft mc = Minecraft.getInstance();
+		return drawing.owner != null && mc.player != null && drawing.owner.equals(mc.player.getUUID());
+	}
+
+	/** Whether a drawing is one of the server's. */
+	public static boolean has(Drawing drawing) {
+		return shared.get(drawing.id) == drawing;
+	}
+
+	/** Whether a drawing of the player's own is waiting to be shared. */
+	public static boolean sharing(Drawing drawing) {
+		return pending.contains(drawing.id);
+	}
+
+	/** The shared drawings in a dimension, oldest first. */
+	public static List<Drawing> in(String dimension) {
+		List<Drawing> out = new ArrayList<>();
+		for (Drawing drawing : shared.values()) {
+			if (drawing.dimension.equals(dimension)) {
+				out.add(drawing);
+			}
+		}
+		return out;
+	}
+
+	/** Whether a drawing with this ID is shared; its own copy then isn't drawn. */
+	static boolean sharedId(UUID id) {
+		return shared.containsKey(id);
+	}
+
+	/**
+	 * Asks the server to share one of the player's own drawings. It stays theirs until the server
+	 * sends it back. A pen stroke with more points than a shared one can have is thinned to fit.
+	 */
+	public static void share(Drawing drawing) {
+		if (!canShare()) {
+			return;
+		}
+		if (drawing.pointCount() > SharedDrawings.MAX_POINTS) {
+			List<double[]> points = new ArrayList<>();
+			for (int i = 0; i + 1 < drawing.points.length; i += 2) {
+				points.add(new double[] {drawing.points[i], drawing.points[i + 1]});
+			}
+			double tolerance = 0.25;
+			double[] thinned = drawing.points;
+			while (thinned.length / 2 > SharedDrawings.MAX_POINTS) {
+				thinned = DrawMode.thin(points, tolerance);
+				tolerance *= 2;
+			}
+			drawing.points(thinned);
+			DrawingStore store = DrawingStore.get();
+			if (store != null) {
+				store.saveNow();
+			}
+		}
+		pending.add(drawing.id);
+		ShareProtocol.sendToServer(SharedDrawings.ask(entry(drawing), null, null));
+	}
+
+	/**
+	 * Takes a shared drawing off the map, the player's own or, for an operator, anyone's; or takes
+	 * back one being shared. By ID: undo holds the player's own copy, which the shared one replaced.
+	 */
+	public static void remove(Drawing drawing) {
+		shared.remove(drawing.id);
+		pending.remove(drawing.id);
+		ShareProtocol.sendToServer(SharedDrawings.askRemove(drawing.id));
+	}
+
+	/** Puts back a shared drawing that was erased, as whoever drew it: undo. */
+	static void restore(Drawing drawing) {
+		if (!available) {
+			return;
+		}
+		shared.put(drawing.id, drawing);
+		ShareProtocol.sendToServer(SharedDrawings.ask(entry(drawing), drawing.owner, drawing.ownerName));
+	}
+
+	/** Stops sharing one of the player's own drawings: it's theirs alone again, kept on their disk. */
+	public static void unshare(Drawing drawing) {
+		DrawingStore store = DrawingStore.get();
+		if (store == null || !has(drawing)) {
+			return;
+		}
+		remove(drawing);
+		Drawing own = new Drawing(drawing.kind, drawing.dimension, drawing.color, drawing.points, drawing.text);
+		own.id = drawing.id;
+		own.turns = drawing.turns;
+		store.add(own);
+	}
+
+	/** What the server said no to last, while it's recent; null otherwise. */
+	static @Nullable Component said() {
+		return said != null && System.currentTimeMillis() - saidAt < SAID_MS ? said : null;
+	}
+
+	/** A drawings message from the server. */
+	public static void receive(byte[] data) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+			in.readUnsignedByte();
+			in.readUTF();
+			int kind = in.readUnsignedByte();
+			if (kind == SharedDrawings.HELLO) {
+				int version = in.readUnsignedShort();
+				if (version != SharedDrawings.VERSION) {
+					Diorama.LOGGER.info("The server's Diorama shares drawings in another way (version {}, this one {}); not sharing them", version, SharedDrawings.VERSION);
+					return;
+				}
+				available = true;
+				canShare = in.readBoolean();
+				canEraseAny = in.readBoolean();
+				return;
+			}
+			if (!available) {
+				return;
+			}
+			switch (kind) {
+				case SharedDrawings.ADD -> {
+					int count = in.readInt();
+					Set<UUID> ids = new HashSet<>();
+					for (int i = 0; i < count; i++) {
+						Drawing drawing = drawing(SharedDrawings.read(in, true));
+						Drawing known = shared.get(drawing.id);
+						if (known != null) {
+							// The same object, so undo still finds it.
+							known.update(drawing);
+						} else {
+							shared.put(drawing.id, drawing);
+						}
+						pending.remove(drawing.id);
+						ids.add(drawing.id);
+					}
+					DrawingStore store = DrawingStore.get();
+					if (store != null) {
+						// Shared now: the player's own copy goes.
+						store.forget(ids);
+					}
+				}
+				case SharedDrawings.REMOVE -> {
+					shared.remove(new UUID(in.readLong(), in.readLong()));
+				}
+				case SharedDrawings.REFUSED -> {
+					UUID id = new UUID(in.readLong(), in.readLong());
+					int why = in.readUnsignedByte();
+					pending.remove(id);
+					Drawing back = shared.remove(id);
+					DrawingStore store = DrawingStore.get();
+					if (back != null && mine(back) && store != null && !store.holds(id)) {
+						// Put back with undo and refused: it's the player's own again.
+						back.owner = null;
+						back.ownerName = "";
+						store.add(back);
+					}
+					said = Component.translatable("diorama.draw.shared.refused." + switch (why) {
+						case SharedDrawings.NOT_ALLOWED -> "not_allowed";
+						case SharedDrawings.YOUR_LIMIT -> "your_limit";
+						case SharedDrawings.FULL -> "full";
+						case SharedDrawings.NOT_YOURS -> "not_yours";
+						case SharedDrawings.BUSY -> "busy";
+						default -> "bad";
+					}, SharedDrawings.PER_PLAYER);
+					saidAt = System.currentTimeMillis();
+				}
+				default -> {
+				}
+			}
+		} catch (IOException | RuntimeException e) {
+			Diorama.LOGGER.warn("Couldn't read a message about shared drawings", e);
+		}
+	}
+
+	/** Left the server, or a network moved the player to another of its servers: the server's drawings go. */
+	public static void clear() {
+		available = false;
+		canShare = false;
+		canEraseAny = false;
+		shared.clear();
+		pending.clear();
+		said = null;
+	}
+
+	private static SharedDrawings.Entry entry(Drawing drawing) {
+		return new SharedDrawings.Entry(drawing.id, new UUID(0, 0), "", drawing.kind.ordinal(), drawing.dimension, drawing.color, drawing.turns, drawing.text, drawing.points);
+	}
+
+	private static Drawing drawing(SharedDrawings.Entry entry) {
+		Drawing.Kind[] kinds = Drawing.Kind.values();
+		Drawing drawing = new Drawing(kinds[Math.min(entry.kind(), kinds.length - 1)], entry.dimension(), entry.color(), entry.points(), entry.text());
+		drawing.id = entry.id();
+		drawing.turns = entry.turns();
+		drawing.owner = entry.owner();
+		drawing.ownerName = entry.ownerName();
+		return drawing;
+	}
+}

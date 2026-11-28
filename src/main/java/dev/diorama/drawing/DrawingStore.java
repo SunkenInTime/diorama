@@ -129,6 +129,40 @@ public final class DrawingStore {
 		return out;
 	}
 
+	/**
+	 * What the map shows of a dimension: the drawings shared on the server ({@link ServerDrawings})
+	 * under the player's own, each in the order it was drawn. An own drawing the server has sent back
+	 * as shared shows once, as shared.
+	 */
+	public List<Drawing> shown(String dimension) {
+		List<Drawing> out = ServerDrawings.in(dimension);
+		for (Drawing drawing : this.drawings) {
+			if (drawing.dimension.equals(dimension) && !ServerDrawings.sharedId(drawing.id)) {
+				out.add(drawing);
+			}
+		}
+		return out;
+	}
+
+	/** Whether a drawing with this ID is the player's own, on any of the world's maps. */
+	boolean holds(UUID id) {
+		return this.drawings.stream().anyMatch(d -> d.id.equals(id)) || this.elsewhere.stream().anyMatch(d -> d.id.equals(id));
+	}
+
+	/** Drops the player's own drawings with these IDs, on any of the world's maps: they're shared now. */
+	void forget(java.util.Set<UUID> ids) {
+		boolean removed = this.drawings.removeIf(d -> ids.contains(d.id));
+		removed |= this.elsewhere.removeIf(d -> ids.contains(d.id));
+		if (removed) {
+			this.save();
+		}
+	}
+
+	/** Saves a change made to a drawing in place. */
+	void saveNow() {
+		this.save();
+	}
+
 	public List<Drawing> all() {
 		return this.drawings;
 	}
