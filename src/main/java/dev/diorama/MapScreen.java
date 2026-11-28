@@ -1276,12 +1276,12 @@ public final class MapScreen extends Screen {
 
 	/**
 	 * Whether a waypoint is still one the store has: false for one deleted since a pin or a menu
-	 * was made for it, by an addon say. A waystone is the Waystones mod's, never the store's: it's
-	 * held while Waystones still has it, and it isn't picked up.
+	 * was made for it, by an addon say. A waystone or a server waypoint is its owner's, never the
+	 * store's: it's held while its owner still has it ({@link WaypointStore#outsideHas}).
 	 */
 	private static boolean held(Waypoint waypoint) {
 		WaypointStore store = WaypointStore.get();
-		return store != null && (waypoint.kind == Waypoint.Kind.WAYSTONE ? Waystones.has(waypoint.id) : store.holds(waypoint));
+		return store != null && (waypoint.kind.outside() ? WaypointStore.outsideHas(waypoint) : store.holds(waypoint));
 	}
 
 	/** A menu item's action that does nothing once its waypoint is gone ({@link #held}). */

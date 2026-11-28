@@ -578,6 +578,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		if (tests.contains("web-map-markers")) {
 			WebMapMarkersTest.run(context);
 		}
+		if (tests.contains("server-waypoints")) {
+			ServerWaypointsTest.run(context);
+		}
 		if (tests.contains("far-players")) {
 			FarPlayersTest.run(context);
 		}
@@ -6130,11 +6133,11 @@ public class DioramaClientTest implements FabricClientGameTest {
 	}
 
 	/** The name of the folder the waypoint list shows. */
-	private static String folderTitle(Minecraft mc) {
+	static String folderTitle(Minecraft mc) {
 		return ((WaypointListScreen) mc.gui.screen()).folderName();
 	}
 
-	private static List<String> visibleButtons(Minecraft mc) {
+	static List<String> visibleButtons(Minecraft mc) {
 		List<String> out = new java.util.ArrayList<>();
 		for (var child : mc.gui.screen().children()) {
 			if (child instanceof net.minecraft.client.gui.components.Button button && button.visible) {

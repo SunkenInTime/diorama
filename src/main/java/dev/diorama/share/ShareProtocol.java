@@ -70,6 +70,12 @@ public final class ShareProtocol {
 	 * Not tied to {@link #VERSION}.
 	 */
 	public static final int FAR_PLAYERS = 6;
+	/**
+	 * Server to client, as the player joins and whenever an operator changes them: every waypoint
+	 * the server's operators placed for everyone ({@link OperatorWaypoints}). Not tied to
+	 * {@link #VERSION}; its body starts as {@link #FAR_PLAYERS}' does.
+	 */
+	public static final int WAYPOINTS = 7;
 	/** The most chunks one ask names, so it fits in a message to the server. */
 	public static final int MAX_ASK = 3000;
 	/** The biggest packed chunk sent; one past it is said not to be shared. */

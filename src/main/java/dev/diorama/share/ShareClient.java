@@ -29,6 +29,14 @@ public final class ShareClient {
 			}
 		} else if (data[0] == ShareProtocol.FAR_PLAYERS) {
 			dev.diorama.TrackedPlayers.fromDiorama(data);
+		} else if (data[0] == ShareProtocol.WAYPOINTS) {
+			try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(data))) {
+				in.readUnsignedByte();
+				in.readUTF();
+				dev.diorama.waypoint.ServerWaypoints.receive(in);
+			} catch (java.io.IOException | RuntimeException e) {
+				Diorama.LOGGER.warn("Couldn't read the server's waypoints", e);
+			}
 		} else if (data[0] != ShareProtocol.SETTINGS) {
 			try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(data))) {
 				SharedChunks.receive(in.readUnsignedByte(), in);
@@ -60,5 +68,6 @@ public final class ShareClient {
 	public static void onJoinOrLeave() {
 		settings = null;
 		SharedChunks.closeCurrent();
+		dev.diorama.waypoint.ServerWaypoints.clear();
 	}
 }
