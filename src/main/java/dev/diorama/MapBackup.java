@@ -216,22 +216,22 @@ public final class MapBackup {
 				// Another export is writing this slot right now.
 			}
 		}
-		Manifest manifest = new Manifest();
-		manifest.made = System.currentTimeMillis();
-		manifest.world = snapshot.world();
-		manifest.waypoints = (int) snapshot.waypoints().stream().filter(w -> !w.deleted).count();
-		manifest.drawings = snapshot.drawings().size();
-		// Sizes first, so the manifest that leads the file can say them.
-		List<List<Path>> files = new ArrayList<>();
-		for (int i = 0; i < snapshot.entries().size(); i++) {
-			List<Path> each = mapFiles(snapshot.folders().get(i));
-			files.add(each);
-			MapEntry entry = snapshot.entries().get(i);
-			entry.tiles = (int) each.stream().filter(f -> f.toString().endsWith(".omt")).count();
-			entry.bytes = each.stream().mapToLong(MapBackup::sizeOf).sum();
-			manifest.maps.add(entry);
-		}
 		try (ZipOutputStream zip = new ZipOutputStream(stream)) {
+			Manifest manifest = new Manifest();
+			manifest.made = System.currentTimeMillis();
+			manifest.world = snapshot.world();
+			manifest.waypoints = (int) snapshot.waypoints().stream().filter(w -> !w.deleted).count();
+			manifest.drawings = snapshot.drawings().size();
+			// Sizes first, so the manifest that leads the file can say them.
+			List<List<Path>> files = new ArrayList<>();
+			for (int i = 0; i < snapshot.entries().size(); i++) {
+				List<Path> each = mapFiles(snapshot.folders().get(i));
+				files.add(each);
+				MapEntry entry = snapshot.entries().get(i);
+				entry.tiles = (int) each.stream().filter(f -> f.toString().endsWith(".omt")).count();
+				entry.bytes = each.stream().mapToLong(MapBackup::sizeOf).sum();
+				manifest.maps.add(entry);
+			}
 			putText(zip, MANIFEST, GSON.toJson(manifest));
 			putText(zip, READABLE, snapshot.readable());
 			putText(zip, WAYPOINTS, GSON.toJson(snapshot.waypoints()));
