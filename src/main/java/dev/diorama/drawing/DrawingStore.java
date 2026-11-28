@@ -169,6 +169,36 @@ public final class DrawingStore {
 		return out;
 	}
 
+	/**
+	 * What the map shows of a dimension: the drawings shared on the server ({@link ServerDrawings})
+	 * under the player's own, each in the order it was drawn. An own drawing the server has sent back
+	 * as shared shows once, as shared.
+	 */
+	public List<Drawing> shown(String dimension) {
+		ServerDrawings.settle(this);
+		List<Drawing> out = ServerDrawings.in(dimension);
+		for (Drawing drawing : this.drawings) {
+			if (drawing.dimension.equals(dimension) && !ServerDrawings.sharedId(drawing.id)) {
+				out.add(drawing);
+			}
+		}
+		return out;
+	}
+
+	/** Whether a drawing with this ID is the player's own, on any of the world's maps. */
+	boolean holds(UUID id) {
+		return this.drawings.stream().anyMatch(d -> d.id.equals(id)) || this.elsewhere.stream().anyMatch(d -> d.id.equals(id));
+	}
+
+	/** Drops the player's own drawings with these IDs, on any of the world's maps: they're shared now. */
+	void forget(java.util.Set<UUID> ids) {
+		boolean removed = this.drawings.removeIf(d -> ids.contains(d.id));
+		removed |= this.elsewhere.removeIf(d -> ids.contains(d.id));
+		if (removed) {
+			this.save();
+		}
+	}
+
 	public List<Drawing> all() {
 		return this.drawings;
 	}
@@ -192,9 +222,17 @@ public final class DrawingStore {
 		this.save();
 	}
 
-	/** Removes a drawing; returns where it was in the order, or -1 if it wasn't here. */
+	/**
+	 * Removes a drawing, or the player's own one with its ID (Stop sharing makes a new copy of a
+	 * drawing undo still holds); returns where it was in the order, or -1 if it wasn't here.
+	 */
 	public int remove(Drawing drawing) {
 		int index = this.drawings.indexOf(drawing);
+		for (int i = 0; index < 0 && i < this.drawings.size(); i++) {
+			if (this.drawings.get(i).id.equals(drawing.id)) {
+				index = i;
+			}
+		}
 		if (index >= 0) {
 			this.drawings.remove(index);
 			this.save();

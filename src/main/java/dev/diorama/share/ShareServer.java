@@ -97,6 +97,7 @@ public final class ShareServer {
 		ServerLocks locks = ServerLocks.load(configFolder, true);
 		lock(server, locks);
 		FarPlayers.started(server, configFolder, locks);
+		SharedDrawings.started(server, configFolder);
 		ShareServer share = new ShareServer(server, settings);
 		running = share;
 		if (settings.share()) {
@@ -128,6 +129,7 @@ public final class ShareServer {
 	public static void stopped(MinecraftServer server) {
 		FarPlayers.stopped(server);
 		OperatorWaypoints.stopped(server);
+		SharedDrawings.stopped(server);
 		Locked locks = locked;
 		if (locks != null && locks.server == server) {
 			locked = null;
@@ -153,6 +155,7 @@ public final class ShareServer {
 		}
 		FarPlayers.listening(player);
 		OperatorWaypoints.listening(player);
+		SharedDrawings.listening(player);
 		ShareServer share = running;
 		if (share == null || player.level().getServer() != share.server) {
 			return;
@@ -162,6 +165,11 @@ public final class ShareServer {
 
 	/** A message from a player's Diorama. Server thread. */
 	public static void receive(ServerPlayer player, byte[] data) {
+		if (data.length > 0 && data[0] == ShareProtocol.DRAWINGS) {
+			// Shared whether or not the map is.
+			SharedDrawings.receive(player, data);
+			return;
+		}
 		ShareServer share = running;
 		if (share == null || !share.settings.share() || data.length == 0 || player.level().getServer() != share.server) {
 			return;

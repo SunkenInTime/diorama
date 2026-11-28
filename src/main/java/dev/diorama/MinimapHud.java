@@ -270,7 +270,7 @@ public final class MinimapHud implements HudElement {
 		}
 		DrawingStore drawings = DrawingStore.get();
 		if (drawings != null && settings.drawings == Settings.DrawingsShown.ALWAYS) {
-			this.drawings.draw(graphics, font, ground, drawings.in(mc.level.dimension().identifier().toString()), null, null, false);
+			this.drawings.draw(graphics, font, ground, drawings.shown(mc.level.dimension().identifier().toString()), null, null, false);
 		}
 		DimensionId addonDimension = AddonOverlay.any() ? this.addons.dimension(mc.level.dimension().identifier().toString()) : null;
 		if (addonDimension != null) {

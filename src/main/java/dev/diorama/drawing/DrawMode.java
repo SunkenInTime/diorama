@@ -38,6 +38,10 @@ import org.jspecify.annotations.Nullable;
  * </ul>
  * Right-drag pans with every tool, and left-drag too with the clicking tools. Ctrl+Z undoes, while
  * the map is open. Esc drops what's half drawn, then leaves draw mode.
+ *
+ * <p>On a server whose Diorama shares drawings ({@link ServerDrawings}), a button under the colour
+ * picks whether what's drawn next is shared with everyone there or the player's own. The eraser
+ * takes shared drawings only where the player may: their own, or anyone's for an operator.
  */
 public final class DrawMode {
 	public enum Tool {
@@ -53,6 +57,8 @@ public final class DrawMode {
 		{"....###..", "...#..##.", "..#..###.", ".#..###..", "#..###...", ".####....", "..#......", "...######"},
 		{"###########", "#.#.#.#.#.#", "#.#...#...#", "#.........#", "###########"},
 	};
+	/** Two people, for the button that shares what's drawn next. */
+	private static final String[] SHARE_ICON = {".##....##.", "####..####", "####..####", ".##....##.", "..........", "####..####", "####..####"};
 	private static final String[] UNDO_ICON = {"..#......", ".##......", "#######..", ".##....#.", "..#.....#", "........#", ".......#.", "...####.."};
 	public static final String[] PENCIL_ICON = {"......##.", ".....#..#", "....#..#.", "...#..#..", "..#..#...", ".#..#....", "#..#.....", "###......"};
 	private static final int BUTTON = 20;
@@ -73,6 +79,9 @@ public final class DrawMode {
 	private boolean active;
 	private final List<Button> toolButtons = new ArrayList<>();
 	private @Nullable Button colourButton;
+	/** Shown only where the server shares drawings. */
+	private @Nullable Button shareButton;
+	private int shareY;
 	private @Nullable Button undoButton;
 	private @Nullable Button doneButton;
 	private @Nullable EditBox noteBox;
@@ -106,7 +115,8 @@ public final class DrawMode {
 	private final Deque<List<Change>> undo = new ArrayDeque<>();
 	private @Nullable List<Change> erasedNow;
 
-	private record Change(Drawing drawing, int removedFrom) {
+	/** A drawing added ({@code removedFrom} -1) or removed from where it was, and whether it was a shared one. */
+	private record Change(Drawing drawing, int removedFrom, boolean shared) {
 	}
 
 	public boolean active() {
@@ -149,6 +159,19 @@ public final class DrawMode {
 			.build();
 		add.accept(this.colourButton);
 		y += BUTTON + 4;
+		this.shareY = y;
+		this.shareButton = Button.builder(Component.empty(), b -> {
+				ServerDrawings.shareNew(!ServerDrawings.shareNew());
+				this.shareTooltip();
+			})
+			.bounds(LEFT, y, BUTTON, BUTTON)
+			.createNarration(n -> Component.translatable(ServerDrawings.shareNew() ? "diorama.draw.shared.on" : "diorama.draw.shared.off"))
+			.build();
+		this.shareTooltip();
+		add.accept(this.shareButton);
+		if (ServerDrawings.canShare()) {
+			y += BUTTON + 4;
+		}
 		this.undoButton = Button.builder(Component.empty(), b -> this.undo())
 			.bounds(LEFT, y, BUTTON, BUTTON)
 			.tooltip(Tooltip.create(Component.translatable("diorama.draw.undo")))
@@ -163,6 +186,12 @@ public final class DrawMode {
 		this.noteBox.setMaxLength(NOTE_LENGTH);
 		add.accept(this.noteBox);
 		this.showWidgets();
+	}
+
+	private void shareTooltip() {
+		if (this.shareButton != null) {
+			this.shareButton.setTooltip(Tooltip.create(Component.translatable(ServerDrawings.shareNew() ? "diorama.draw.shared.on" : "diorama.draw.shared.off")));
+		}
 	}
 
 	public void toggle() {
@@ -189,6 +218,7 @@ public final class DrawMode {
 	}
 
 	private void showWidgets() {
+		boolean canShare = ServerDrawings.canShare();
 		for (Button button : this.toolButtons) {
 			button.visible = this.active;
 		}
@@ -197,8 +227,18 @@ public final class DrawMode {
 				widget.visible = this.active;
 			}
 		}
+		if (this.shareButton != null) {
+			this.shareButton.visible = this.active && canShare;
+			this.shareButton.active = canShare;
+			this.shareTooltip();
+		}
+		int undoY = this.shareY + (canShare ? BUTTON + 4 : 0);
 		if (this.undoButton != null) {
+			this.undoButton.setY(undoY);
 			this.undoButton.active = !this.undo.isEmpty();
+		}
+		if (this.doneButton != null) {
+			this.doneButton.setY(undoY);
 		}
 		if (this.noteBox != null) {
 			this.noteBox.visible = this.active && this.notePoint != null;
@@ -296,7 +336,7 @@ public final class DrawMode {
 				return true;
 			}
 		}
-		for (AbstractWidget widget : new AbstractWidget[] {this.colourButton, this.undoButton, this.doneButton, this.noteBox}) {
+		for (AbstractWidget widget : new AbstractWidget[] {this.colourButton, this.shareButton, this.undoButton, this.doneButton, this.noteBox}) {
 			if (widget != null && widget.visible && on(widget, x, y)) {
 				return true;
 			}
@@ -557,8 +597,35 @@ public final class DrawMode {
 			return;
 		}
 		store.add(drawing);
-		this.undo.push(List.of(new Change(drawing, -1)));
+		if (ServerDrawings.shareNew()) {
+			// It stays the player's own until the server has it.
+			ServerDrawings.share(drawing);
+		}
+		this.undo.push(List.of(new Change(drawing, -1, false)));
 		this.showWidgets();
+	}
+
+	/**
+	 * Takes a drawing off the map, the player's own or a shared one, wherever it has got to: one being
+	 * shared is taken back from the server too. Returns where an own drawing was in the order, or -1.
+	 */
+	private static int take(DrawingStore store, Drawing drawing) {
+		int index = store.remove(drawing);
+		if (ServerDrawings.sharedId(drawing.id) || ServerDrawings.sharing(drawing)) {
+			ServerDrawings.remove(drawing);
+		}
+		return index;
+	}
+
+	/** The drawings the eraser can take: the player's own, and shared ones they may erase. */
+	private static List<Drawing> erasable(List<Drawing> drawings) {
+		List<Drawing> out = new ArrayList<>(drawings.size());
+		for (Drawing drawing : drawings) {
+			if (!ServerDrawings.has(drawing) || ServerDrawings.canErase(drawing)) {
+				out.add(drawing);
+			}
+		}
+		return out;
 	}
 
 	private void eraseAt(MapViewport.View view, Font font, String dimension, double x, double y) {
@@ -566,11 +633,12 @@ public final class DrawMode {
 		if (store == null) {
 			return;
 		}
-		Drawing hit = DrawingOverlay.under(font, view, store.in(dimension), x, y, true);
+		Drawing hit = DrawingOverlay.under(font, view, erasable(store.shown(dimension)), x, y, true);
 		if (hit != null) {
-			int index = store.remove(hit);
+			boolean shared = ServerDrawings.has(hit);
+			int index = take(store, hit);
 			if (this.erasedNow != null) {
-				this.erasedNow.add(new Change(hit, index));
+				this.erasedNow.add(new Change(hit, shared ? 0 : index, shared));
 			}
 		}
 	}
@@ -586,7 +654,12 @@ public final class DrawMode {
 			for (int i = changes.size() - 1; i >= 0; i--) {
 				Change change = changes.get(i);
 				if (change.removedFrom < 0) {
-					store.remove(change.drawing);
+					take(store, change.drawing);
+				} else if (change.shared) {
+					ServerDrawings.restore(change.drawing, () -> {
+						this.undo.push(List.of(change));
+						this.showWidgets();
+					});
 				} else {
 					store.restore(change.drawing, change.removedFrom);
 				}
@@ -606,7 +679,7 @@ public final class DrawMode {
 			}
 			preview = new Drawing(tool == Tool.AREA ? Drawing.Kind.AREA : Drawing.Kind.STROKE, "", color, flatten(shown), "");
 		} else if (this.active && tool == Tool.ERASE && overMap) {
-			target = DrawingOverlay.under(font, view, drawings, mouseX, mouseY, true);
+			target = DrawingOverlay.under(font, view, erasable(drawings), mouseX, mouseY, true);
 		} else if (this.active && this.measure.shown()) {
 			preview = this.measure.line();
 		}
@@ -639,6 +712,16 @@ public final class DrawMode {
 			int y = this.colourButton.getY() + 4;
 			graphics.fill(x, y, x + 12, y + 12, 0xFF000000);
 			graphics.fill(x + 1, y + 1, x + 11, y + 11, 0xFF000000 | color);
+		}
+		if (this.shareButton != null && this.shareButton.active != ServerDrawings.canShare()) {
+			this.showWidgets();
+		}
+		if (this.shareButton != null && this.shareButton.visible) {
+			boolean on = ServerDrawings.shareNew();
+			icon(graphics, SHARE_ICON, this.shareButton.getX(), this.shareButton.getY(), on ? 0xFFFFFFFF : 0xFFA0A0A0);
+			if (on) {
+				outline(graphics, this.shareButton.getX(), this.shareButton.getY(), BUTTON, BUTTON, 0xFFFFFFFF);
+			}
 		}
 		if (this.undoButton != null) {
 			icon(graphics, UNDO_ICON, this.undoButton.getX(), this.undoButton.getY(), this.undoButton.active ? 0xFFFFFFFF : 0xFFA0A0A0);
@@ -685,9 +768,20 @@ public final class DrawMode {
 		return new float[] {this.paletteX() + (k % 4) * SWATCH + SWATCH / 2.0F, this.paletteY() + (k / 4) * SWATCH + SWATCH / 2.0F};
 	}
 
-	/** The help line for the tool in hand. */
+	/** For tests: the button that shares what's drawn next, or null where the server shares none. */
+	public @Nullable Button shareButton() {
+		return this.shareButton != null && ServerDrawings.canShare() ? this.shareButton : null;
+	}
+
+	/** The help line for the tool in hand, saying so when it's shared; or what the server just refused. */
 	public Component help() {
-		return Component.translatable("diorama.draw.help." + tool.name().toLowerCase(java.util.Locale.ROOT));
+		Component refused = ServerDrawings.said();
+		if (refused != null) {
+			return refused;
+		}
+		Component help = Component.translatable("diorama.draw.help." + tool.name().toLowerCase(java.util.Locale.ROOT));
+		return ServerDrawings.shareNew() && this.shareButton != null && tool != Tool.ERASE && tool != Tool.MEASURE
+			? Component.translatable("diorama.draw.help.shared", help) : help;
 	}
 
 	/**

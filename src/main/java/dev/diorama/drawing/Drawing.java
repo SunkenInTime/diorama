@@ -41,6 +41,10 @@ public final class Drawing {
 	public String text = "";
 	/** The dimension's map it was drawn on ({@link dev.diorama.Maps}); null for the main map. */
 	public @org.jspecify.annotations.Nullable String map;
+	/** Who drew it, for a drawing shared on the server ({@link ServerDrawings}); null for the player's own. Never saved. */
+	public transient java.util.@org.jspecify.annotations.Nullable UUID owner;
+	/** Their name, as the server knew it when they shared it. */
+	public transient String ownerName = "";
 
 	public Drawing() {
 	}
@@ -66,6 +70,19 @@ public final class Drawing {
 			this.shownTurns = now.turns;
 		}
 		return this.shown;
+	}
+
+	/** Takes what the server now has of a shared drawing. */
+	void update(Drawing from) {
+		this.kind = from.kind;
+		this.dimension = from.dimension;
+		this.color = from.color;
+		this.text = from.text;
+		this.turns = from.turns;
+		this.owner = from.owner;
+		this.ownerName = from.ownerName;
+		this.points = from.points;
+		this.shown = null;
 	}
 
 	/** A copy fixed on the map as it faces now, for work that goes on after the map could turn. */

@@ -706,7 +706,7 @@ public final class ExportScreen extends Screen {
 		if (store == null || this.minecraft == null || this.minecraft.level == null) {
 			return List.of();
 		}
-		return store.in(this.minecraft.level.dimension().identifier().toString());
+		return store.shown(this.minecraft.level.dimension().identifier().toString());
 	}
 
 	private void save() {

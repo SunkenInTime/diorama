@@ -22,6 +22,11 @@ public final class Puppet implements ClientModInitializer {
 	/** Writes the players this game's map has from afar to {@link #FAR_FILE} beside the commands file. */
 	static final String FAR = "+far";
 	static final String FAR_FILE = "far.txt";
+	/** Writes the drawings shared on the server, as this game has them, to {@link #DRAWINGS_FILE}: "id owner kind text" lines. */
+	static final String DRAWINGS = "+drawings";
+	static final String DRAWINGS_FILE = "drawings.txt";
+	/** {@code +note <x> <z> <text>}: shares a note at a place in the Overworld, on the ground at y 64. */
+	static final String NOTE = "+note ";
 	/** Whether the second player does what it's told here: only on Fabric. */
 	static final boolean WORKS = true;
 	private static volatile boolean sneaking;
@@ -52,6 +57,15 @@ public final class Puppet implements ClientModInitializer {
 							mc.execute(() -> far(mc, commands.resolveSibling(FAR_FILE)));
 							continue;
 						}
+						if (command.equals(DRAWINGS)) {
+							mc.execute(() -> drawings(commands.resolveSibling(DRAWINGS_FILE)));
+							continue;
+						}
+						if (command.startsWith(NOTE)) {
+							String[] parts = command.substring(NOTE.length()).split(" ", 3);
+							mc.execute(() -> note(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]), parts[2]));
+							continue;
+						}
 						if (command.equals(SNEAK) || command.equals(STAND)) {
 							sneaking = command.equals(SNEAK);
 							mc.execute(() -> mc.options.keyShift.setDown(sneaking));
@@ -77,6 +91,32 @@ public final class Puppet implements ClientModInitializer {
 		}, "diorama-test-puppet");
 		reader.setDaemon(true);
 		reader.start();
+	}
+
+	private static void drawings(Path file) {
+		StringBuilder text = new StringBuilder();
+		for (dev.diorama.drawing.Drawing drawing : dev.diorama.drawing.ServerDrawings.in("minecraft:overworld")) {
+			text.append(drawing.id).append(' ').append(drawing.ownerName).append(' ').append(drawing.kind).append(' ').append(drawing.text).append('\n');
+		}
+		try {
+			Path written = file.resolveSibling(DRAWINGS_FILE + ".new");
+			Files.writeString(written, text);
+			Files.move(written, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+		} catch (IOException e) {
+			// Asked again.
+		}
+	}
+
+	/** Shares a note as the player would: among their own first, then on the server. */
+	private static void note(double x, double z, String text) {
+		dev.diorama.drawing.DrawingStore store = dev.diorama.drawing.DrawingStore.get();
+		if (store == null) {
+			return;
+		}
+		dev.diorama.drawing.Drawing note = new dev.diorama.drawing.Drawing(dev.diorama.drawing.Drawing.Kind.NOTE, "minecraft:overworld", 0xFFFFFF55,
+			new double[] {dev.diorama.Projection.u(x, z), dev.diorama.Projection.v(x, 64, z)}, text);
+		store.add(note);
+		dev.diorama.drawing.ServerDrawings.share(note);
 	}
 
 	/** One line a player the map has from afar: their name, x and z. Written whole, then moved in place. */
@@ -105,6 +145,9 @@ public final class Puppet implements ClientModInitializer {
 	static final String SAY = "+say ";
 	static final String FAR = "+far";
 	static final String FAR_FILE = "far.txt";
+	static final String DRAWINGS = "+drawings";
+	static final String DRAWINGS_FILE = "drawings.txt";
+	static final String NOTE = "+note ";
 	static final boolean WORKS = false;
 }
 *///?}

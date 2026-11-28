@@ -5,7 +5,10 @@ import dev.diorama.api.DimensionId;
 import dev.diorama.render.AddonOverlay;
 import dev.diorama.bake.MapPick;
 import dev.diorama.drawing.DrawMode;
+import dev.diorama.drawing.Drawing;
+import dev.diorama.drawing.DrawingOverlay;
 import dev.diorama.drawing.DrawingStore;
+import dev.diorama.drawing.ServerDrawings;
 import dev.diorama.bake.Overlays;
 import dev.diorama.bake.TileKey;
 import dev.diorama.compat.CreateTrains;
@@ -634,7 +637,7 @@ public final class MapScreen extends Screen {
 		}
 		DrawingStore drawings = DrawingStore.get();
 		if (drawings != null && (this.draw.active() || Settings.get().drawings != Settings.DrawingsShown.OFF)) {
-			this.draw.drawMap(graphics, this.font, view, drawings.in(this.dimension()), mouseX, mouseY, !this.overControls(mouseX, mouseY));
+			this.draw.drawMap(graphics, this.font, view, drawings.shown(this.dimension()), mouseX, mouseY, !this.overControls(mouseX, mouseY));
 		}
 		// The shown dimension's, from another dimension too: they're at places in the world it shows.
 		DimensionId addonDimension = AddonOverlay.any() ? this.addons.dimension(this.dimension()) : null;
@@ -726,7 +729,9 @@ public final class MapScreen extends Screen {
 		this.statusShown = this.statusText(shown, viewer, caves, this.buttonsStart() - 2 - statusX);
 		graphics.text(this.font, this.statusShown, statusX, 4, 0xFFFFFFFF, false);
 		graphics.fill(0, this.height - BOTTOM_BAR, this.width, this.height, 0x90000000);
-		String help = (this.draw.active() ? this.draw.help() : HELP).getString();
+		// What the server just refused to share shows outside draw mode too: Share drawing is in the menu.
+		Component refused = ServerDrawings.said();
+		String help = (this.draw.active() ? this.draw.help() : refused != null ? refused : HELP).getString();
 		graphics.text(this.font, help, 6, this.height - 11, 0xFFC8D0DA, false);
 		this.drawMapName(graphics, 6 + this.font.width(help) + 12);
 		// Widgets (the buttons) draw over the map, then the icons on them.
@@ -1077,12 +1082,13 @@ public final class MapScreen extends Screen {
 			this.menu = new MapMenu(this.waypointItems(pin.waypoint()), this.font, screenX, screenY, this.width, this.height);
 			return;
 		}
+		Drawing drawing = this.drawingUnder(screenX, screenY);
 		CompletableFuture<MapLevel.Spot> spot = this.spotAt(screenX, screenY, true);
 		BlockPos rough = this.roughSpot(screenX, screenY);
 		try {
 			// Where the chunks are gone, the spot comes off the disk, usually in a few milliseconds.
 			MapLevel.Spot found = spot.get(SPOT_WAIT_MS, TimeUnit.MILLISECONDS);
-			this.menu = new MapMenu(this.spotItems(found, rough), this.font, screenX, screenY, this.width, this.height);
+			this.menu = new MapMenu(this.spotMenu(drawing, found, rough), this.font, screenX, screenY, this.width, this.height);
 		} catch (TimeoutException e) {
 			// A slow disk: say so until it answers, unless the menu has been closed or replaced by then.
 			MapMenu waiting = new MapMenu(List.of(MapMenu.Item.info(Component.translatable("diorama.menu.finding"))),
@@ -1090,14 +1096,45 @@ public final class MapScreen extends Screen {
 			this.menu = waiting;
 			spot.thenAcceptAsync(found -> {
 				if (this.menu == waiting) {
-					this.menu = new MapMenu(this.spotItems(found, rough), this.font, screenX, screenY, this.width, this.height);
+					this.menu = new MapMenu(this.spotMenu(drawing, found, rough), this.font, screenX, screenY, this.width, this.height);
 				}
 			}, this.minecraft);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		} catch (ExecutionException e) {
-			this.menu = new MapMenu(this.spotItems(MapLevel.Spot.NOTHING, rough), this.font, screenX, screenY, this.width, this.height);
+			this.menu = new MapMenu(this.spotMenu(drawing, MapLevel.Spot.NOTHING, rough), this.font, screenX, screenY, this.width, this.height);
 		}
+	}
+
+	/** The drawing under a screen point, top one first, if the map shows drawings. */
+	private @Nullable Drawing drawingUnder(double screenX, double screenY) {
+		DrawingStore store = DrawingStore.get();
+		MapViewport.View view = this.lastView;
+		if (store == null || view == null || Settings.get().drawings == Settings.DrawingsShown.OFF && !this.draw.active()) {
+			return null;
+		}
+		return DrawingOverlay.under(this.font, view, store.shown(this.dimension()), screenX, screenY, true);
+	}
+
+	/**
+	 * The spot's menu, and under it what can be done with a drawing there on a server that shares
+	 * drawings: share one of the player's own, or for a shared one, who drew it and, if it was the
+	 * player, stop sharing it.
+	 */
+	private List<MapMenu.Item> spotMenu(@Nullable Drawing drawing, MapLevel.Spot found, @Nullable BlockPos rough) {
+		List<MapMenu.Item> items = new ArrayList<>(this.spotItems(found, rough));
+		if (drawing == null || !ServerDrawings.available()) {
+			return items;
+		}
+		if (ServerDrawings.has(drawing)) {
+			items.add(MapMenu.Item.info(Component.translatable("diorama.menu.drawing.shared_by", drawing.ownerName)));
+			if (ServerDrawings.mine(drawing)) {
+				items.add(MapMenu.Item.action(Component.translatable("diorama.menu.drawing.unshare"), true, () -> ServerDrawings.unshare(drawing)));
+			}
+		} else if (ServerDrawings.canShare()) {
+			items.add(MapMenu.Item.action(Component.translatable("diorama.menu.drawing.share"), !ServerDrawings.sharing(drawing), () -> ServerDrawings.share(drawing)));
+		}
+		return items;
 	}
 
 	/** How long a right-click waits for a spot from a saved tile before opening the menu without it. */
