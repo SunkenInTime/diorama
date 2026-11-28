@@ -2,9 +2,11 @@ package dev.diorama.test;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.diorama.MapScreen;
+import dev.diorama.MapSession;
 import dev.diorama.Projection;
 import dev.diorama.Settings;
 import dev.diorama.bake.TileKey;
+import dev.diorama.render.NightLook;
 import java.util.ArrayList;
 import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -45,7 +47,9 @@ final class DayNightToggleTest {
 			world.getServer().runCommand("setblock " + (X + at[0]) + " " + (Y + 1) + " " + (Z + at[1]) + " minecraft:torch");
 		}
 		world.getServer().runCommand("tp @a " + X + " " + (Y + 2) + " " + (Z - 4));
-		context.waitFor(mc -> mc.player.distanceToSqr(X, Y + 2, Z - 4) < 4, 200);
+		// The platform on the map, glowstone and all, before any picture of it.
+		context.waitFor(mc -> MapSession.get() != null && MapSession.get().map().chunk(X >> 4, Z >> 4) != null
+			&& mc.level.getBlockState(new net.minecraft.core.BlockPos(X, Y + 1, Z)).is(net.minecraft.world.level.block.Blocks.GLOWSTONE), 1200);
 		context.runOnClient(mc -> Settings.get().dayNight = Settings.DayNight.FOLLOW);
 		openMap(context);
 
@@ -61,7 +65,7 @@ final class DayNightToggleTest {
 		press(context);
 		check(wrong, setting(context) == Settings.DayNight.FOLLOW, "L again should go back to World time, got " + setting(context));
 
-		// World time at midnight: L shows the day, by a click on the button too.
+		// World time at midnight: a click on the button shows the day.
 		world.getServer().runCommand("time set midnight");
 		context.waitFor(mc -> mc.level.getSkyDarken() >= 10, 200);
 		// The map eases into the night over a second and a half.
@@ -83,13 +87,14 @@ final class DayNightToggleTest {
 		press(context);
 		check(wrong, setting(context) == Settings.DayNight.NIGHT, "L again should go back to Always night, got " + setting(context));
 
-		// Reopened, the map remembers: the switch is the setting, which the minimap follows too.
+		// The switch is the setting, saved, and the minimap follows it: by day at midnight.
 		press(context);
 		context.setScreen(() -> null);
-		openMap(context);
-		check(wrong, setting(context) == Settings.DayNight.DAY, "The map should open by day after L, got " + setting(context));
-		context.setScreen(() -> null);
+		Settings.DayNight saved = context.computeOnClient(mc -> Settings.reload().dayNight);
+		check(wrong, saved == Settings.DayNight.DAY, "L should save Always day, the file has " + saved);
 		context.waitTicks(5);
+		float minimapNight = context.computeOnClient(mc -> NightLook.forView(MapSession.get().map(), TileKey.SURFACE));
+		check(wrong, minimapNight == 0, "The minimap should be by day at midnight after L, its night is " + minimapNight);
 		context.takeScreenshot("day-night-toggle-5-minimap-day");
 		openMap(context);
 

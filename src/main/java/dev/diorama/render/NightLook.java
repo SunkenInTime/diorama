@@ -81,6 +81,12 @@ public final class NightLook {
 		settings.save();
 	}
 
+	/** The player picked a Day and night setting themselves: a later switch doesn't go back to the one before. */
+	public static void forgetFlip() {
+		flippedFrom = null;
+		flippedTo = null;
+	}
+
 	/** How dark {@code level}'s sky is, 0 at noon to 1 at full night, as the world's clock has it. */
 	private static float skyNight(ClientLevel level) {
 		//? if <1.21.2 {

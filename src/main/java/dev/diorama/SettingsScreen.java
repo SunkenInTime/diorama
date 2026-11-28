@@ -247,7 +247,11 @@ public final class SettingsScreen extends Screen {
 
 		SettingsTab look = new SettingsTab("diorama.settings.look");
 		look.toggle("outlines", () -> s.outlines, v -> s.outlines = v);
-		look.choice("day_night", Settings.DayNight.values(), () -> s.dayNight, v -> s.dayNight = v);
+		look.choice("day_night", Settings.DayNight.values(), () -> s.dayNight, v -> {
+			s.dayNight = v;
+			// The map's day and night switch goes back to what the player picks here, not to what it was before.
+			dev.diorama.render.NightLook.forgetFlip();
+		});
 		look.toggle("rounded_fog", () -> s.roundedFog, v -> s.roundedFog = v);
 		look.toggle("fog_of_war", () -> s.alwaysFogOfWar, v -> s.alwaysFogOfWar = v, ServerRules.fogOfWarForced() ? true : null);
 		look.toggle("saved_chunks", () -> s.mapSavedChunks, v -> s.mapSavedChunks = v);

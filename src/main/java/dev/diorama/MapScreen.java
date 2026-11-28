@@ -211,6 +211,8 @@ public final class MapScreen extends Screen {
 	 * press here is taken for the held one and does nothing.
 	 */
 	private boolean turnKeyHeld;
+	/** L is down since a press that switched day and night: held, the key repeats, and each would switch it back. */
+	private boolean dayNightKeyHeld;
 
 	/**
 	 * Where the Go to coordinates box took the view. The map is seen at a slant, so a place without a
@@ -545,8 +547,7 @@ public final class MapScreen extends Screen {
 		this.facingButton.setPosition(x - 22, y + 48);
 		// The draw tools can reach down this far on a short window, and turning moves what's being drawn on.
 		this.facingButton.visible = !this.draw.active();
-		// Only where the map has a night to show, and like the facing button not while drawing.
-		this.dayNightButton.visible = !this.draw.active() && this.hasNight();
+		this.dayNightButton.visible = this.dayNightShown();
 		this.dayNightButton.setPosition(x - 22, y + 22);
 		// Nothing to switch to until a second dimension has a map. Not while drawing, where the draw
 		// tools can reach down this far on a short window.
@@ -879,6 +880,9 @@ public final class MapScreen extends Screen {
 		if (DioramaClient.TURN_MAP.matches(event)) {
 			this.turnKeyHeld = false;
 		}
+		if (event.key() == DAY_NIGHT_KEY) {
+			this.dayNightKeyHeld = false;
+		}
 		return super.keyReleased(event);
 	}
 	//?} else {
@@ -909,6 +913,9 @@ public final class MapScreen extends Screen {
 	public boolean keyReleased(int key, int scancode, int modifiers) {
 		if (DioramaClient.TURN_MAP.matches(key, scancode)) {
 			this.turnKeyHeld = false;
+		}
+		if (key == DAY_NIGHT_KEY) {
+			this.dayNightKeyHeld = false;
 		}
 		return super.keyReleased(key, scancode, modifiers);
 	}
@@ -1411,7 +1418,9 @@ public final class MapScreen extends Screen {
 				return true;
 				}
 			case DAY_NIGHT_KEY -> {
-				return this.flipDayNight();
+				boolean held = this.dayNightKeyHeld;
+				this.dayNightKeyHeld = true;
+				return held || this.flipDayNight();
 				}
 			case InputConstants.KEY_PAGEUP -> {
 				this.menu = null;
@@ -1880,10 +1889,13 @@ public final class MapScreen extends Screen {
 		"...###..."
 	};
 
-	/** Whether the view on screen gets dark at night: the sky view of the player's own dimension where time moves. */
-	private boolean hasNight() {
+	/**
+	 * Whether the day and night button and key work: where the view on screen gets dark at night (the
+	 * sky view of the player's own dimension where time moves), and like the facing button not while drawing.
+	 */
+	private boolean dayNightShown() {
 		MapSession session = MapSession.get();
-		return this.otherDimension == null && session != null && NightLook.hasNight(session.map(), this.layer);
+		return !this.draw.active() && this.otherDimension == null && session != null && NightLook.hasNight(session.map(), this.layer);
 	}
 
 	/** Whether the sky view is drawn as night right now, as the player's Day and night setting has it. */
@@ -1901,7 +1913,7 @@ public final class MapScreen extends Screen {
 	/** The day and night button and key: shows the other one, where the map has a night; false where it hasn't. */
 	private boolean flipDayNight() {
 		ClientLevel level = this.minecraft.level;
-		if (level == null || !this.hasNight()) {
+		if (level == null || !this.dayNightShown()) {
 			return false;
 		}
 		this.menu = null;
