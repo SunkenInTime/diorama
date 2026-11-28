@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 //? if >=1.21.9 {
 import net.minecraft.client.input.MouseButtonEvent;
@@ -31,7 +32,8 @@ import org.jspecify.annotations.Nullable;
  * One dimension's maps ({@link Maps}), in vanilla's in-world list, laid out like the waypoint list.
  * The bar at the top steps through the dimensions, with New map at its right end. Clicking a row
  * selects it and shows its actions on it: Use this map, Rename and Delete, which asks for a second
- * click in place. The map in use can't be deleted. Double-clicking a row uses it.
+ * click in place. The map in use can't be deleted. Double-clicking a row uses it. On a server, Server
+ * addresses beside Done picks which address's maps these are ({@link ServerAddressesScreen}).
  */
 public final class MapsScreen extends Screen {
 	private static final int LIST_WIDTH = 340;
@@ -132,7 +134,15 @@ public final class MapsScreen extends Screen {
 		int cx = this.width / 2;
 		int left = cx - LIST_WIDTH / 2;
 		int footer = this.height - 28;
-		this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> this.onClose()).bounds(cx - 100, footer, 200, 20).build());
+		if (ServerAddresses.joined() != null) {
+			// On a server named by its address, the map can be another address's (#489).
+			this.addRenderableWidget(Button.builder(Component.translatable("diorama.maps.addresses"), b ->
+				this.minecraft.gui.setScreen(new ServerAddressesScreen(this))).bounds(cx - 152, footer, 150, 20)
+				.tooltip(Tooltip.create(Component.translatable("diorama.maps.addresses_tooltip"))).build());
+			this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> this.onClose()).bounds(cx + 2, footer, 150, 20).build());
+		} else {
+			this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> this.onClose()).bounds(cx - 100, footer, 200, 20).build());
+		}
 		this.listBottom = footer - 10;
 
 		// The dimension bar: its name between arrows that step through the dimensions, New map at the right.

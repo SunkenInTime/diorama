@@ -43,6 +43,9 @@ import org.jspecify.annotations.Nullable;
  * keeps it: an ID that comes later only names the levels after it. Moving a world's map and
  * waypoints while they're open loses what's being written or edited.
  *
+ * <p>The player can point an address at another's map, for a server that moved or has an address
+ * per region ({@link ServerAddresses}); its worlds then open that address's folders.
+ *
  * <p>Maps saved under the seed before Diorama read level IDs stay there. Which of the server's
  * worlds they belong to can't be told: on a network whose servers share a seed, it's all of them
  * merged, and a server that sends no ID still uses the folder.
@@ -263,13 +266,31 @@ public final class WorldKey {
 		return namedBefore;
 	}
 
-	/** A realm by its ID; a realm whose ID wasn't seen, and any other server, by its address. */
+	/**
+	 * A realm by its ID; a realm whose ID wasn't seen, and any other server, by its address, or by
+	 * the address whose map the player chose for it (see {@link ServerAddresses}).
+	 */
 	private static String address(ServerData data) {
 		Long realm = REALMS.get(data);
 		if (realm != null) {
 			return key("realm", Long.toString(realm));
 		}
-		return key(isRealm(data) ? "realms" : "server", data.ip);
+		return isRealm(data) ? key("realms", data.ip) : ServerAddresses.mapOf(key("server", data.ip));
+	}
+
+	/**
+	 * An address now uses another's map: the next ask works the folder out again. A level that
+	 * already had a folder takes the ID the server has sent by now, if any, as a new visit would:
+	 * its map is closed for the switch, so nothing is being written under the old name.
+	 */
+	static void linksChanged() {
+		last = null;
+		namedBefore = null;
+		for (Naming naming : LEVELS.values()) {
+			if (naming.decided) {
+				naming.named = naming.id != null ? naming.id : lastId;
+			}
+		}
 	}
 
 	/**
