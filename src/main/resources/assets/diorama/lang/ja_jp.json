@@ -478,6 +478,7 @@
 	"diorama.folder.rename": "改名",
 	"diorama.folder.show_here": "ここに表示",
 	"diorama.folder.show_here.tooltip": "%2$sにいる間、%1$sのウェイポイントも、対応する%2$sの座標で、マップとワールド上に薄く表示されます。ワールドを出るまで有効です。",
+	"diorama.folder.show_here.own_tooltip": "すべてのフォルダーにある%1$sのウェイポイントを、ここでマップとワールド上に表示します。オフにすると、オンに戻すまで一つも表示されません。「隠す」はこのフォルダーの分だけを隠します。",
 	"diorama.folder.rename_title": "フォルダーを改名",
 	"diorama.settings.frame": "枠",
 	"diorama.settings.frame.classic": "クラシック",

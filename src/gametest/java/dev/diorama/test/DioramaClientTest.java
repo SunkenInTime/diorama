@@ -265,6 +265,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 			if (tests.contains("cross-dimension")) {
 				CrossDimensionTest.run(context, world);
 			}
+			if (tests.contains("dimension-waypoints")) {
+				DimensionWaypointsTest.run(context, world);
+			}
 			if (tests.contains("dimensions-off")) {
 				DimensionsOffTest.run(context, world);
 			}
