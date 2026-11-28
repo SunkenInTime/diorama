@@ -196,95 +196,132 @@ final class FarPlayersTest {
 	 * rule, with no settings file unless a modpack put one there.
 	 *
 	 * <ul>
-	 * <li>Before the world is open, the host's server sends nothing, though it's running. It writes
-	 *     no settings file of its own.
+	 * <li>Before the world is open, far players don't wake the host's server, though they run. It
+	 *     writes no settings file of its own.
 	 * <li>Open, with no file: teammates only. With no team, the map shows no one; with FTB Teams
 	 *     ({@code --mods ftb}), the host makes a party and the other is added: the map has them, and
 	 *     drops them when they leave it.
 	 * <li>With {@code far-players=everyone} in the file, as a modpack might ship it: the map has
-	 *     them with no team at all, the other's Diorama hears too, and once they leave the map drops
-	 *     them.
+	 *     them with no team at all, the other's own map has the host (asked of their game, on Fabric),
+	 *     and once they leave the map drops them.
 	 * </ul>
 	 */
 	static void lan(ClientGameTestContext context) {
 		Path config = context.computeOnClient(mc -> mc.gameDirectory.toPath().resolve("config").resolve("diorama-server.properties"));
-		boolean ftb = context.computeOnClient(mc -> dev.diorama.compat.FtbChunks.installed());
+		String before = Files.exists(config) ? read(config) : null;
+		boolean ftb = ftbTeams();
 		List<String> wrong = new ArrayList<>();
 		Settings.NameTags names = context.computeOnClient(mc -> Settings.get().playerNames);
 		context.runOnClient(mc -> Settings.get().playerNames = Settings.NameTags.ALWAYS);
-		delete(config);
-
-		try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).create()) {
-			int[] at = arrive(context, world);
-			if (ftb) {
-				// Running, as FTB Teams is there, but alone in singleplayer.
-				context.waitTicks(60);
-				int sent = world.getServer().computeOnServer(FarPlayers::messages);
-				expect(wrong, sent == 0, "singleplayer, not open to LAN, sent " + sent + " far-player messages (-1: none running)");
-			}
-			expect(wrong, !Files.exists(config), "singleplayer wrote a diorama-server.properties of its own:\n" + (Files.exists(config) ? read(config) : ""));
-			SecondPlayer other = joinLan(context, world);
-			int x = at[0] + FAR;
-			world.getServer().runCommand("gamemode creative " + OTHER);
-			world.getServer().runCommand("tp " + OTHER + " " + x + " 200 " + at[2]);
-			context.waitTicks(100);
-			expect(wrong, far(context) == null, "on LAN with no team, the map has " + OTHER + " at " + far(context));
-			expect(wrong, context.computeOnClient(mc -> TrackedPlayers.fromDiorama().isEmpty()), "on LAN with no team, the host's server says where someone is");
-			photograph(context, at, "far-players-lan-01-no-team");
-
-			if (ftb) {
-				context.runOnClient(mc -> mc.getConnection().sendCommand("ftbteams party create Crew"));
-				Path parties = world.getServer().computeOnServer(s -> s.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)).resolve("ftbteams").resolve("party");
-				String id = null;
-				for (int i = 0; i < 20 && id == null; i++) {
-					world.getServer().runCommand("save-all flush");
-					context.waitTicks(20);
-					if (Files.isDirectory(parties)) {
-						try (Stream<Path> files = Files.list(parties)) {
-							id = files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(".snbt")).findFirst().orElse(null);
-						} catch (IOException e) {
-							throw new UncheckedIOException(e);
-						}
+		try {
+			delete(config);
+			try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).create()) {
+				int[] at = arrive(context, world);
+				if (ftb) {
+					// Running, as FTB Teams is there, but alone in singleplayer: the server isn't woken.
+					context.waitTicks(60);
+					int wakes = world.getServer().computeOnServer(FarPlayers::wakes);
+					expect(wrong, wakes == 0, "singleplayer, not open to LAN, had its server look for far players " + wakes + " times (-1: none running)");
+				}
+				expect(wrong, !Files.exists(config), "singleplayer wrote a diorama-server.properties of its own:\n" + (Files.exists(config) ? read(config) : ""));
+				try (SecondPlayer other = joinLan(context, world)) {
+					int x = at[0] + FAR;
+					world.getServer().runCommand("gamemode creative " + OTHER);
+					world.getServer().runCommand("tp " + OTHER + " " + x + " 200 " + at[2]);
+					context.waitTicks(100);
+					expect(wrong, far(context) == null, "on LAN with no team, the map has " + OTHER + " at " + far(context));
+					expect(wrong, context.computeOnClient(mc -> TrackedPlayers.fromDiorama().isEmpty()), "on LAN with no team, the host's server says where someone is");
+					photograph(context, at, "far-players-lan-01-no-team");
+					if (ftb) {
+						ftbParty(context, world, x, at, wrong);
 					}
 				}
-				if (id == null) {
-					throw new AssertionError("FTB Teams saved no party after /ftbteams party create Crew, in " + parties);
-				}
-				String party = "Crew#" + id.substring(0, 8);
-				// One of the two is this version's spelling; the other isn't a command.
-				world.getServer().runCommand("ftbteams force-add " + party + " " + OTHER);
-				world.getServer().runCommand("ftbteams force add " + party + " " + OTHER);
-				waitForFar(context, x, at[2], "on LAN, after joining the host's FTB party", wrong);
-				photograph(context, at, "far-players-lan-02-ftb-party");
-				world.getServer().runCommand("ftbteams force-remove " + party + " " + OTHER);
-				world.getServer().runCommand("ftbteams force remove " + party + " " + OTHER);
-				waitForUntold(context, "out of the host's party", wrong);
 			}
-			other.close();
-		}
 
-		// A modpack's file: everyone.
-		write(config, "far-players=everyone\n");
-		try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).create()) {
-			int[] at = arrive(context, world);
-			context.waitTicks(60);
-			int sent = world.getServer().computeOnServer(FarPlayers::messages);
-			expect(wrong, sent == 0, "with far-players=everyone, singleplayer not open to LAN sent " + sent + " far-player messages (-1: none running)");
-			SecondPlayer other = joinLan(context, world);
-			world.getServer().runCommand("gamemode creative " + OTHER);
-			world.getServer().runCommand("tp " + OTHER + " " + (at[0] + FAR) + " 200 " + at[2]);
-			waitForFar(context, at[0] + FAR, at[2], "on LAN with far-players=everyone", wrong);
-			photograph(context, at, "far-players-lan-03-everyone");
-			java.util.UUID id = world.getServer().computeOnServer(s -> s.getPlayerList().getPlayerByName(OTHER).getUUID());
-			expect(wrong, world.getServer().computeOnServer(s -> FarPlayers.listeners(s)).contains(id), "the host's server doesn't tell " + OTHER + "'s Diorama about far players");
-			other.close();
-			waitForUntold(context, "gone from the LAN world", wrong);
+			// A modpack's file: everyone.
+			write(config, "far-players=everyone\n");
+			try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).create()) {
+				int[] at = arrive(context, world);
+				context.waitTicks(60);
+				int wakes = world.getServer().computeOnServer(FarPlayers::wakes);
+				expect(wrong, wakes == 0, "with far-players=everyone, singleplayer not open to LAN had its server look for far players " + wakes + " times (-1: none running)");
+				try (SecondPlayer other = joinLan(context, world)) {
+					world.getServer().runCommand("gamemode creative " + OTHER);
+					world.getServer().runCommand("tp " + OTHER + " " + (at[0] + FAR) + " 200 " + at[2]);
+					waitForFar(context, at[0] + FAR, at[2], "on LAN with far-players=everyone", wrong);
+					photograph(context, at, "far-players-lan-03-everyone");
+					guestSeesHost(context, other, wrong);
+				}
+				waitForUntold(context, "gone from the LAN world", wrong);
+			}
+		} finally {
+			if (before == null) {
+				delete(config);
+			} else {
+				write(config, before);
+			}
+			context.runOnClient(mc -> Settings.get().playerNames = names);
 		}
-
-		delete(config);
-		context.runOnClient(mc -> Settings.get().playerNames = names);
 		if (!wrong.isEmpty()) {
 			throw new AssertionError("Players shown from afar on LAN are wrong:\n" + String.join("\n", wrong));
+		}
+	}
+
+	private static boolean ftbTeams() {
+		try {
+			Class.forName("dev.ftb.mods.ftbteams.api.FTBTeamsAPI");
+			return true;
+		} catch (ClassNotFoundException e) {
+			return false;
+		}
+	}
+
+	/** The host makes an FTB party and the other is added: the map has them; taken out, it drops them. */
+	private static void ftbParty(ClientGameTestContext context, TestSingleplayerContext world, int x, int[] at, List<String> wrong) {
+		context.runOnClient(mc -> mc.getConnection().sendCommand("ftbteams party create Crew"));
+		Path parties = world.getServer().computeOnServer(s -> s.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)).resolve("ftbteams").resolve("party");
+		String id = null;
+		for (int i = 0; i < 20 && id == null; i++) {
+			world.getServer().runCommand("save-all flush");
+			context.waitTicks(20);
+			if (Files.isDirectory(parties)) {
+				try (Stream<Path> files = Files.list(parties)) {
+					id = files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(".snbt")).findFirst().orElse(null);
+				} catch (IOException e) {
+					throw new UncheckedIOException(e);
+				}
+			}
+		}
+		if (id == null) {
+			throw new AssertionError("FTB Teams saved no party after /ftbteams party create Crew, in " + parties);
+		}
+		// The party's name for commands ends in the start of its ID, which is its file's name.
+		String party = "Crew#" + id.substring(0, 8);
+		// One of the two is this version's spelling; the other isn't a command.
+		world.getServer().runCommand("ftbteams force-add " + party + " " + OTHER);
+		world.getServer().runCommand("ftbteams force add " + party + " " + OTHER);
+		waitForFar(context, x, at[2], "on LAN, after joining the host's FTB party", wrong);
+		photograph(context, at, "far-players-lan-02-ftb-party");
+		world.getServer().runCommand("ftbteams force-remove " + party + " " + OTHER);
+		world.getServer().runCommand("ftbteams force remove " + party + " " + OTHER);
+		waitForUntold(context, "out of the host's party", wrong);
+	}
+
+	/**
+	 * The other player's own map has the host where they stand, 600 blocks from them: the guest's
+	 * side, asked of their game. Only where it can be asked (Fabric).
+	 */
+	private static void guestSeesHost(ClientGameTestContext context, SecondPlayer other, List<String> wrong) {
+		if (!Puppet.WORKS) {
+			return;
+		}
+		String host = context.computeOnClient(mc -> mc.player.getScoreboardName() + " " + mc.player.blockPosition().getX() + " " + mc.player.blockPosition().getZ());
+		String seen = null;
+		for (int i = 0; i < 10 && (seen == null || !seen.lines().anyMatch(host::equals)); i++) {
+			seen = other.farPlayers(() -> context.waitTicks(10));
+		}
+		if (seen == null || !seen.lines().anyMatch(host::equals)) {
+			wrong.add(OTHER + "'s own map should have the host from afar as \"" + host + "\"; it has " + (seen == null ? "(no answer)" : "\"" + seen.strip() + "\""));
 		}
 	}
 
