@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -54,10 +55,11 @@ public final class OperatorWaypoints {
 	/** The store couldn't be read: nothing is written over it, and no one is told of any. */
 	private boolean unreadable;
 	/**
-	 * The players whose Diorama listens, each as the connection that said so: one who comes back
-	 * without Diorama is someone else, whose game has no channel to send on.
+	 * The players whose Diorama listens, by their connection: respawning makes a new
+	 * {@link ServerPlayer} on the same connection, while someone who reconnects without Diorama has
+	 * a new connection with no channel to send on.
 	 */
-	private final Map<UUID, ServerPlayer> listeners = new HashMap<>();
+	private final Map<UUID, Object> listeners = new HashMap<>();
 	/** Told after every change: the web map, to write its page's markers again. */
 	private final List<Runnable> watchers = new CopyOnWriteArrayList<>();
 
@@ -103,7 +105,7 @@ public final class OperatorWaypoints {
 	static void listening(ServerPlayer player) {
 		OperatorWaypoints waypoints = of(player.level().getServer());
 		if (waypoints != null) {
-			waypoints.listeners.put(player.getUUID(), player);
+			waypoints.listeners.put(player.getUUID(), player.connection);
 			List<Placed> all = waypoints.all();
 			if (!all.isEmpty()) {
 				ShareProtocol.send(player, waypoints.message(all));
@@ -198,8 +200,14 @@ public final class OperatorWaypoints {
 	/** Tells every listening player the list as it is now, then the watchers. */
 	private void changed() {
 		byte[] message = this.message(this.all());
-		this.listeners.entrySet().removeIf(listener -> this.server.getPlayerList().getPlayer(listener.getKey()) != listener.getValue());
-		for (ServerPlayer player : this.listeners.values()) {
+		Iterator<Map.Entry<UUID, Object>> it = this.listeners.entrySet().iterator();
+		while (it.hasNext()) {
+			Map.Entry<UUID, Object> entry = it.next();
+			ServerPlayer player = this.server.getPlayerList().getPlayer(entry.getKey());
+			if (player == null || player.connection != entry.getValue()) {
+				it.remove();
+				continue;
+			}
 			ShareProtocol.send(player, message);
 		}
 		for (Runnable watcher : this.watchers) {
