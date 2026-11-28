@@ -258,6 +258,11 @@ public final class BackupImportScreen extends Screen {
 		for (Button button : this.rowActions()) {
 			span += button.getWidth() + ACTION_GAP;
 		}
+		Button confirm = this.confirm;
+		if (this.armed && confirm != null && span > 0) {
+			// Click again to replace, with the map's name, may be wider than the buttons it stands in for.
+			span = Math.max(span, Math.min(LIST_WIDTH - 80, this.font.width(confirm.getMessage()) + 10));
+		}
 		return Math.max(0, span);
 	}
 
