@@ -27,6 +27,9 @@ public final class NightLook {
 	private static float shown = -1;
 	private static long shownAt;
 	private static ClientLevel shownFor;
+	/** The setting {@link #flip} switched away from and the one it set, while nothing else has changed it since; null when there's none to go back to. */
+	private static Settings.DayNight flippedFrom;
+	private static Settings.DayNight flippedTo;
 
 	private NightLook() {
 	}
@@ -38,12 +41,59 @@ public final class NightLook {
 	 * map screen, shows by day. Render thread.
 	 */
 	public static float forView(MapLevel map, int layer) {
+		return hasNight(map, layer) ? amount(Minecraft.getInstance().level) : 0;
+	}
+
+	/**
+	 * Whether a view of {@code map} at {@code layer} gets dark at night at all: the sky view of the
+	 * player's own dimension, open to the sky, where time moves. Render thread.
+	 */
+	public static boolean hasNight(MapLevel map, int layer) {
 		ClientLevel world = Minecraft.getInstance().level;
 		dev.diorama.MapSession session = dev.diorama.MapSession.get();
-		if (layer != TileKey.SURFACE || map.roofless() || world == null || session == null || session.map() != map) {
-			return 0;
-		}
-		return amount(world);
+		return layer == TileKey.SURFACE && !map.roofless() && world != null && session != null && session.map() == map
+			&& !world.dimensionType().hasFixedTime();
+	}
+
+	/** Whether {@code level}'s sky view is drawn as night with {@code setting}: past dusk for World time. */
+	public static boolean looksNight(Settings.DayNight setting, ClientLevel level) {
+		return switch (setting) {
+			case DAY -> false;
+			case NIGHT -> true;
+			case FOLLOW -> skyNight(level) >= 0.5F;
+		};
+	}
+
+	/**
+	 * Switches the map between day and night, as the map's day and night button does: to whichever
+	 * the map isn't showing now. A switch away from the player's setting is remembered, so switching
+	 * back returns to it (World time included) rather than to Always day or Always night, unless
+	 * the clock has gone past dusk or dawn in between and it would no longer look the other way.
+	 */
+	public static void flip(ClientLevel level) {
+		Settings settings = Settings.get();
+		Settings.DayNight from = flippedFrom != null && settings.dayNight == flippedTo ? flippedFrom : settings.dayNight;
+		boolean night = looksNight(settings.dayNight, level);
+		Settings.DayNight next = looksNight(from, level) != night ? from : night ? Settings.DayNight.DAY : Settings.DayNight.NIGHT;
+		flippedFrom = next == from ? null : from;
+		flippedTo = next;
+		settings.dayNight = next;
+		settings.save();
+	}
+
+	/** The player picked a Day and night setting themselves: a later switch doesn't go back to the one before. */
+	public static void forgetFlip() {
+		flippedFrom = null;
+		flippedTo = null;
+	}
+
+	/** How dark {@code level}'s sky is, 0 at noon to 1 at full night, as the world's clock has it. */
+	private static float skyNight(ClientLevel level) {
+		//? if <1.21.2 {
+		/*// Until 1.21.2 the client worked this out only when a level loaded.
+		level.updateSkyBrightness();
+		*///?}
+		return Mth.clamp(level.getSkyDarken() / (float) FULL_NIGHT, 0, 1);
 	}
 
 	/**
@@ -58,11 +108,7 @@ public final class NightLook {
 		if (setting == Settings.DayNight.NIGHT) {
 			return 1;
 		}
-		//? if <1.21.2 {
-		/*// Until 1.21.2 the client worked this out only when a level loaded.
-		level.updateSkyBrightness();
-		*///?}
-		float target = Mth.clamp(level.getSkyDarken() / (float) FULL_NIGHT, 0, 1);
+		float target = skyNight(level);
 		long now = System.nanoTime();
 		if (shownFor != level || shown < 0) {
 			shown = target;

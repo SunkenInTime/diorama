@@ -57,8 +57,9 @@ public final class ShareProtocol {
 	public static final int TABLES_DONE = 4;
 	/**
 	 * Server to client, as the player joins, when the server locks a map setting: the
-	 * {@link ServerLocks} as one string. Singleplayer's server sends it too, the only message it
-	 * sends. Not tied to {@link #VERSION}: a client takes the keys it knows.
+	 * {@link ServerLocks} as one string. Singleplayer's server sends it too, and once the world is
+	 * open to LAN, {@link #FAR_PLAYERS}; nothing else. Not tied to {@link #VERSION}: a client takes
+	 * the keys it knows.
 	 */
 	public static final int LOCKS = 5;
 	/**
