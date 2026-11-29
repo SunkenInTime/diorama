@@ -28,10 +28,15 @@ public final class ModelFaces {
 	/** A box's face within this of looking straight out of the front counts as its front. */
 	private static final float FACING = 0.999F;
 
-	/** Each model's head, found once: a game's models live until a resource reload builds new ones. */
-	private static final Map<Object, Optional<ModelPart>> HEADS = new com.google.common.collect.MapMaker().weakKeys().makeMap();
-	/** Each model's whole tree of parts, found once, for mobs with no head to read. */
-	private static final Map<Object, Optional<ModelPart>> ROOTS = new com.google.common.collect.MapMaker().weakKeys().makeMap();
+	/** Pair of matching vanilla and EMF model parts for copying per-mob visibility across {@code setupAnim}. */
+	private record PartPair(ModelPart vanilla, ModelPart emf) {
+	}
+
+	/** The model's head and root parts, found once: a game's models live until a resource reload builds new ones. */
+	private record Parts(@Nullable ModelPart head, @Nullable ModelPart root, @Nullable ModelPart emfRoot, List<PartPair> emfPairs) {
+	}
+
+	private static final Map<Object, Parts> PARTS = new com.google.common.collect.MapMaker().weakKeys().makeMap();
 	/**
 	 * The faces read off each model, by which parts of its head are shown: a model can show a part
 	 * for one mob and not another, like a goat's horns.
@@ -39,6 +44,12 @@ public final class ModelFaces {
 	private static final Map<Object, Map<BitSet, Optional<MobFaces.Face>>> FACES = new com.google.common.collect.MapMaker().weakKeys().makeMap();
 
 	private ModelFaces() {
+	}
+
+	/** Clears cached model parts and faces on resource reload. */
+	static void clear() {
+		PARTS.clear();
+		FACES.clear();
 	}
 
 	/**
@@ -85,8 +96,9 @@ public final class ModelFaces {
 
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	private static MobFaces.@Nullable Face read(Model model, @Nullable Object state) {
-		ModelPart head = HEADS.computeIfAbsent(model, m -> Optional.ofNullable(head((Model) m))).orElse(null);
-		ModelPart root = ROOTS.computeIfAbsent(model, m -> Optional.ofNullable(root((Model) m))).orElse(null);
+		Parts resolved = PARTS.computeIfAbsent(model, m -> resolveParts((Model) m));
+		ModelPart head = resolved.head();
+		ModelPart root = resolved.root();
 		// Without a head, the whole mob is its picture: a fish, a squid.
 		ModelPart top = root != null ? root : head;
 		if (top == null) {
@@ -98,11 +110,26 @@ public final class ModelFaces {
 		for (ModelPart part : touched) {
 			held.add(Held.of(part));
 		}
+		if (resolved.emfRoot() != null) {
+			for (ModelPart part : parts(resolved.emfRoot())) {
+				held.add(Held.of(part));
+			}
+		}
 		try {
 			//? if >=1.21.2 {
 			if (state != null && model instanceof net.minecraft.client.model.EntityModel entityModel) {
+				// Start from vanillaRoot's default visibility so prior EMF animations can't hide
+				// parts before setupAnim toggles per-mob parts (such as a hornless goat's horns).
+				for (PartPair pair : resolved.emfPairs()) {
+					pair.emf().visible = pair.vanilla().visible;
+					pair.emf().skipDraw = pair.vanilla().skipDraw;
+				}
 				// The model as this mob shows it: which of its parts are there.
 				entityModel.setupAnim((net.minecraft.client.renderer.entity.state.EntityRenderState) state);
+				for (PartPair pair : resolved.emfPairs()) {
+					pair.vanilla().visible = pair.emf().visible;
+					pair.vanilla().skipDraw = pair.emf().skipDraw;
+				}
 			}
 			//?}
 			BitSet shown = new BitSet(touched.size() * 2);
@@ -126,6 +153,87 @@ public final class ModelFaces {
 				h.restore();
 			}
 		}
+	}
+
+	/**
+	 * Finds the model's head and root. When Entity Model Features replaces a model with a custom
+	 * CEM model (like Fresh Animations), its root keeps the original vanilla tree in {@code vanillaRoot};
+	 * reading that avoids CEM models that empty or relocate {@code head} and move eyes to animated parts.
+	 */
+	private static Parts resolveParts(Model model) {
+		ModelPart rawRoot = root(model);
+		ModelPart rawHead = head(model);
+		ModelPart emfRoot = emfCustomRoot(rawRoot);
+		if (emfRoot == null) {
+			emfRoot = emfCustomRoot(rawHead);
+		}
+		if (emfRoot == null) {
+			emfRoot = emfCustomRootFromModel(model);
+		}
+		ModelPart emfVanilla = emfRoot == null ? null : emfVanillaOf(emfRoot);
+		if (emfVanilla != null) {
+			return new Parts(headBelow(emfVanilla), emfVanilla, emfRoot, matchParts(emfVanilla, emfRoot));
+		}
+		return new Parts(rawHead, rawRoot, null, List.of());
+	}
+
+	private static @Nullable ModelPart emfCustomRootFromModel(Model model) {
+		try {
+			Object emfRoot = model.getClass().getMethod("emf$getEMFRootModel").invoke(model);
+			return emfRoot instanceof ModelPart part ? emfCustomRoot(part) : null;
+		} catch (ReflectiveOperationException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static @Nullable ModelPart emfCustomRoot(@Nullable ModelPart probe) {
+		if (probe == null || !probe.getClass().getName().startsWith("traben.entity_model_features.")) {
+			return null;
+		}
+		try {
+			Object emfRoot = probe;
+			if (!emfRoot.getClass().getName().endsWith("EMFModelPartRoot")) {
+				emfRoot = emfRoot.getClass().getMethod("getRoot").invoke(emfRoot);
+			}
+			if (!(emfRoot instanceof ModelPart rootPart) || !emfRoot.getClass().getField("containsCustomModel").getBoolean(emfRoot)) {
+				return null;
+			}
+			return rootPart;
+		} catch (ReflectiveOperationException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static @Nullable ModelPart emfVanillaOf(ModelPart emfRoot) {
+		try {
+			Object vanilla = emfRoot.getClass().getField("vanillaRoot").get(emfRoot);
+			return vanilla instanceof ModelPart part ? part : null;
+		} catch (ReflectiveOperationException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	/** Pairs each named part under {@code vanillaRoot} with its counterpart in {@code emfRoot}. */
+	private static List<PartPair> matchParts(ModelPart vanillaRoot, ModelPart emfRoot) {
+		Map<String, PartPair> seen = new java.util.LinkedHashMap<>();
+		seen.put("", new PartPair(vanillaRoot, emfRoot));
+		vanillaRoot.visit(new PoseStack(), (pose, path, index, cube) -> {
+			String[] names = path.split("/");
+			StringBuilder prefix = new StringBuilder();
+			for (int i = 1; i < names.length; i++) {
+				prefix.append('/').append(names[i]);
+				String key = prefix.toString();
+				if (seen.containsKey(key)) {
+					continue;
+				}
+				ModelPart v = resolve(vanillaRoot, names, i);
+				ModelPart e = resolve(emfRoot, names, i);
+				if (v != null && e != null) {
+					seen.put(key, new PartPair(v, e));
+				}
+			}
+		});
+		return List.copyOf(seen.values());
 	}
 
 	/** The head's face at rest, the way the model is built rather than mid-animation. */

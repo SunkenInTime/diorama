@@ -1,8 +1,23 @@
 package dev.diorama.render;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.NativeImage;
+import dev.diorama.Diorama;
+import dev.diorama.render.gpu.MapTexture;
+import dev.diorama.render.gpu.Sampling;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.model.Model;
@@ -11,7 +26,10 @@ import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 //? if >=1.21.2 {
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 //?}
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
@@ -82,9 +100,44 @@ public final class MobFaces {
 	private static final Map<Entity, Looked> TEXTURES = new com.google.common.collect.MapMaker().weakKeys().makeMap();
 	private static final int REFRESH_TICKS = 40;
 
-	/** {@code modelFace} is the face {@link ModelFaces} read off the model the entity is drawn with. */
-	private record Looked(@Nullable Identifier texture, MobFaces.@Nullable Face modelFace, int age, boolean baby) {
+	/**
+	 * {@code modelFace} is the face {@link ModelFaces} read off the model the entity is drawn with.
+	 * {@code fallback} is the mob's texture read from a resource pack below any CEM model pack
+	 * (such as Fresh Animations) that replaces the mob's model and moves its eyes off the vanilla UV.
+	 */
+	private record Looked(@Nullable Identifier texture, @Nullable FallbackTexture fallback, MobFaces.@Nullable Face modelFace, int age, boolean baby) {
 	}
+
+	private record FallbackKey(Identifier texture, String packId) {
+	}
+
+	/** A pre-CEM entity texture uploaded into a square {@link MapTexture}, occupying {@code width} x {@code height} at (0, 0). */
+	private record FallbackTexture(MapTexture texture, String packId, int width, int height, int edge) {
+		void close() {
+			this.texture.close();
+		}
+	}
+
+	/**
+	 * One active CEM model override for a model key: the pack order of the winning {@code .jem}
+	 * (any texture pack stacked at or above it is authored for that CEM model) and every pack in
+	 * the stack that itself supplies a geometry-replacing {@code .jem} for that key.
+	 */
+	private record CemRule(int winningOrder, Set<String> cemPacks) {
+		boolean taints(int order, String packId) {
+			return order >= this.winningOrder || this.cemPacks.contains(packId);
+		}
+	}
+
+	private static final int MAX_FALLBACK_EDGE = 2048;
+	private static final long MAX_FALLBACK_BYTES = 32L * 1024 * 1024;
+	private static boolean cemIndexed;
+	/** Resource pack load order from bottom (vanilla = 0) to top. */
+	private static Map<String, Integer> packOrder = Map.of();
+	/** Active geometry-replacing CEM rules per normalized model key ({@code "<namespace>:<name>"}). */
+	private static Map<String, CemRule> cemRules = Map.of();
+	private static final Map<FallbackKey, Optional<FallbackTexture>> FALLBACK_TEXTURES = new HashMap<>();
+	private static long fallbackBytes;
 
 	private static final Piece HUMANOID_HAT = new Piece(40, 8, 8, 8, 0, 0);
 	private static final Piece BABY_ZOMBIE_HAT = new Piece(41, 9, 6, 6, 0, 0);
@@ -242,13 +295,232 @@ public final class MobFaces {
 	}
 
 	/**
+	 * The resource pack ID whose texture pixels this entity's face is drawn from, or null if it has
+	 * no texture. For tests.
+	 */
+	public static @Nullable String textureSource(Entity entity) {
+		Looked looked = looked(entity);
+		if (looked.fallback() != null) {
+			return looked.fallback().packId();
+		}
+		Identifier texture = looked.texture();
+		if (texture == null) {
+			return null;
+		}
+		return Minecraft.getInstance().getResourceManager().getResource(texture).map(Resource::sourcePackId).orElse(null);
+	}
+
+	/** Clears cached textures and re-indexes CEM model packs; runs on the render thread on resource reload. */
+	static void reload(ResourceManager manager) {
+		TEXTURES.clear();
+		ModelFaces.clear();
+		for (Optional<FallbackTexture> fallback : FALLBACK_TEXTURES.values()) {
+			fallback.ifPresent(FallbackTexture::close);
+		}
+		FALLBACK_TEXTURES.clear();
+		fallbackBytes = 0;
+		indexCem(manager);
+	}
+
+	private record JemEntry(Identifier id, Resource resource, int order, boolean emfDir) {
+	}
+
+	private static void indexCem(ResourceManager manager) {
+		Map<String, Integer> order = new HashMap<>();
+		int[] idx = {0};
+		manager.listPacks().forEach(pack -> order.putIfAbsent(pack.packId(), idx[0]++));
+		// Group optifine/cem and emf/cem stacks by logical CEM path (<ns>:<rel>) so EMF's directory
+		// precedence (emf/cem over optifine/cem) decides the single winning .jem per model file.
+		Map<String, List<JemEntry>> byFile = new HashMap<>();
+		for (int d = 0; d < 2; d++) {
+			String dir = d == 0 ? "optifine/cem" : "emf/cem";
+			boolean emfDir = d == 1;
+			for (Map.Entry<Identifier, List<Resource>> entry : manager.listResourceStacks(dir, id -> id.getPath().endsWith(".jem")).entrySet()) {
+				String path = entry.getKey().getPath();
+				String rel = path.substring(dir.length() + 1, path.length() - ".jem".length());
+				if (rel.isEmpty()) {
+					continue;
+				}
+				String fileKey = entry.getKey().getNamespace() + ":" + rel;
+				List<JemEntry> list = byFile.computeIfAbsent(fileKey, k -> new ArrayList<>());
+				for (Resource resource : entry.getValue()) {
+					int packIdx = orderOf(order, resource.sourcePackId());
+					if (packIdx != Integer.MAX_VALUE) {
+						list.add(new JemEntry(entry.getKey(), resource, packIdx, emfDir));
+					}
+				}
+			}
+		}
+		Map<String, CemRule> cem = new HashMap<>();
+		for (Map.Entry<String, List<JemEntry>> entry : byFile.entrySet()) {
+			List<JemEntry> entries = entry.getValue();
+			if (entries.isEmpty()) {
+				continue;
+			}
+			// EMF checks emf/cem before optifine/cem; within the winning directory, the highest pack wins.
+			JemEntry winning = null;
+			for (JemEntry candidate : entries) {
+				if (winning == null
+					|| candidate.emfDir() && !winning.emfDir()
+					|| candidate.emfDir() == winning.emfDir() && candidate.order() >= winning.order()) {
+					winning = candidate;
+				}
+			}
+			// Only an active winning .jem that replaces model geometry (not empty, animation-only,
+			// additive attach:true, or neutralized by a higher pack / emf/cem) invalidates vanilla head UVs.
+			if (winning == null || !replacesGeometry(manager, winning.id(), winning.resource())) {
+				continue;
+			}
+			Set<String> packs = new HashSet<>();
+			packs.add(winning.resource().sourcePackId());
+			for (JemEntry other : entries) {
+				if (other != winning && replacesGeometry(manager, other.id(), other.resource())) {
+					packs.add(other.resource().sourcePackId());
+				}
+			}
+			String fileKey = entry.getKey();
+			int colon = fileKey.indexOf(':');
+			String ns = fileKey.substring(0, colon);
+			String rel = fileKey.substring(colon + 1);
+			int slash = rel.indexOf('/');
+			if (slash < 0) {
+				recordCem(cem, ns + ":" + rel, winning.order(), packs);
+				String base = stripTrailingDigits(rel);
+				if (base != null) {
+					recordCem(cem, ns + ":" + base, winning.order(), packs);
+				}
+			} else {
+				String first = rel.substring(0, slash);
+				String last = rel.substring(rel.lastIndexOf('/') + 1);
+				// Covers both optifine/cem/<mob>/<mob>2.jem and optifine/cem/<modid>/<mob>.jem.
+				if (!first.isEmpty()) {
+					recordCem(cem, ns + ":" + first, winning.order(), packs);
+				}
+				if (!first.isEmpty() && !last.isEmpty()) {
+					recordCem(cem, first + ":" + last, winning.order(), packs);
+					String base = stripTrailingDigits(last);
+					if (base != null) {
+						recordCem(cem, first + ":" + base, winning.order(), packs);
+					}
+				}
+			}
+		}
+		packOrder = Map.copyOf(order);
+		cemRules = Map.copyOf(cem);
+		cemIndexed = true;
+	}
+
+	/**
+	 * Whether a CEM {@code .jem} file replaces vanilla model geometry rather than only adding
+	 * animations or {@code "attach": true} parts on top of the vanilla boxes.
+	 */
+	private static boolean replacesGeometry(ResourceManager manager, Identifier jemId, Resource resource) {
+		try (Reader reader = resource.openAsReader()) {
+			JsonElement root = JsonParser.parseReader(reader);
+			if (!root.isJsonObject()) {
+				return false;
+			}
+			JsonElement models = root.getAsJsonObject().get("models");
+			if (models == null || !models.isJsonArray()) {
+				return false;
+			}
+			for (JsonElement element : models.getAsJsonArray()) {
+				if (!element.isJsonObject()) {
+					continue;
+				}
+				JsonObject part = element.getAsJsonObject();
+				JsonElement attach = part.get("attach");
+				if (attach != null && attach.isJsonPrimitive() && attach.getAsBoolean()) {
+					continue;
+				}
+				if (hasPartGeometry(part)) {
+					return true;
+				}
+				JsonElement modelRef = part.get("model");
+				if (modelRef != null && modelRef.isJsonPrimitive() && jpmHasGeometry(manager, jemId, modelRef.getAsString())) {
+					return true;
+				}
+			}
+		} catch (IOException | RuntimeException e) {
+			return false;
+		}
+		return false;
+	}
+
+	private static boolean hasPartGeometry(JsonObject part) {
+		return nonEmptyArray(part.get("boxes"))
+			|| nonEmptyArray(part.get("submodels"))
+			|| part.get("submodel") instanceof JsonObject;
+	}
+
+	private static boolean jpmHasGeometry(ResourceManager manager, Identifier jemId, String ref) {
+		if (ref.isEmpty()) {
+			return false;
+		}
+		String jemPath = jemId.getPath();
+		int slash = jemPath.lastIndexOf('/');
+		String resolved = slash >= 0 ? jemPath.substring(0, slash + 1) + ref : ref;
+		Identifier jpmId = Identifier.tryBuild(jemId.getNamespace(), resolved);
+		if (jpmId == null) {
+			return false;
+		}
+		Optional<Resource> jpm = manager.getResource(jpmId);
+		if (jpm.isEmpty()) {
+			return false;
+		}
+		try (Reader reader = jpm.get().openAsReader()) {
+			JsonElement root = JsonParser.parseReader(reader);
+			return root.isJsonObject() && hasPartGeometry(root.getAsJsonObject());
+		} catch (IOException | RuntimeException e) {
+			return false;
+		}
+	}
+
+	private static boolean nonEmptyArray(@Nullable JsonElement element) {
+		return element instanceof JsonArray array && !array.isEmpty();
+	}
+
+	private static void recordCem(Map<String, CemRule> cem, String key, int winningOrder, Set<String> packs) {
+		CemRule previous = cem.get(key);
+		if (previous == null) {
+			cem.put(key, new CemRule(winningOrder, Set.copyOf(packs)));
+		} else {
+			Set<String> merged = new HashSet<>(previous.cemPacks());
+			merged.addAll(packs);
+			cem.put(key, new CemRule(Math.min(previous.winningOrder(), winningOrder), Set.copyOf(merged)));
+		}
+	}
+
+	private static @Nullable String stripTrailingDigits(String name) {
+		int end = name.length();
+		while (end > 0 && Character.isDigit(name.charAt(end - 1))) {
+			end--;
+		}
+		return end > 0 && end < name.length() ? name.substring(0, end) : null;
+	}
+
+	private static int orderOf(Map<String, Integer> order, String packId) {
+		Integer direct = order.get(packId);
+		if (direct != null) {
+			return direct;
+		}
+		// Fabric groups bundled mod packs under "fabric" and Forge under "mod_resources", while
+		// individual resources can report the mod's own ID.
+		Integer grouped = order.get("fabric");
+		if (grouped == null) {
+			grouped = order.get("mod_resources");
+		}
+		return grouped != null && !packId.startsWith("file/") ? grouped : Integer.MAX_VALUE;
+	}
+
+	/**
 	 * Draws an entity's face centred on (x, y), fitted in a square {@code size} across, keeping
 	 * the face's proportions. Returns false if it has no face icon.
 	 */
 	public static boolean draw(IconBatch icons, Entity entity, float x, float y, float size, int color) {
 		Face face = face(entity);
-		Identifier texture = face == null ? null : looked(entity).texture();
-		if (face == null || texture == null) {
+		Looked looked = face == null ? null : looked(entity);
+		if (face == null || looked == null || looked.texture() == null) {
 			return false;
 		}
 		float scale = size / Math.max(face.w(), face.h());
@@ -258,7 +530,7 @@ public final class MobFaces {
 		graphics.pose().pushMatrix();
 		graphics.pose().translate(x - w / 2, y - h / 2);
 		graphics.pose().scale(scale);
-		blitFace(icons, texture, face, tinted(entity, color));
+		blitFace(icons, looked.texture(), looked.fallback(), face, tinted(entity, color));
 		graphics.pose().popMatrix();
 		return true;
 	}
@@ -270,21 +542,33 @@ public final class MobFaces {
 	 */
 	public static boolean drawPixel(IconBatch icons, Entity entity, float x, float y, float size, int color, int outline, int alpha) {
 		Face face = face(entity);
-		Identifier texture = face == null ? null : looked(entity).texture();
-		if (face == null || texture == null) {
+		Looked looked = face == null ? null : looked(entity);
+		if (face == null || looked == null || looked.texture() == null) {
 			return false;
 		}
 		float texel = Radar.texel(size, Math.max(face.w(), face.h()));
 		Radar.pixelFrame(icons, x, y, face.w(), face.h(), texel, outline, alpha);
-		blitFace(icons, texture, face, tinted(entity, color));
+		blitFace(icons, looked.texture(), looked.fallback(), face, tinted(entity, color));
 		GuiGraphicsExtractor graphics = icons.graphics();
 		graphics.pose().popMatrix();
 		return true;
 	}
 
-	private static void blitFace(IconBatch icons, Identifier texture, Face face, int color) {
+	private static void blitFace(IconBatch icons, Identifier texture, @Nullable FallbackTexture fallback, Face face, int color) {
+		if (fallback == null) {
+			for (Piece p : face.pieces()) {
+				icons.blit(texture, p.dx(), p.dy(), p.u(), p.v(), p.w(), p.h(), face.texW(), face.texH(), color, p.mirrored());
+			}
+			return;
+		}
+		float scaleU = (float) fallback.width() / fallback.edge();
+		float scaleV = (float) fallback.height() / fallback.edge();
 		for (Piece p : face.pieces()) {
-			icons.blit(texture, p.dx(), p.dy(), p.u(), p.v(), p.w(), p.h(), face.texW(), face.texH(), color, p.mirrored());
+			float u0 = (float) (p.mirrored() ? p.u() + p.w() : p.u()) / face.texW() * scaleU;
+			float u1 = (float) (p.mirrored() ? p.u() : p.u() + p.w()) / face.texW() * scaleU;
+			float v0 = (float) p.v() / face.texH() * scaleV;
+			float v1 = (float) (p.v() + p.h()) / face.texH() * scaleV;
+			icons.rect(fallback.texture(), Sampling.CLAMP_CRISP, p.dx(), p.dy(), p.dx() + p.w(), p.dy() + p.h(), u0, v0, u1, v1, color);
 		}
 	}
 
@@ -499,19 +783,152 @@ public final class MobFaces {
 		return List.copyOf(fields);
 	}
 
+	/**
+	 * If a CEM model pack (like Fresh Animations) overrides this entity's model and the active
+	 * texture comes from that pack or a compatibility pack stacked above it, loads the highest
+	 * texture strictly below the CEM pack so the vanilla/base texture pack's eyes still show.
+	 */
+	private static @Nullable FallbackTexture fallbackTexture(Entity entity, @Nullable Identifier texture, boolean baby) {
+		if (texture == null) {
+			return null;
+		}
+		ResourceManager manager = Minecraft.getInstance().getResourceManager();
+		if (!cemIndexed) {
+			indexCem(manager);
+		}
+		if (cemRules.isEmpty()) {
+			return null;
+		}
+		List<CemRule> rules = matchingCemRules(entity, texture, baby);
+		if (rules.isEmpty()) {
+			return null;
+		}
+		List<Resource> stack = manager.getResourceStack(texture);
+		if (stack.isEmpty()) {
+			return null;
+		}
+		Resource top = stack.get(stack.size() - 1);
+		if (!tainted(rules, top.sourcePackId())) {
+			return null;
+		}
+		for (int i = stack.size() - 2; i >= 0; i--) {
+			Resource candidate = stack.get(i);
+			if (!tainted(rules, candidate.sourcePackId())) {
+				FallbackTexture loaded = loadFallback(texture, candidate);
+				if (loaded != null) {
+					return loaded;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static boolean tainted(List<CemRule> rules, String packId) {
+		int order = orderOf(packOrder, packId);
+		for (CemRule rule : rules) {
+			if (rule.taints(order, packId)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static List<CemRule> matchingCemRules(Entity entity, Identifier texture, boolean baby) {
+		Identifier mob = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+		String ns = mob.getNamespace();
+		String path = mob.getPath();
+		List<CemRule> out = new ArrayList<>(4);
+		addRule(out, ns + ":" + path);
+		if (baby) {
+			addRule(out, ns + ":" + path + "_baby");
+		}
+		String texPath = texture.getPath();
+		if (texPath.contains("cold")) {
+			addRule(out, ns + ":cold_" + path);
+			if (baby) {
+				addRule(out, ns + ":cold_" + path + "_baby");
+			}
+		} else if (texPath.contains("warm")) {
+			addRule(out, ns + ":warm_" + path);
+			if (baby) {
+				addRule(out, ns + ":warm_" + path + "_baby");
+			}
+		}
+		if (ns.equals("minecraft")) {
+			if (path.equals("pufferfish")) {
+				addRule(out, "minecraft:puffer_fish_big");
+				addRule(out, "minecraft:puffer_fish_medium");
+				addRule(out, "minecraft:puffer_fish_small");
+			} else if (path.equals("tropical_fish")) {
+				addRule(out, "minecraft:tropical_fish_a");
+				addRule(out, "minecraft:tropical_fish_b");
+			}
+		}
+		return out;
+	}
+
+	private static void addRule(List<CemRule> out, String key) {
+		CemRule rule = cemRules.get(key);
+		if (rule != null) {
+			out.add(rule);
+		}
+	}
+
+	private static @Nullable FallbackTexture loadFallback(Identifier location, Resource resource) {
+		FallbackKey key = new FallbackKey(location, resource.sourcePackId());
+		Optional<FallbackTexture> cached = FALLBACK_TEXTURES.get(key);
+		if (cached != null) {
+			return cached.orElse(null);
+		}
+		FallbackTexture loaded = null;
+		try (InputStream in = resource.open(); NativeImage image = NativeImage.read(in)) {
+			int width = image.getWidth();
+			int height = image.getHeight();
+			int edge = Math.max(width, height);
+			long bytes = (long) edge * edge * 4L;
+			if (width > 0 && height > 0 && edge <= MAX_FALLBACK_EDGE && fallbackBytes + bytes <= MAX_FALLBACK_BYTES) {
+				int[] abgr = new int[edge * edge];
+				for (int y = 0; y < height; y++) {
+					for (int x = 0; x < width; x++) {
+						//? if >=1.21.2 {
+						int argb = image.getPixel(x, y);
+						abgr[y * edge + x] = (argb & 0xFF00FF00) | (argb >> 16 & 0xFF) | (argb & 0xFF) << 16;
+						//?} else {
+						/*abgr[y * edge + x] = image.getPixelRGBA(x, y);
+						*///?}
+					}
+				}
+				MapTexture mapTexture = MapTexture.create("diorama mob face " + location, edge, 1);
+				try {
+					mapTexture.write(0, 0, 0, edge, abgr);
+				} catch (RuntimeException e) {
+					mapTexture.close();
+					throw e;
+				}
+				fallbackBytes += bytes;
+				loaded = new FallbackTexture(mapTexture, resource.sourcePackId(), width, height, edge);
+			}
+		} catch (IOException | RuntimeException e) {
+			Diorama.LOGGER.warn("Couldn't read mob face texture {} from {}", location, resource.sourcePackId(), e);
+		}
+		FALLBACK_TEXTURES.put(key, Optional.ofNullable(loaded));
+		return loaded;
+	}
+
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	private static Looked lookUp(Entity entity, int age, boolean baby) {
 		//? if >=1.21.2 {
 		// Only living-entity renderers say which texture they use; others, such as GeckoLib's, don't.
 		EntityRenderer<?, ?> renderer = Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(entity);
 		if (!(renderer instanceof LivingEntityRenderer living)) {
-			return new Looked(null, null, age, baby);
+			return new Looked(null, null, null, age, baby);
 		}
 		try {
 			LivingEntityRenderState state = (LivingEntityRenderState) ((LivingEntityRenderer) living).createRenderState((LivingEntity) entity, 1.0F);
-			return new Looked(((LivingEntityRenderer) living).getTextureLocation(state), modelFace(living, entity, baby, state), age, baby);
+			Identifier texture = ((LivingEntityRenderer) living).getTextureLocation(state);
+			return new Looked(texture, fallbackTexture(entity, texture, baby), modelFace(living, entity, baby, state), age, baby);
 		} catch (RuntimeException e) {
-			return new Looked(null, null, age, baby);
+			return new Looked(null, null, null, age, baby);
 		}
 		//?} else {
 		/*// Renderers had no render state yet, and every one, GeckoLib's too, said which texture it
@@ -520,9 +937,9 @@ public final class MobFaces {
 		try {
 			Identifier texture = ((EntityRenderer) renderer).getTextureLocation(entity);
 			Face face = renderer instanceof LivingEntityRenderer living ? modelFace(living, entity, baby, null) : null;
-			return new Looked(texture, face, age, baby);
+			return new Looked(texture, fallbackTexture(entity, texture, baby), face, age, baby);
 		} catch (RuntimeException e) {
-			return new Looked(null, null, age, baby);
+			return new Looked(null, null, null, age, baby);
 		}
 		*///?}
 	}
