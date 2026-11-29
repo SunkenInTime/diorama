@@ -131,6 +131,8 @@ public final class MobFaces {
 
 	private static final int MAX_FALLBACK_EDGE = 2048;
 	private static final long MAX_FALLBACK_BYTES = 32L * 1024 * 1024;
+	/** Portion of {@link #MAX_FALLBACK_BYTES} reserved for vanilla fallbacks so HD packs can't crowd them out. */
+	private static final long VANILLA_RESERVE_BYTES = 4L * 1024 * 1024;
 	private static boolean cemIndexed;
 	/** Resource pack load order from bottom (vanilla = 0) to top. */
 	private static Map<String, Integer> packOrder = Map.of();
@@ -457,9 +459,10 @@ public final class MobFaces {
 		if (ref.isEmpty()) {
 			return false;
 		}
+		String file = ref.endsWith(".jpm") ? ref : ref + ".jpm";
 		String jemPath = jemId.getPath();
 		int slash = jemPath.lastIndexOf('/');
-		String resolved = slash >= 0 ? jemPath.substring(0, slash + 1) + ref : ref;
+		String resolved = slash >= 0 ? jemPath.substring(0, slash + 1) + file : file;
 		Identifier jpmId = Identifier.tryBuild(jemId.getNamespace(), resolved);
 		if (jpmId == null) {
 			return false;
@@ -675,15 +678,15 @@ public final class MobFaces {
 	 * the rest for adults, and the face is only used if all of this mob's age's models agree.
 	 */
 	@SuppressWarnings("rawtypes")
-	private static @Nullable Face modelFace(LivingEntityRenderer renderer, Entity entity, boolean baby, @Nullable Object state) {
+	private static @Nullable Face modelFace(LivingEntityRenderer renderer, Entity entity, boolean baby, @Nullable Object state, boolean useEmfVanilla) {
 		Model fish = fishModel(renderer, entity);
 		if (fish != null) {
-			return ModelFaces.of(fish, state);
+			return ModelFaces.of(fish, state, useEmfVanilla);
 		}
 		//? if >=1.21.2 {
 		if (renderer instanceof net.minecraft.client.renderer.entity.AgeableMobRenderer) {
 			Model model = ageableModel(renderer, baby);
-			return model == null ? null : ModelFaces.of(model, state);
+			return model == null ? null : ModelFaces.of(model, state, useEmfVanilla);
 		}
 		//?}
 		Model current = renderer.getModel();
@@ -718,7 +721,7 @@ public final class MobFaces {
 			if (sorted && forBabies.get(i) != baby) {
 				continue;
 			}
-			Face read = ModelFaces.of(models.get(i), state);
+			Face read = ModelFaces.of(models.get(i), state, useEmfVanilla);
 			if (read == null) {
 				continue;
 			}
@@ -784,43 +787,54 @@ public final class MobFaces {
 	}
 
 	/**
+	 * Result of checking an entity's active texture against active CEM rules: {@code fallback} is
+	 * the pre-CEM texture to draw when the active texture is tainted, and {@code vanillaUvs} is
+	 * true when the drawn texture (active or fallback) matches vanilla UVs rather than a CEM-only
+	 * texture with no pre-CEM counterpart.
+	 */
+	private record TextureFallback(@Nullable FallbackTexture fallback, boolean vanillaUvs) {
+		static final TextureFallback UNTAINTED = new TextureFallback(null, true);
+		static final TextureFallback TAINTED_NO_FALLBACK = new TextureFallback(null, false);
+	}
+
+	/**
 	 * If a CEM model pack (like Fresh Animations) overrides this entity's model and the active
 	 * texture comes from that pack or a compatibility pack stacked above it, loads the highest
 	 * texture strictly below the CEM pack so the vanilla/base texture pack's eyes still show.
 	 */
-	private static @Nullable FallbackTexture fallbackTexture(Entity entity, @Nullable Identifier texture, boolean baby) {
+	private static TextureFallback resolveFallback(Entity entity, @Nullable Identifier texture, boolean baby) {
 		if (texture == null) {
-			return null;
+			return TextureFallback.UNTAINTED;
 		}
 		ResourceManager manager = Minecraft.getInstance().getResourceManager();
 		if (!cemIndexed) {
 			indexCem(manager);
 		}
 		if (cemRules.isEmpty()) {
-			return null;
+			return TextureFallback.UNTAINTED;
 		}
 		List<CemRule> rules = matchingCemRules(entity, texture, baby);
 		if (rules.isEmpty()) {
-			return null;
+			return TextureFallback.UNTAINTED;
 		}
 		List<Resource> stack = manager.getResourceStack(texture);
 		if (stack.isEmpty()) {
-			return null;
+			return TextureFallback.UNTAINTED;
 		}
 		Resource top = stack.get(stack.size() - 1);
 		if (!tainted(rules, top.sourcePackId())) {
-			return null;
+			return TextureFallback.UNTAINTED;
 		}
 		for (int i = stack.size() - 2; i >= 0; i--) {
 			Resource candidate = stack.get(i);
 			if (!tainted(rules, candidate.sourcePackId())) {
 				FallbackTexture loaded = loadFallback(texture, candidate);
 				if (loaded != null) {
-					return loaded;
+					return new TextureFallback(loaded, true);
 				}
 			}
 		}
-		return null;
+		return TextureFallback.TAINTED_NO_FALLBACK;
 	}
 
 	private static boolean tainted(List<CemRule> rules, String packId) {
@@ -853,15 +867,28 @@ public final class MobFaces {
 			if (baby) {
 				addRule(out, ns + ":warm_" + path + "_baby");
 			}
+		} else {
+			addRule(out, ns + ":temperate_" + path);
+			if (baby) {
+				addRule(out, ns + ":temperate_" + path + "_baby");
+			}
 		}
 		if (ns.equals("minecraft")) {
-			if (path.equals("pufferfish")) {
-				addRule(out, "minecraft:puffer_fish_big");
-				addRule(out, "minecraft:puffer_fish_medium");
-				addRule(out, "minecraft:puffer_fish_small");
-			} else if (path.equals("tropical_fish")) {
-				addRule(out, "minecraft:tropical_fish_a");
-				addRule(out, "minecraft:tropical_fish_b");
+			if (entity instanceof net.minecraft.world.entity.animal.fish.Pufferfish fish) {
+				addRule(out, switch (fish.getPuffState()) {
+					case 0 -> "minecraft:puffer_fish_small";
+					case 1 -> "minecraft:puffer_fish_medium";
+					default -> "minecraft:puffer_fish_big";
+				});
+			} else if (entity instanceof net.minecraft.world.entity.animal.fish.TropicalFish fish) {
+				//? if >=1.21.5 {
+				net.minecraft.world.entity.animal.fish.TropicalFish.Base shape = fish.getPattern().base();
+				//?} else {
+				/*net.minecraft.world.entity.animal.fish.TropicalFish.Base shape = fish.getVariant().base();
+				*///?}
+				addRule(out, shape == net.minecraft.world.entity.animal.fish.TropicalFish.Base.SMALL
+					? "minecraft:tropical_fish_a"
+					: "minecraft:tropical_fish_b");
 			}
 		}
 		return out;
@@ -881,12 +908,13 @@ public final class MobFaces {
 			return cached.orElse(null);
 		}
 		FallbackTexture loaded = null;
+		long budget = "vanilla".equals(resource.sourcePackId()) ? MAX_FALLBACK_BYTES : MAX_FALLBACK_BYTES - VANILLA_RESERVE_BYTES;
 		try (InputStream in = resource.open(); NativeImage image = NativeImage.read(in)) {
 			int width = image.getWidth();
 			int height = image.getHeight();
 			int edge = Math.max(width, height);
 			long bytes = (long) edge * edge * 4L;
-			if (width > 0 && height > 0 && edge <= MAX_FALLBACK_EDGE && fallbackBytes + bytes <= MAX_FALLBACK_BYTES) {
+			if (width > 0 && height > 0 && edge <= MAX_FALLBACK_EDGE && fallbackBytes + bytes <= budget) {
 				int[] abgr = new int[edge * edge];
 				for (int y = 0; y < height; y++) {
 					for (int x = 0; x < width; x++) {
@@ -926,7 +954,8 @@ public final class MobFaces {
 		try {
 			LivingEntityRenderState state = (LivingEntityRenderState) ((LivingEntityRenderer) living).createRenderState((LivingEntity) entity, 1.0F);
 			Identifier texture = ((LivingEntityRenderer) living).getTextureLocation(state);
-			return new Looked(texture, fallbackTexture(entity, texture, baby), modelFace(living, entity, baby, state), age, baby);
+			TextureFallback fallback = resolveFallback(entity, texture, baby);
+			return new Looked(texture, fallback.fallback(), modelFace(living, entity, baby, state, fallback.vanillaUvs()), age, baby);
 		} catch (RuntimeException e) {
 			return new Looked(null, null, null, age, baby);
 		}
@@ -936,8 +965,9 @@ public final class MobFaces {
 		EntityRenderer<?> renderer = Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(entity);
 		try {
 			Identifier texture = ((EntityRenderer) renderer).getTextureLocation(entity);
-			Face face = renderer instanceof LivingEntityRenderer living ? modelFace(living, entity, baby, null) : null;
-			return new Looked(texture, fallbackTexture(entity, texture, baby), face, age, baby);
+			TextureFallback fallback = resolveFallback(entity, texture, baby);
+			Face face = renderer instanceof LivingEntityRenderer living ? modelFace(living, entity, baby, null, fallback.vanillaUvs()) : null;
+			return new Looked(texture, fallback.fallback(), face, age, baby);
 		} catch (RuntimeException e) {
 			return new Looked(null, null, null, age, baby);
 		}

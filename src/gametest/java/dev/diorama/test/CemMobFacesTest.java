@@ -94,61 +94,83 @@ final class CemMobFacesTest {
 			String packName = "FreshAnimations_test.zip";
 			String packId = "file/" + packName;
 			Path packPath = context.computeOnClient(mc -> mc.getResourcePackDirectory().resolve(packName));
-			try (InputStream in = URI.create(faUrl).toURL().openStream()) {
-				Files.createDirectories(packPath.getParent());
-				Files.copy(in, packPath, StandardCopyOption.REPLACE_EXISTING);
-			} catch (IOException e) {
-				throw new AssertionError("Failed downloading FreshAnimations pack: " + faUrl, e);
-			}
-			DioramaClientTest.reloadPacks(context, mc -> {
-				mc.getResourcePackRepository().reload();
-				if (!mc.getResourcePackRepository().addPack(packId)) {
-					throw new AssertionError("FreshAnimations pack did not load: " + packId);
-				}
-			});
-			context.waitTicks(40);
-			logMobs(context, "fresh-animations");
-			// Confirm EMF actually replaced models so this run really exercised the EMF vanillaRoot path.
-			assertEmfModel(context, "horse");
-			assertEmfModel(context, "parrot");
-			assertSource(context, "pig", "vanilla", "FreshAnimations alone");
-			assertSource(context, "cow", "vanilla", "FreshAnimations alone");
-			assertSource(context, "chicken", "vanilla", "FreshAnimations alone");
-			assertSource(context, "villager", "vanilla", "FreshAnimations alone");
-			assertSource(context, "horse", "vanilla", "FreshAnimations alone");
-			assertSource(context, "parrot", "vanilla", "FreshAnimations alone");
-			Map<String, String> faFaces = describeAll(context, x, z);
-			for (String mob : MOBS) {
-				String expected = vanillaFaces.get(mob);
-				String actual = faFaces.get(mob);
-				if (expected == null || !expected.equals(actual)) {
-					throw new AssertionError("Face layout changed under FreshAnimations for " + mob + ": expected " + expected + ", got " + actual);
-				}
-			}
-			//? if >=1.21.2 {
-			String faHornless = describeAt(context, "goat", hornlessX, hornlessZ);
-			if (vanillaHornless == null || !vanillaHornless.equals(faHornless) || faHornless.equals(faFaces.get("goat"))) {
-				throw new AssertionError("Hornless goat visibility lost under EMF+FreshAnimations: vanilla=" + vanillaHornless
-					+ ", fa=" + faHornless + ", horned=" + faFaces.get("goat"));
-			}
-			//?}
-			context.setScreen(MapScreen::new);
-			context.getInput().setCursorPos(0, 0);
-			lookAtGrid(context, x, y, z - 1.5, 13.0);
-			DioramaClientTest.settle(context, 30);
-			context.takeScreenshot("cem-02-fa-map-heads");
-			context.runOnClient(mc -> Settings.get().radarStyle = Settings.RadarStyle.FRAMED);
-			DioramaClientTest.settle(context, 20);
-			context.takeScreenshot("cem-03-fa-map-framed");
-			context.runOnClient(mc -> Settings.get().radarStyle = Settings.RadarStyle.HEADS);
-			context.setScreen(() -> null);
-			DioramaClientTest.settle(context, 20);
-			context.takeScreenshot("cem-04-fa-minimap");
-
-			DioramaClientTest.reloadPacks(context, mc -> mc.getResourcePackRepository().removePack(packId));
+			Throwable failure = null;
 			try {
-				Files.deleteIfExists(packPath);
-			} catch (IOException ignored) {
+				try {
+					java.net.URLConnection conn = URI.create(faUrl).toURL().openConnection();
+					conn.setConnectTimeout(15_000);
+					conn.setReadTimeout(30_000);
+					Files.createDirectories(packPath.getParent());
+					try (InputStream in = conn.getInputStream()) {
+						Files.copy(in, packPath, StandardCopyOption.REPLACE_EXISTING);
+					}
+				} catch (IOException e) {
+					throw new AssertionError("Failed downloading FreshAnimations pack: " + faUrl, e);
+				}
+				DioramaClientTest.reloadPacks(context, mc -> {
+					mc.getResourcePackRepository().reload();
+					if (!mc.getResourcePackRepository().addPack(packId)) {
+						throw new AssertionError("FreshAnimations pack did not load: " + packId);
+					}
+				});
+				context.waitTicks(40);
+				logMobs(context, "fresh-animations");
+				// Confirm EMF actually replaced models so this run really exercised the EMF vanillaRoot path.
+				assertEmfModel(context, "horse");
+				assertEmfModel(context, "parrot");
+				assertSource(context, "pig", "vanilla", "FreshAnimations alone");
+				assertSource(context, "cow", "vanilla", "FreshAnimations alone");
+				assertSource(context, "chicken", "vanilla", "FreshAnimations alone");
+				assertSource(context, "villager", "vanilla", "FreshAnimations alone");
+				assertSource(context, "horse", "vanilla", "FreshAnimations alone");
+				assertSource(context, "parrot", "vanilla", "FreshAnimations alone");
+				Map<String, String> faFaces = describeAll(context, x, z);
+				for (String mob : MOBS) {
+					String expected = vanillaFaces.get(mob);
+					String actual = faFaces.get(mob);
+					if (expected == null || !expected.equals(actual)) {
+						throw new AssertionError("Face layout changed under FreshAnimations for " + mob + ": expected " + expected + ", got " + actual);
+					}
+				}
+				//? if >=1.21.2 {
+				String faHornless = describeAt(context, "goat", hornlessX, hornlessZ);
+				if (vanillaHornless == null || !vanillaHornless.equals(faHornless) || faHornless.equals(faFaces.get("goat"))) {
+					throw new AssertionError("Hornless goat visibility lost under EMF+FreshAnimations: vanilla=" + vanillaHornless
+						+ ", fa=" + faHornless + ", horned=" + faFaces.get("goat"));
+				}
+				//?}
+				context.setScreen(MapScreen::new);
+				context.getInput().setCursorPos(0, 0);
+				lookAtGrid(context, x, y, z - 1.5, 13.0);
+				DioramaClientTest.settle(context, 30);
+				context.takeScreenshot("cem-02-fa-map-heads");
+				context.runOnClient(mc -> Settings.get().radarStyle = Settings.RadarStyle.FRAMED);
+				DioramaClientTest.settle(context, 20);
+				context.takeScreenshot("cem-03-fa-map-framed");
+				context.runOnClient(mc -> Settings.get().radarStyle = Settings.RadarStyle.HEADS);
+				context.setScreen(() -> null);
+				DioramaClientTest.settle(context, 20);
+				context.takeScreenshot("cem-04-fa-minimap");
+			} catch (Throwable t) {
+				failure = t;
+				throw t;
+			} finally {
+				try {
+					context.setScreen(() -> null);
+					context.runOnClient(mc -> Settings.get().radarStyle = Settings.RadarStyle.HEADS);
+					DioramaClientTest.reloadPacks(context, mc -> mc.getResourcePackRepository().removePack(packId));
+				} catch (Throwable cleanup) {
+					if (failure != null) {
+						failure.addSuppressed(cleanup);
+					} else {
+						throw cleanup;
+					}
+				} finally {
+					try {
+						Files.deleteIfExists(packPath);
+					} catch (IOException ignored) {
+					}
+				}
 			}
 		}
 
@@ -259,16 +281,21 @@ final class CemMobFacesTest {
 		int cy = image.getHeight() / 2;
 		int r = 40;
 		boolean sawFace = false;
-		boolean sawEyes = false;
 		boolean sawOutside = false;
 		boolean sawCem = false;
+		int minFaceX = Integer.MAX_VALUE;
+		int maxFaceX = Integer.MIN_VALUE;
+		int minFaceY = Integer.MAX_VALUE;
+		int maxFaceY = Integer.MIN_VALUE;
 		for (int py = Math.max(0, cy - r); py <= Math.min(image.getHeight() - 1, cy + r); py++) {
 			for (int px = Math.max(0, cx - r); px <= Math.min(image.getWidth() - 1, cx + r); px++) {
 				int rgb = image.getRGB(px, py);
 				if (closeRgb(rgb, FACE_BG_RGB)) {
 					sawFace = true;
-				} else if (closeRgb(rgb, FACE_EYE_RGB)) {
-					sawEyes = true;
+					minFaceX = Math.min(minFaceX, px);
+					maxFaceX = Math.max(maxFaceX, px);
+					minFaceY = Math.min(minFaceY, py);
+					maxFaceY = Math.max(maxFaceY, py);
 				} else if (closeRgb(rgb, OUTSIDE_UV_RGB)) {
 					sawOutside = true;
 				} else if (closeRgb(rgb, CEM_SLEEP_RGB)) {
@@ -276,9 +303,26 @@ final class CemMobFacesTest {
 				}
 			}
 		}
-		if (!sawFace || !sawEyes || sawOutside || sawCem) {
+		boolean sawLeftEye = false;
+		boolean sawRightEye = false;
+		if (sawFace) {
+			double midX = (minFaceX + maxFaceX) / 2.0;
+			for (int py = minFaceY; py <= maxFaceY; py++) {
+				for (int px = minFaceX; px <= maxFaceX; px++) {
+					if (closeRgb(image.getRGB(px, py), FACE_EYE_RGB)) {
+						if (px < midX) {
+							sawLeftEye = true;
+						} else if (px > midX) {
+							sawRightEye = true;
+						}
+					}
+				}
+			}
+		}
+		if (!sawFace || !sawLeftEye || !sawRightEye || sawOutside || sawCem) {
 			throw new AssertionError("Fallback creeper UV render mismatch: sawFace=" + sawFace
-				+ ", sawEyes=" + sawEyes + ", sawOutsideUV=" + sawOutside + ", sawCemMagenta=" + sawCem);
+				+ ", sawLeftEye=" + sawLeftEye + ", sawRightEye=" + sawRightEye
+				+ ", sawOutsideUV=" + sawOutside + ", sawCemMagenta=" + sawCem);
 		}
 	}
 

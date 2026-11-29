@@ -37,11 +37,13 @@ public final class ModelFaces {
 	}
 
 	private static final Map<Object, Parts> PARTS = new com.google.common.collect.MapMaker().weakKeys().makeMap();
+	private static final Map<Object, Parts> RAW_PARTS = new com.google.common.collect.MapMaker().weakKeys().makeMap();
 	/**
 	 * The faces read off each model, by which parts of its head are shown: a model can show a part
 	 * for one mob and not another, like a goat's horns.
 	 */
 	private static final Map<Object, Map<BitSet, Optional<MobFaces.Face>>> FACES = new com.google.common.collect.MapMaker().weakKeys().makeMap();
+	private static final Map<Object, Map<BitSet, Optional<MobFaces.Face>>> RAW_FACES = new com.google.common.collect.MapMaker().weakKeys().makeMap();
 
 	private ModelFaces() {
 	}
@@ -49,7 +51,9 @@ public final class ModelFaces {
 	/** Clears cached model parts and faces on resource reload. */
 	static void clear() {
 		PARTS.clear();
+		RAW_PARTS.clear();
 		FACES.clear();
+		RAW_FACES.clear();
 	}
 
 	/**
@@ -59,8 +63,17 @@ public final class ModelFaces {
 	 * Render thread only; public for tests.
 	 */
 	public static MobFaces.@Nullable Face of(Model model, @Nullable Object state) {
+		return of(model, state, true);
+	}
+
+	/**
+	 * Same as {@link #of(Model, Object)}, except when {@code useEmfVanilla} is false, an EMF custom
+	 * model is read as-is rather than unwrapping its {@code vanillaRoot} (used when the drawn
+	 * texture is a CEM-only texture with no pre-CEM vanilla fallback).
+	 */
+	static MobFaces.@Nullable Face of(Model model, @Nullable Object state, boolean useEmfVanilla) {
 		try {
-			return read(model, state);
+			return read(model, state, useEmfVanilla);
 		} catch (RuntimeException e) {
 			// Another mod's model that doesn't hold still to be read: its mobs stay dots.
 			dev.diorama.Diorama.LOGGER.debug("Couldn't read a face off {}", model.getClass().getName(), e);
@@ -95,8 +108,10 @@ public final class ModelFaces {
 	}
 
 	@SuppressWarnings({"unchecked", "rawtypes"})
-	private static MobFaces.@Nullable Face read(Model model, @Nullable Object state) {
-		Parts resolved = PARTS.computeIfAbsent(model, m -> resolveParts((Model) m));
+	private static MobFaces.@Nullable Face read(Model model, @Nullable Object state, boolean useEmfVanilla) {
+		Map<Object, Parts> partsCache = useEmfVanilla ? PARTS : RAW_PARTS;
+		Map<Object, Map<BitSet, Optional<MobFaces.Face>>> facesCache = useEmfVanilla ? FACES : RAW_FACES;
+		Parts resolved = partsCache.computeIfAbsent(model, m -> resolveParts((Model) m, useEmfVanilla));
 		ModelPart head = resolved.head();
 		ModelPart root = resolved.root();
 		// Without a head, the whole mob is its picture: a fish, a squid.
@@ -137,7 +152,7 @@ public final class ModelFaces {
 				shown.set(i * 2, touched.get(i).visible);
 				shown.set(i * 2 + 1, touched.get(i).skipDraw);
 			}
-			Map<BitSet, Optional<MobFaces.Face>> faces = FACES.computeIfAbsent(model, m -> new HashMap<>());
+			Map<BitSet, Optional<MobFaces.Face>> faces = facesCache.computeIfAbsent(model, m -> new HashMap<>());
 			Optional<MobFaces.Face> face = faces.get(shown);
 			if (face == null) {
 				MobFaces.Face read = head == null ? null : readHead(head);
@@ -160,19 +175,21 @@ public final class ModelFaces {
 	 * CEM model (like Fresh Animations), its root keeps the original vanilla tree in {@code vanillaRoot};
 	 * reading that avoids CEM models that empty or relocate {@code head} and move eyes to animated parts.
 	 */
-	private static Parts resolveParts(Model model) {
+	private static Parts resolveParts(Model model, boolean useEmfVanilla) {
 		ModelPart rawRoot = root(model);
 		ModelPart rawHead = head(model);
-		ModelPart emfRoot = emfCustomRoot(rawRoot);
-		if (emfRoot == null) {
-			emfRoot = emfCustomRoot(rawHead);
-		}
-		if (emfRoot == null) {
-			emfRoot = emfCustomRootFromModel(model);
-		}
-		ModelPart emfVanilla = emfRoot == null ? null : emfVanillaOf(emfRoot);
-		if (emfVanilla != null) {
-			return new Parts(headBelow(emfVanilla), emfVanilla, emfRoot, matchParts(emfVanilla, emfRoot));
+		if (useEmfVanilla) {
+			ModelPart emfRoot = emfCustomRoot(rawRoot);
+			if (emfRoot == null) {
+				emfRoot = emfCustomRoot(rawHead);
+			}
+			if (emfRoot == null) {
+				emfRoot = emfCustomRootFromModel(model);
+			}
+			ModelPart emfVanilla = emfRoot == null ? null : emfVanillaOf(emfRoot);
+			if (emfVanilla != null) {
+				return new Parts(headBelow(emfVanilla), emfVanilla, emfRoot, matchParts(emfVanilla, emfRoot));
+			}
 		}
 		return new Parts(rawHead, rawRoot, null, List.of());
 	}
