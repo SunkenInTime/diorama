@@ -105,7 +105,7 @@ public final class MobFaces {
 	 * {@code fallback} is the mob's texture read from a resource pack below any CEM model pack
 	 * (such as Fresh Animations) that replaces the mob's model and moves its eyes off the vanilla UV.
 	 */
-	private record Looked(@Nullable Identifier texture, @Nullable FallbackTexture fallback, MobFaces.@Nullable Face modelFace, int age, boolean baby) {
+	private record Looked(@Nullable Identifier texture, @Nullable FallbackTexture fallback, MobFaces.@Nullable Face modelFace, boolean vanillaUvs, int age, boolean baby) {
 	}
 
 	private record FallbackKey(Identifier texture, String packId) {
@@ -283,7 +283,7 @@ public final class MobFaces {
 
 	private static @Nullable Face face(Entity entity) {
 		Faces faces = FACES.get(entity.getType());
-		if (faces == null || modelOnly) {
+		if (faces == null || modelOnly || !looked(entity).vanillaUvs()) {
 			return fromModels ? looked(entity).modelFace() : null;
 		}
 		//? if >=26.1 {
@@ -949,15 +949,15 @@ public final class MobFaces {
 		// Only living-entity renderers say which texture they use; others, such as GeckoLib's, don't.
 		EntityRenderer<?, ?> renderer = Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(entity);
 		if (!(renderer instanceof LivingEntityRenderer living)) {
-			return new Looked(null, null, null, age, baby);
+			return new Looked(null, null, null, true, age, baby);
 		}
 		try {
 			LivingEntityRenderState state = (LivingEntityRenderState) ((LivingEntityRenderer) living).createRenderState((LivingEntity) entity, 1.0F);
 			Identifier texture = ((LivingEntityRenderer) living).getTextureLocation(state);
 			TextureFallback fallback = resolveFallback(entity, texture, baby);
-			return new Looked(texture, fallback.fallback(), modelFace(living, entity, baby, state, fallback.vanillaUvs()), age, baby);
+			return new Looked(texture, fallback.fallback(), modelFace(living, entity, baby, state, fallback.vanillaUvs()), fallback.vanillaUvs(), age, baby);
 		} catch (RuntimeException e) {
-			return new Looked(null, null, null, age, baby);
+			return new Looked(null, null, null, true, age, baby);
 		}
 		//?} else {
 		/*// Renderers had no render state yet, and every one, GeckoLib's too, said which texture it
@@ -967,9 +967,9 @@ public final class MobFaces {
 			Identifier texture = ((EntityRenderer) renderer).getTextureLocation(entity);
 			TextureFallback fallback = resolveFallback(entity, texture, baby);
 			Face face = renderer instanceof LivingEntityRenderer living ? modelFace(living, entity, baby, null, fallback.vanillaUvs()) : null;
-			return new Looked(texture, fallback.fallback(), face, age, baby);
+			return new Looked(texture, fallback.fallback(), face, fallback.vanillaUvs(), age, baby);
 		} catch (RuntimeException e) {
-			return new Looked(null, null, null, age, baby);
+			return new Looked(null, null, null, true, age, baby);
 		}
 		*///?}
 	}
