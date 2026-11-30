@@ -7,9 +7,11 @@ import org.jspecify.annotations.Nullable;
 /**
  * The {@link TileSurface}s of the tiles under an area of the map, {@code columns} by
  * {@code rows} of them from tile ({@code tileU0}, {@code tileV0}); null where a tile has none
- * yet. Looks the ground up by map pixel. Immutable, so any thread may read it.
+ * yet. {@code incomplete} is true when at least one existing tile in the area still needs a
+ * surface baked to cover what was asked for. Looks the ground up by map pixel. Immutable, so any
+ * thread may read it.
  */
-public record SurfaceArea(int tileU0, int tileV0, int columns, int rows, @Nullable TileSurface[] tiles) {
+public record SurfaceArea(int tileU0, int tileV0, int columns, int rows, @Nullable TileSurface[] tiles, boolean incomplete) {
 	private @Nullable TileSurface at(int pu, int pv) {
 		int size = Projection.TILE_PIXELS;
 		int column = Math.floorDiv(pu, size) - this.tileU0;

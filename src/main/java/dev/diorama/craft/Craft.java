@@ -24,6 +24,10 @@ final class Craft {
 	/** The body's {@link Body#version} when its blocks were last read, and the tick. */
 	long version;
 	long readAt;
+	/** A periodic read came due while no map was showing crafts; drain once one opens. */
+	boolean readDue;
+	/** Restored from disk and still waiting for a live read so its grid origin matches the body. */
+	boolean needsRead;
 	/** The pose at the end of the last tick, or where it was parked. */
 	final double[] pose = new double[12];
 	boolean posed;
@@ -33,6 +37,11 @@ final class Craft {
 	long movedAt;
 	/** Whether it has stood still long enough to stay on the map since it last moved. */
 	boolean settled;
+	/** World blocks the craft's center moved in the last tick (and per-axis velocity). */
+	double speed;
+	double vx;
+	double vy;
+	double vz;
 	final double[] anchor = new double[3];
 	long nearSince = -1;
 
@@ -44,6 +53,9 @@ final class Craft {
 	}
 
 	CraftBaker.@Nullable Image image;
+	/** The blocks {@link #image} (and {@link #pending}) were baked from, which may lag {@link #blocks} during a rebake. */
+	@Nullable CraftBlocks imageBlocks;
+	@Nullable CraftBlocks pendingBlocks;
 	@Nullable MapTexture texture;
 	@Nullable CompletableFuture<CraftBaker.@Nullable Image> pending;
 	/** What the image, or the bake in flight, is made from. */
@@ -64,6 +76,10 @@ final class Craft {
 	@Nullable CompletableFuture<CraftShadow.@Nullable Image> shadowPending;
 	@Nullable Inputs shadowFrom;
 	long shadowAt;
+	/** Whether the last shadow check found ground in view, and when it started waiting on a tile surface. */
+	boolean shadowVisible = true;
+	boolean shadowWaiting;
+	long shadowWaitSince;
 	/** The map pixels its shadow may cover with its middle at {@link #shadowAreaMiddle}, found at {@link #shadowAreaAt}. */
 	int @Nullable [] shadowArea;
 	double @Nullable [] shadowAreaMiddle;
@@ -72,6 +88,9 @@ final class Craft {
 	/** The image with what nearer things hide cut out, and what it was cut for. */
 	@Nullable MapTexture cut;
 	@Nullable Object cutFor;
+	int cutLayer;
+	int cutUnder;
+	boolean cutGround;
 	/** Which pixels of an image the world's blocks shade from the sun, what that was worked out for, and when. */
 	CraftPainter.@Nullable SunMask sunMask;
 	java.util.concurrent.@Nullable CompletableFuture<CraftPainter.@Nullable SunMask> sunPending;

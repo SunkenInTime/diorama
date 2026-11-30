@@ -74,6 +74,11 @@ public final class Copycats {
 		*///?}
 	}
 
+	/** Whether {@code entity} is a copycat whose material the map reads. Client thread. */
+	public static boolean isCopycat(@Nullable BlockEntity entity) {
+		return INSTALLED && !failed && entity != null && READERS.get(entity.getClass()) != null;
+	}
+
 	/** What the copycat block entity is filled with, or null if it isn't a copycat or is empty. Client thread. */
 	public static @Nullable BlockState material(@Nullable BlockEntity entity) {
 		if (!INSTALLED || failed || entity == null) {
