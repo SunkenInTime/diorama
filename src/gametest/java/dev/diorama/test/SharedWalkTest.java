@@ -35,6 +35,7 @@ import org.jspecify.annotations.Nullable;
  * with {@code InhabitedTime > 0} and shared to another player.
  */
 final class SharedWalkTest {
+	private static final String WORLD = "world-shared-walk";
 	private static final int START_CHUNK_X = 12;
 	/** Far enough east of spawn (outside default view distance) that the receiving player never loads it live. */
 	private static final int CHECK_START_CHUNK_X = 16;
@@ -47,7 +48,13 @@ final class SharedWalkTest {
 	}
 
 	static void run(ClientGameTestContext context) {
-		try (RealServer server = RealServer.start(true, "level-seed=shared-walk")) {
+		String node = System.getenv("DIORAMA_NODE");
+		if (node == null) {
+			throw new AssertionError("This test needs a real server: run it on boat with --env DIORAMA_REAL_SERVER=1");
+		}
+		Path worldFolder = Path.of(System.getProperty("user.home"), "real-servers", node, WORLD);
+		deleteTree(worldFolder);
+		try (RealServer server = RealServer.start(true, "level-name=" + WORLD, "level-seed=shared-walk")) {
 			server.command("time set noon");
 			server.command("gamerule advance_time false");
 			server.command("weather clear");
@@ -135,6 +142,25 @@ final class SharedWalkTest {
 				throw new AssertionError("Missing " + missing.size() + " of " + total
 					+ " visited chunks along Alice's walk: " + missing);
 			}
+		} finally {
+			deleteTree(worldFolder);
+		}
+	}
+
+	private static void deleteTree(Path root) {
+		if (!Files.exists(root)) {
+			return;
+		}
+		try (var walk = Files.walk(root)) {
+			walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+				try {
+					Files.deleteIfExists(path);
+				} catch (IOException e) {
+					throw new java.io.UncheckedIOException(e);
+				}
+			});
+		} catch (IOException | java.io.UncheckedIOException e) {
+			throw new AssertionError("Couldn't clear " + root, e);
 		}
 	}
 
@@ -155,7 +181,7 @@ final class SharedWalkTest {
 
 	private static @Nullable CompoundTag readChunkTag(Path serverFolder, int chunkX, int chunkZ) {
 		String name = "r." + (chunkX >> 5) + "." + (chunkZ >> 5) + ".mca";
-		for (Path region : List.of(serverFolder.resolve("world/dimensions/minecraft/overworld/region"), serverFolder.resolve("world/region"))) {
+		for (Path region : List.of(serverFolder.resolve(WORLD + "/dimensions/minecraft/overworld/region"), serverFolder.resolve(WORLD + "/region"))) {
 			Path file = region.resolve(name);
 			if (!Files.isRegularFile(file)) {
 				continue;
