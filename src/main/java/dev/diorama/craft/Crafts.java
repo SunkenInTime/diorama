@@ -38,6 +38,8 @@ public final class Crafts {
 	private static final int READ_EVERY = 600;
 	/** Ticks between two reads of a craft whose blocks keep changing, like a ship being built on. */
 	private static final int READ_CHANGED_AFTER = 10;
+	/** Ticks after the last frame a map drew crafts that live re-reads stay active. */
+	private static final int DRAW_WINDOW = 20;
 	/** Ticks a craft has to stand still before it stays on the map once out of view. */
 	private static final int PARK_AFTER = 100;
 	/** Blocks a craft's origin has to move to count as moving. */
@@ -74,6 +76,9 @@ public final class Crafts {
 	private @Nullable CompletableFuture<List<CraftFile.Saved>> loading;
 	private boolean dirty;
 	private long savedAt;
+	private long lastTick;
+	/** Tick of the last {@link #draw}, or -1 before any map has drawn crafts. */
+	private volatile long lastDrawnTick = -1;
 
 	/**
 	 * {@code worldChanged} hears where a craft came out of the world or went back into it. A
@@ -96,11 +101,13 @@ public final class Crafts {
 
 	/** Keeps the crafts in step with the level. Client thread, every tick. */
 	public void tick(@Nullable Entity viewer, long tick) {
+		this.lastTick = tick;
 		BlockLooks looks = BlockLooks.get();
 		if (looks == null) {
 			return;
 		}
 		this.restore(tick);
+		boolean shown = this.lastDrawnTick >= 0 && tick - this.lastDrawnTick <= DRAW_WINDOW;
 		Set<UUID> live = new HashSet<>();
 		List<Body> bodies = new ArrayList<>();
 		for (Source source : SOURCES) {
@@ -113,28 +120,40 @@ public final class Crafts {
 			boolean back = craft.parked;
 			if (back) {
 				craft.parked = false;
+				craft.needsRead = true;
 				this.dirty = true;
 			}
 			craft.body = body;
 			craft.nearSince = -1;
-			// Spread the periodic reads out over ticks, so many crafts don't all copy at once.
-			boolean due = (tick + (craft.id.hashCode() & 0x7FFFFFFF)) % READ_EVERY == 0;
-			boolean changed = body.version() != craft.version && tick - craft.readAt >= READ_CHANGED_AFTER;
-			if (craft.blocks == null || due || back || changed) {
-				craft.readAt = tick;
-				Body.Blocks read = body.read(looks);
-				// A read that failed is asked again, not taken for the new version.
-				if (read != null) {
-					craft.version = body.version();
-				}
-				if (read != null && (craft.blocks == null || !read.blocks().looksLike(craft.blocks.blocks(), looks)
-					|| !java.util.Arrays.equals(read.min(), craft.blocks.min()))) {
-					craft.blocks = read;
-					craft.states = CraftFile.states(read.blocks());
-					this.dirty = true;
-				}
+			if ((tick + (craft.id.hashCode() & 0x7FFFFFFF)) % READ_EVERY == 0) {
+				craft.readDue = true;
 			}
-			if (craft.blocks != null && body.pose(craft.blocks.min(), 1, craft.pose)) {
+			// Re-reading a craft's blocks scans its chunks on the client thread; skip periodic and
+			// edit-driven re-reads while moving with no map showing crafts, catching up once one opens or it settles.
+			boolean canRead = shown || craft.settled;
+			boolean need = craft.blocks == null || craft.needsRead && (back || tick - craft.readAt >= READ_CHANGED_AFTER);
+			boolean due = canRead && craft.readDue && tick - craft.readAt >= READ_CHANGED_AFTER;
+			boolean changed = canRead && body.version() != craft.version && tick - craft.readAt >= READ_CHANGED_AFTER;
+			double[] prevCenter = craft.posed && craft.blocks != null ? craft.center(craft.pose) : null;
+			if (need || due || changed) {
+				this.reread(craft, body, looks, tick, false);
+			}
+			if (craft.blocks != null && !craft.needsRead && body.pose(craft.blocks.min(), 1, craft.pose)) {
+				double[] nextCenter = craft.center(craft.pose);
+				if (prevCenter != null) {
+					double dx = nextCenter[0] - prevCenter[0];
+					double dy = nextCenter[1] - prevCenter[1];
+					double dz = nextCenter[2] - prevCenter[2];
+					craft.vx = dx;
+					craft.vy = dy;
+					craft.vz = dz;
+					craft.speed = Math.sqrt(dx * dx + dy * dy + dz * dz);
+				} else {
+					craft.vx = 0;
+					craft.vy = 0;
+					craft.vz = 0;
+					craft.speed = 0;
+				}
 				if (!craft.posed || distance(craft.pose, craft.anchor) > STILL) {
 					System.arraycopy(craft.pose, 0, craft.anchor, 0, 3);
 					craft.movedAt = tick;
@@ -147,6 +166,9 @@ public final class Crafts {
 				if (!craft.settled && tick - craft.movedAt >= PARK_AFTER) {
 					craft.settled = true;
 					this.dirty = true;
+					if (body.version() != craft.version || craft.readDue) {
+						this.reread(craft, body, looks, tick, true);
+					}
 				}
 				if (!craft.announced) {
 					craft.announced = true;
@@ -162,6 +184,7 @@ public final class Crafts {
 			}
 			if (craft.body != null) {
 				// Just left the client's view: keep it where it stopped, or let it go if it was moving.
+				// Don't re-read here: a dropped Sable plot may already have empty chunks on the client.
 				craft.body = null;
 				if (!craft.posed || craft.blocks == null || tick - craft.movedAt < PARK_AFTER) {
 					if (craft.posed) {
@@ -172,6 +195,10 @@ public final class Crafts {
 					continue;
 				}
 				craft.parked = true;
+				craft.speed = 0;
+				craft.vx = 0;
+				craft.vy = 0;
+				craft.vz = 0;
 				craft.nearSince = -1;
 				this.dirty = true;
 			}
@@ -271,6 +298,33 @@ public final class Crafts {
 		}
 	}
 
+	private void reread(Craft craft, Body body, BlockLooks looks, long tick, boolean updatePose) {
+		craft.readAt = tick;
+		Body.Blocks read = body.read(looks);
+		// A read that failed is asked again, not taken for the new version.
+		if (read == null) {
+			return;
+		}
+		boolean minChanged = craft.blocks != null && !java.util.Arrays.equals(read.min(), craft.blocks.min());
+		boolean changed = craft.blocks == null || !read.blocks().looksLike(craft.blocks.blocks(), looks) || minChanged;
+		// Keep blocks and pose coherent whenever the grid origin shifts or the caller won't re-pose after.
+		if (changed && (updatePose || craft.posed && minChanged)) {
+			double[] nextPose = new double[12];
+			if (!body.pose(read.min(), 1, nextPose)) {
+				return;
+			}
+			System.arraycopy(nextPose, 0, craft.pose, 0, 12);
+		}
+		craft.version = body.version();
+		craft.readDue = false;
+		craft.needsRead = false;
+		if (changed) {
+			craft.blocks = read;
+			craft.states = CraftFile.states(read.blocks());
+			this.dirty = true;
+		}
+	}
+
 	/** Writes the crafts that would stay on the map if the player left now: on the baker thread, unless {@code now}. */
 	private void save(long tick, boolean now) {
 		if (this.file == null || this.loading != null) {
@@ -322,6 +376,7 @@ public final class Crafts {
 
 	/** Draws the crafts and their shadows over a view of the map. Render thread. */
 	public void draw(GuiGraphicsExtractor graphics, MapViewport.View view, float partialTick, float opacity) {
+		this.lastDrawnTick = this.lastTick;
 		this.painter.draw(graphics, view, this.crafts.values(), partialTick, opacity);
 	}
 }

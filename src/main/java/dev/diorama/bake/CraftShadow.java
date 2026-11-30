@@ -62,19 +62,30 @@ public final class CraftShadow {
 		return new double[] {Math.cos(elevation) * TileBaker.SUN_AZIMUTH_X, Math.sin(elevation), Math.cos(elevation) * TileBaker.SUN_AZIMUTH_Z};
 	}
 
-	/** The area a craft at {@code pose} may shadow, as {x0, z0, x1, z1} inclusive, given the lowest ground there. */
-	public static int[] reach(CraftBlocks blocks, double[] pose, int groundY, MapStyle style) {
+	/**
+	 * The area a craft at {@code pose} may shadow, as {x0, z0, x1, z1} inclusive, given the lowest
+	 * and highest ground there. Null if even the nearest shadow edge would fall past
+	 * {@link #MAX_REACH} blocks across from the craft.
+	 */
+	public static int @Nullable [] reach(CraftBlocks blocks, double[] pose, int lowestGroundY, int highestGroundY, MapStyle style) {
 		double[] box = blocks.box(pose);
-		double elevation = Math.toRadians(style.sunElevation());
-		double run = Math.min(MAX_REACH, Math.max(0, box[4] - groundY)) / Math.tan(elevation);
+		double tan = Math.tan(Math.toRadians(style.sunElevation()));
+		double minDrop = Math.max(0, box[1] - highestGroundY);
+		double minRun = minDrop / tan;
+		if (minRun > MAX_REACH) {
+			return null;
+		}
+		double maxRun = Math.min(MAX_REACH, Math.max(minDrop, box[4] - lowestGroundY) / tan);
 		// The shadow falls away from the sun.
-		double dx = -TileBaker.SUN_AZIMUTH_X * run;
-		double dz = -TileBaker.SUN_AZIMUTH_Z * run;
+		double dxMin = -TileBaker.SUN_AZIMUTH_X * minRun;
+		double dzMin = -TileBaker.SUN_AZIMUTH_Z * minRun;
+		double dxMax = -TileBaker.SUN_AZIMUTH_X * maxRun;
+		double dzMax = -TileBaker.SUN_AZIMUTH_Z * maxRun;
 		return new int[] {
-			(int) Math.floor(Math.min(box[0], box[0] + dx)) - 1,
-			(int) Math.floor(Math.min(box[2], box[2] + dz)) - 1,
-			(int) Math.ceil(Math.max(box[3], box[3] + dx)) + 1,
-			(int) Math.ceil(Math.max(box[5], box[5] + dz)) + 1,
+			(int) Math.floor(Math.min(box[0] + dxMin, box[0] + dxMax)) - 1,
+			(int) Math.floor(Math.min(box[2] + dzMin, box[2] + dzMax)) - 1,
+			(int) Math.ceil(Math.max(box[3] + dxMin, box[3] + dxMax)) + 1,
+			(int) Math.ceil(Math.max(box[5] + dzMin, box[5] + dzMax)) + 1,
 		};
 	}
 

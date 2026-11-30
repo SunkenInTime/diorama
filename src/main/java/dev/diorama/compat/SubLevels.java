@@ -47,15 +47,22 @@ public final class SubLevels {
 	private static Method renderPose;
 	private static @Nullable Method finalized;
 	private static Method plotSize;
+	private static @Nullable Method sideLength;
+	private static @Nullable Method origin;
 	private static Method bounds;
 	private static final Method[] CORNER = new Method[6];
 	private static Method transform;
 	/**
 	 * The last level asked about and its container, as the map asks for every chunk it's told of.
 	 * Both held weakly: the container holds its level, and neither should outlive the world.
-	 * {@code plotBits} turns a chunk coordinate into a plot's.
+	 * {@code plotBits} turns a chunk coordinate into a plot's; {@code originX}, {@code originZ}
+	 * and {@code side} let {@link #holds} test plot bounds without reflection when Sable exposes
+	 * them ({@code fastBounds}).
 	 */
-	private record Held(WeakReference<ClientLevel> level, WeakReference<Object> container, int plotBits) {
+	private record Held(
+		WeakReference<ClientLevel> level, WeakReference<Object> container, int plotBits,
+		boolean fastBounds, int originX, int originZ, int side
+	) {
 	}
 
 	private static @Nullable Held held;
@@ -88,6 +95,13 @@ public final class SubLevels {
 					finalized = null;
 				}
 				plotSize = containers.getMethod("getLogPlotSize");
+				try {
+					sideLength = containers.getMethod("getLogSideLength");
+					origin = containers.getMethod("getOrigin");
+				} catch (NoSuchMethodException e) {
+					sideLength = null;
+					origin = null;
+				}
 				bounds = plot.getReturnType().getMethod("getBoundingBox");
 				String[] corners = {"minX", "minY", "minZ", "maxX", "maxY", "maxZ"};
 				for (int i = 0; i < 6; i++) {
@@ -118,20 +132,38 @@ public final class SubLevels {
 		}
 	}
 
-	private static @Nullable Object container(ClientLevel level) throws ReflectiveOperationException {
+	private static @Nullable Held held(ClientLevel level) throws ReflectiveOperationException {
 		Held last = held;
-		if (last != null && last.level.get() == level) {
-			Object container = last.container.get();
-			if (container != null) {
-				return container;
-			}
+		if (last != null && last.level.get() == level && last.container.get() != null) {
+			return last;
 		}
 		Object container = getContainer.invoke(null, level);
-		if (container != null) {
-			held = new Held(new WeakReference<>(level), new WeakReference<>(container), (int) plotSize.invoke(container));
-			EDITS.clear();
+		if (container == null) {
+			return null;
 		}
-		return container;
+		int bits = (int) plotSize.invoke(container);
+		boolean fast = false;
+		int ox = 0;
+		int oz = 0;
+		int side = 0;
+		if (sideLength != null && origin != null) {
+			int logSide = (int) sideLength.invoke(container);
+			if (logSide >= 0 && logSide < 31 && origin.invoke(container) instanceof org.joml.Vector2i o) {
+				ox = o.x;
+				oz = o.y;
+				side = 1 << logSide;
+				fast = true;
+			}
+		}
+		Held next = new Held(new WeakReference<>(level), new WeakReference<>(container), bits, fast, ox, oz, side);
+		held = next;
+		EDITS.clear();
+		return next;
+	}
+
+	private static @Nullable Object container(ClientLevel level) throws ReflectiveOperationException {
+		Held h = held(level);
+		return h == null ? null : h.container.get();
 	}
 
 	/**
@@ -143,7 +175,16 @@ public final class SubLevels {
 			return false;
 		}
 		try {
-			Object container = container(level);
+			Held h = held(level);
+			if (h == null) {
+				return false;
+			}
+			if (h.fastBounds) {
+				int px = (chunkX >> h.plotBits) - h.originX;
+				int pz = (chunkZ >> h.plotBits) - h.originZ;
+				return px >= 0 && px < h.side && pz >= 0 && pz < h.side;
+			}
+			Object container = h.container.get();
 			return container != null && (boolean) inBounds.invoke(container, chunkX, chunkZ);
 		} catch (LinkageError e) {
 			fail(e);

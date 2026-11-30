@@ -843,6 +843,15 @@ public final class MapLevel implements ChunkSource {
 
 	/** The surfaces of the {@code layer} tiles under map pixels (pu0, pv0) to (pu1, pv1); see {@link #surface}. Render thread. */
 	public SurfaceArea surfaces(int layer, int pu0, int pv0, int pu1, int pv1) {
+		return this.surfaces(layer, pu0, pv0, pu1, pv1, 0, 0);
+	}
+
+	/**
+	 * Like {@link #surfaces(int, int, int, int, int)}, but when a tile has to bake a fresh surface
+	 * it also pads the baked region by {@code padU, padV} pixels in the direction a fast craft is
+	 * travelling so the surface still covers the craft once the worker finishes.
+	 */
+	public SurfaceArea surfaces(int layer, int pu0, int pv0, int pu1, int pv1, int padU, int padV) {
 		int size = Projection.TILE_PIXELS;
 		int tu0 = Math.floorDiv(pu0, size);
 		int tv0 = Math.floorDiv(pv0, size);
@@ -850,17 +859,49 @@ public final class MapLevel implements ChunkSource {
 		int columns = Math.max(0, Math.floorDiv(pu1 - 1, size) - tu0 + 1);
 		int rows = Math.max(0, Math.floorDiv(pv1 - 1, size) - tv0 + 1);
 		TileSurface[] tiles = new TileSurface[columns * rows];
+		boolean incomplete = false;
 		for (int row = 0; row < rows; row++) {
 			for (int column = 0; column < columns; column++) {
 				int minPu = (tu0 + column) * size;
 				int minPv = (tv0 + row) * size;
-				tiles[row * columns + column] = this.surface(
-					new TileKey(layer, tu0 + column, tv0 + row, 0),
-					Math.max(pu0 - minPu, 0), Math.max(pv0 - minPv, 0), Math.min(pu1 - minPu, size), Math.min(pv1 - minPv, size)
-				);
+				int x0 = Math.max(pu0 - minPu, 0);
+				int y0 = Math.max(pv0 - minPv, 0);
+				int x1 = Math.min(pu1 - minPu, size);
+				int y1 = Math.min(pv1 - minPv, size);
+				TileKey key = new TileKey(layer, tu0 + column, tv0 + row, 0);
+				TileSurface surface = this.surface(key, x0, y0, x1, y1, padU, padV);
+				tiles[row * columns + column] = surface;
+				if ((surface == null || !surface.covers(x0, y0, x1, y1)) && !this.roofless() && this.tiles.containsKey(key)) {
+					incomplete = true;
+				}
 			}
 		}
-		return new SurfaceArea(tu0, tv0, columns, rows, tiles);
+		// Warm adjacent tiles along a fast craft's path so crossing a tile border doesn't stall on a cold tile.
+		if ((padU != 0 || padV != 0) && !this.roofless()) {
+			int epu0 = pu0 + Math.min(0, padU);
+			int epv0 = pv0 + Math.min(0, padV);
+			int epu1 = pu1 + Math.max(0, padU);
+			int epv1 = pv1 + Math.max(0, padV);
+			int etu0 = Math.floorDiv(epu0, size);
+			int etv0 = Math.floorDiv(epv0, size);
+			int etu1 = Math.floorDiv(epu1 - 1, size);
+			int etv1 = Math.floorDiv(epv1 - 1, size);
+			for (int tv = etv0; tv <= etv1; tv++) {
+				for (int tu = etu0; tu <= etu1; tu++) {
+					if (tu >= tu0 && tu < tu0 + columns && tv >= tv0 && tv < tv0 + rows) {
+						continue;
+					}
+					int minPu = tu * size;
+					int minPv = tv * size;
+					this.surface(
+						new TileKey(layer, tu, tv, 0),
+						Math.max(epu0 - minPu, 0), Math.max(epv0 - minPv, 0), Math.min(epu1 - minPu, size), Math.min(epv1 - minPv, size),
+						0, 0
+					);
+				}
+			}
+		}
+		return new SurfaceArea(tu0, tv0, columns, rows, tiles, incomplete);
 	}
 
 	/**
@@ -870,7 +911,7 @@ public final class MapLevel implements ChunkSource {
 	 * change. Until a new one is ready the last one stands in; null before the first, and for
 	 * tiles that have none (overviews, under a roof). Render thread.
 	 */
-	private @Nullable TileSurface surface(TileKey key, int x0, int y0, int x1, int y1) {
+	private @Nullable TileSurface surface(TileKey key, int x0, int y0, int x1, int y1, int padU, int padV) {
 		MapTile tile = this.tiles.get(key);
 		if (tile == null || key.lod() != 0 || this.roofless()) {
 			return null;
@@ -904,10 +945,10 @@ public final class MapLevel implements ChunkSource {
 			boolean fog = this.fogOfWar;
 			int size = Projection.TILE_PIXELS;
 			int edge = TileImage.BLOCK;
-			int ax0 = Math.max(0, Math.floorDiv(wanted[0], edge) * edge - edge);
-			int ay0 = Math.max(0, Math.floorDiv(wanted[1], edge) * edge - edge);
-			int ax1 = Math.min(size, (Math.floorDiv(wanted[2] - 1, edge) + 2) * edge);
-			int ay1 = Math.min(size, (Math.floorDiv(wanted[3] - 1, edge) + 2) * edge);
+			int ax0 = Math.max(0, Math.floorDiv(wanted[0] + Math.min(0, padU), edge) * edge - edge);
+			int ay0 = Math.max(0, Math.floorDiv(wanted[1] + Math.min(0, padV), edge) * edge - edge);
+			int ax1 = Math.min(size, (Math.floorDiv(wanted[2] + Math.max(0, padU) - 1, edge) + 2) * edge);
+			int ay1 = Math.min(size, (Math.floorDiv(wanted[3] + Math.max(0, padV) - 1, edge) + 2) * edge);
 			tile.surfaceStarted = now;
 			tile.surfacePendingArea = new int[] {ax0, ay0, ax1, ay1};
 			tile.surfacePending = CompletableFuture.supplyAsync(() -> {

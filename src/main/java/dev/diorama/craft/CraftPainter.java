@@ -48,12 +48,29 @@ import org.jspecify.annotations.Nullable;
 final class CraftPainter {
 	/** How far (map units) the image may miss the craft's corners before it bakes again: half a pixel, as its shadow does. */
 	private static final double REBAKE_MISS = 0.5 / Projection.PIXELS_PER_UNIT;
+	/** Looser turn tolerance while a craft is moving fast, so turbulence on a plane doesn't thrash bakes. */
+	private static final double FAST_REBAKE_MISS = 1.5 / Projection.PIXELS_PER_UNIT;
+	/** Blocks per tick past which a craft counts as flying or cruising fast (10 blocks/s). */
+	private static final double FAST_SPEED = 0.5;
 	/** Blocks a craft climbs or sinks before it bakes again, for the style's shading with height. */
 	private static final double REBAKE_CLIMB = 4;
+	/** Fewest nanoseconds between re-baking a turning craft's image, and longer while moving fast. */
+	private static final long IMAGE_GAP = 100_000_000;
+	private static final long FAST_IMAGE_GAP = 150_000_000;
 	/** Blocks a craft moves before its shadow is made again: half a pixel. */
 	private static final double SHADOW_STEP = 0.5 / Projection.PIXELS_PER_UNIT;
 	/** Fewest nanoseconds between remaking a shadow: a craft only moves on the server's ticks. */
 	private static final long SHADOW_GAP = 50_000_000;
+	/** Fewest nanoseconds between remaking a fast-moving craft's shadow: it slides smoothly in between. */
+	private static final long FAST_SHADOW_GAP = 300_000_000;
+	/** Max nanoseconds to wait on an incomplete tile surface before falling back to casting with what's ready. */
+	private static final long SHADOW_WAIT_MAX = 100_000_000;
+	/** Blocks a shadow may slide before scheduling a replacement, and the hard cap before hiding it. */
+	private static final double SHADOW_REBAKE_SLIDE = 12;
+	private static final double MAX_SHADOW_SLIDE = 40;
+	/** Max map pixels (or blocks of camera depth) a sun mask may be reused after the craft moves. */
+	private static final int MAX_SUN_SHIFT = 8 * Projection.PIXELS_PER_UNIT;
+	private static final double MAX_SUN_DEPTH = 8;
 	/** Time a craft's image or shadow waits for each unit of time the last one took: at most a fifth of the baker thread each. */
 	private static final long IDLE_PER_WORK = 4;
 	/** Nanoseconds a craft keeps the area its shadow may cover before looking at the ground again. */
@@ -62,6 +79,9 @@ final class CraftPainter {
 	private static final double AREA_MOVE = 1;
 	/** Nanoseconds a frame may spend on new textures; what doesn't fit waits for the next frame. */
 	private static final long UPLOAD_NANOS = 1_500_000;
+	/** Fewest nanoseconds between re-checking an unoccluded cut (20 Hz) or an active cut (60 Hz). */
+	private static final long CUT_GAP = 50_000_000;
+	private static final long CUT_ACTIVE_GAP = 16_000_000;
 	/** Nanoseconds a cut of the same image may go out of date when a frame has no time for it. */
 	private static final long CUT_KEPT = 250_000_000;
 	/** How much nearer (blocks) one craft's pixel must be to hide another's: less than a block's depth. */
@@ -211,9 +231,15 @@ final class CraftPainter {
 					under.add(drawn.get(j));
 				}
 			}
-			boolean ground = !surface || this.mayBeCovered(d.craft());
+			boolean ground = !surface || this.mayBeCovered(d);
 			SunMask sun = surface ? this.sunMask(d) : null;
-			MapTexture texture = under.isEmpty() && !ground && sun == null ? d.craft().texture : this.cut(d, under, ground, sun, layer);
+			MapTexture texture;
+			if (under.isEmpty() && !ground && sun == null) {
+				d.craft().cutFor = null;
+				texture = d.craft().texture;
+			} else {
+				texture = this.cut(d, under, ground, sun, layer);
+			}
 			quad(canvas, circle, view, texture, sampling, d.place(), d.image().width(), d.image().height(), d.image().edge(), tint);
 		}
 		graphics.disableScissor();
@@ -269,6 +295,19 @@ final class CraftPainter {
 	 * sit, or the ground under them change. The craft's own texture when nothing covers it.
 	 */
 	private MapTexture cut(Drawn d, List<Drawn> under, boolean ground, @Nullable SunMask sun, int layer) {
+		Craft craft = d.craft();
+		long now = System.nanoTime();
+		// Keep a fresh cut of the same image, layer, ground state, and occluder set before asking
+		// the map for ground surfaces: 20 Hz while unoccluded, 60 Hz while actively cut, and bypass
+		// immediately if ground occlusion toggles or any overlapping craft enters, leaves, or changes.
+		boolean sameImage = craft.cutLayer == layer && craft.cutGround == ground && craft.cutUnder == under.size()
+			&& craft.cutFor instanceof List<?> old && old.get(0) == d.image() && java.util.Objects.equals(old.get(1), sun)
+			&& sameOccluders(old, under);
+		long cutGap = craft.cut == null && under.isEmpty() ? CUT_GAP : CUT_ACTIVE_GAP;
+		if (sameImage && (now - craft.cutAt < cutGap
+			|| now >= this.uploadsUntil && now - craft.cutAt < CUT_KEPT && sameCutOffsets((List<?>) craft.cutFor, d, under, ground && craft.cut != null))) {
+			return craft.cut != null ? craft.cut : craft.texture;
+		}
 		List<Object> key = new ArrayList<>();
 		key.add(d.image());
 		key.add(sun);
@@ -287,33 +326,38 @@ final class CraftPainter {
 			key.add(Math.round(d.depth() * 16));
 			key.add(Arrays.asList(surfaces.tiles()));
 		}
-		Craft craft = d.craft();
 		if (key.equals(craft.cutFor)) {
-			return craft.cut != null ? craft.cut : craft.texture;
-		}
-		// A rotor's overlap with its hull changes constantly, and a slightly old cut can't be seen.
-		long now = System.nanoTime();
-		if (now >= this.uploadsUntil && now - craft.cutAt < CUT_KEPT && craft.cutFor instanceof List<?> old && old.get(0) == d.image()) {
+			craft.cutAt = now;
+			craft.cutUnder = under.size();
+			craft.cutGround = ground;
 			return craft.cut != null ? craft.cut : craft.texture;
 		}
 		craft.cutAt = now;
+		craft.cutLayer = layer;
+		craft.cutUnder = under.size();
+		craft.cutGround = ground;
 		craft.cutFor = key;
 		CraftBaker.Image image = d.image();
 		int edge = image.edge();
 		int width = image.width();
-		int[] pixels = image.mips()[0].clone();
-		int hidden = 0;
+		int[] source = image.mips()[0];
+		// Clone lazily on the first changed pixel, so a craft near a cliff that isn't actually
+		// covered allocates nothing.
+		int[] pixels = null;
 		if (sun != null) {
 			for (int i = sun.shaded().nextSetBit(0); i >= 0; i = sun.shaded().nextSetBit(i + 1)) {
 				int at = i / width * edge + i % width;
-				if (pixels[at] != 0) {
-					pixels[at] = pixels[at] & 0xFF000000 | image.sunless()[i] & 0xFFFFFF;
-					hidden++;
+				int pixel = pixels == null ? source[at] : pixels[at];
+				if (pixel != 0) {
+					if (pixels == null) {
+						pixels = source.clone();
+					}
+					pixels[at] = pixel & 0xFF000000 | image.sunless()[i] & 0xFFFFFF;
 				}
 			}
 		}
 		if (layer != TileKey.SURFACE) {
-			hidden += underground(d, pixels, layer);
+			pixels = underground(d, source, pixels, layer);
 		}
 		for (Drawn u : under) {
 			CraftBaker.Image other = u.image();
@@ -323,23 +367,26 @@ final class CraftPainter {
 			for (int y = Math.max(0, -dy); y < Math.min(image.height(), other.height() - dy); y++) {
 				for (int x = Math.max(0, -dx); x < Math.min(width, other.width() - dx); x++) {
 					int i = y * edge + x;
+					int pixel = pixels == null ? source[i] : pixels[i];
 					float there = other.depth()[(y + dy) * other.width() + x + dx];
-					if (pixels[i] == 0 || Float.isNaN(there)) {
+					if (pixel == 0 || Float.isNaN(there)) {
 						continue;
 					}
 					float here = image.depth()[y * width + x];
 					// A pixel with no solid hit (only glass or plants) is behind anything solid.
 					if (Float.isNaN(here) || there + shift < here - HIDES) {
+						if (pixels == null) {
+							pixels = source.clone();
+						}
 						pixels[i] = 0;
-						hidden++;
 					}
 				}
 			}
 		}
 		if (surfaces != null) {
-			hidden += hideBehindGround(d, pixels, surfaces);
+			pixels = hideBehindGround(d, source, pixels, surfaces);
 		}
-		if (hidden == 0) {
+		if (pixels == null) {
 			if (craft.cut != null) {
 				craft.cut.close();
 				craft.cut = null;
@@ -351,31 +398,74 @@ final class CraftPainter {
 		return craft.cut;
 	}
 
-	/** On a cave slice: takes the sun out of the craft and cuts away what stands above the slice. Returns how many pixels it changed. */
-	private static int underground(Drawn d, int[] pixels, int layer) {
+	/** On a cave slice: takes the sun out of the craft and cuts away what stands above the slice. */
+	private static int @Nullable [] underground(Drawn d, int[] source, int @Nullable [] pixels, int layer) {
 		CraftBaker.Image image = d.image();
 		double sin = Projection.sin();
 		double cos = Projection.cos();
-		int changed = 0;
 		for (int y = 0; y < image.height(); y++) {
 			double v = (d.pv0() + y + 0.5) / Projection.PIXELS_PER_UNIT;
 			for (int x = 0; x < image.width(); x++) {
 				int i = y * image.edge() + x;
 				int at = y * image.width() + x;
+				int pixel = pixels == null ? source[i] : pixels[i];
 				float depth = image.depth()[at];
-				if (pixels[i] == 0 || Float.isNaN(depth)) {
+				if (pixel == 0 || Float.isNaN(depth)) {
 					continue;
 				}
+				if (pixels == null) {
+					pixels = source.clone();
+				}
 				double worldY = -v * cos - (d.depth() + depth) * sin;
-				pixels[i] = worldY > layer ? 0 : pixels[i] & 0xFF000000 | image.sunless()[at] & 0xFFFFFF;
-				changed++;
+				pixels[i] = worldY > layer ? 0 : pixel & 0xFF000000 | image.sunless()[at] & 0xFFFFFF;
 			}
 		}
-		return changed;
+		return pixels;
 	}
 
 	/** Which pixels of an image, width first, the world's blocks shade from the sun. */
-	record SunMask(int width, int height, java.util.BitSet shaded) {
+	private static boolean sameOccluders(List<?> oldKey, List<Drawn> under) {
+		for (int i = 0; i < under.size(); i++) {
+			int idx = 2 + i * 4;
+			if (idx + 3 >= oldKey.size() || oldKey.get(idx) != under.get(i).image()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean sameCutOffsets(List<?> oldKey, Drawn d, List<Drawn> under, boolean checkGroundPos) {
+		for (int i = 0; i < under.size(); i++) {
+			int idx = 2 + i * 4;
+			Drawn u = under.get(i);
+			if (!(oldKey.get(idx + 1) instanceof Integer oldDu) || !(oldKey.get(idx + 2) instanceof Integer oldDv)
+				|| !(oldKey.get(idx + 3) instanceof Long oldDepth)) {
+				return false;
+			}
+			if (Math.abs((d.pu0() - u.pu0()) - oldDu) > 2
+				|| Math.abs((d.pv0() - u.pv0()) - oldDv) > 2
+				|| Math.abs(Math.round((u.depth() - d.depth()) * 16) - oldDepth) > 8) {
+				return false;
+			}
+		}
+		if (checkGroundPos) {
+			int base = 2 + under.size() * 4;
+			if (base + 3 >= oldKey.size()
+				|| !(oldKey.get(base + 1) instanceof Integer oldPu)
+				|| !(oldKey.get(base + 2) instanceof Integer oldPv)
+				|| !(oldKey.get(base + 3) instanceof Long oldDepth)) {
+				return false;
+			}
+			if (Math.abs(d.pu0() - oldPu) > 2
+				|| Math.abs(d.pv0() - oldPv) > 2
+				|| Math.abs(Math.round(d.depth() * 16) - oldDepth) > 8) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	record SunMask(CraftBaker.Image image, int pu0, int pv0, double depth, java.util.BitSet shaded) {
 	}
 
 	/**
@@ -389,63 +479,142 @@ final class CraftPainter {
 			craft.sunPending = null;
 		}
 		CraftBaker.Image image = d.image();
-		// The chunks whose blocks can shade it, as a snapshot is replaced when its blocks change.
-		List<Object> key = new ArrayList<>(List.of(image, d.pu0(), d.pv0(), Math.round(d.depth() * 16)));
-		int[] box = craft.box(craft.framePose);
-		for (int cx = box[0] - TileBaker.SHADOW_REACH_X >> 4; cx <= box[3] + TileBaker.SHADOW_REACH_X >> 4; cx++) {
-			for (int cz = box[2] - TileBaker.SHADOW_REACH_Z >> 4; cz <= box[5] + TileBaker.SHADOW_REACH_Z >> 4; cz++) {
-				key.add(System.identityHashCode(this.map.chunk(cx, cz)));
-			}
+		double[] bounds = drawnBox(d);
+		int minX = (int) Math.floor(bounds[0]);
+		int minY = (int) Math.floor(bounds[1]);
+		int minZ = (int) Math.floor(bounds[2]);
+		int maxX = (int) Math.floor(bounds[3]);
+		int maxZ = (int) Math.floor(bounds[5]);
+		// The sun is above the horizon, so nothing below the craft's lowest block can shade it.
+		if (minY >= this.map.topY()) {
+			craft.sunMask = null;
+			craft.sunFor = null;
+			return null;
 		}
+		SunMask current = craft.sunMask;
+		boolean usable = current != null && current.image() == image
+			&& Math.abs(d.pu0() - current.pu0()) + Math.abs(d.pv0() - current.pv0()) <= MAX_SUN_SHIFT
+			&& Math.abs(d.depth() - current.depth()) <= MAX_SUN_DEPTH;
 		long nanos = System.nanoTime();
+		// Drop shade promptly while shaded or after a large jump; throttle chunk scans in clear sky.
+		long sunGap = current == null && craft.speed >= FAST_SPEED ? FAST_SHADOW_GAP : SHADOW_GAP;
 		BlockLooks looks = BlockLooks.get();
-		if (craft.sunPending == null && looks != null && !key.equals(craft.sunFor) && nanos - craft.sunAt >= Math.max(SHADOW_GAP, craft.sunCost * IDLE_PER_WORK)) {
-			craft.sunFor = key;
-			craft.sunAt = nanos;
-			int pu0 = d.pu0();
-			int pv0 = d.pv0();
-			double depth0 = d.depth();
-			craft.sunPending = later(() -> {
-				long start = System.nanoTime();
-				TileBaker baker = TileBaker.forSunChecks(this.map, looks, pu0, pv0, pu0 + image.width(), pv0 + image.height());
-				int ppu = Projection.PIXELS_PER_UNIT;
-				double sin = Projection.sin();
-				double cos = Projection.cos();
-				java.util.BitSet shaded = new java.util.BitSet();
-				for (int y = 0; y < image.height(); y++) {
-					double v = (pv0 + y + 0.5) / ppu;
-					for (int x = 0; x < image.width(); x++) {
-						int i = y * image.width() + x;
-						float depth = image.depth()[i];
-						if (Float.isNaN(depth)) {
-							continue;
-						}
-						double world = depth0 + depth;
-						if (baker.sunBlocked((pu0 + x + 0.5) / ppu, -v * cos - world * sin, v * sin - world * cos)) {
-							shaded.set(i);
-						}
+		if (craft.sunPending == null && looks != null && (craft.sunFor == null || nanos - craft.sunAt >= Math.max(sunGap, craft.sunCost * IDLE_PER_WORK))) {
+			boolean anyAbove = false;
+			int cx0 = minX - TileBaker.SHADOW_REACH_X >> 4;
+			int cx1 = maxX + TileBaker.SHADOW_REACH_X >> 4;
+			int cz0 = minZ - TileBaker.SHADOW_REACH_Z >> 4;
+			int cz1 = maxZ + TileBaker.SHADOW_REACH_Z >> 4;
+			for (int cx = cx0; cx <= cx1 && !anyAbove; cx++) {
+				for (int cz = cz0; cz <= cz1; cz++) {
+					ChunkSnapshot chunk = this.map.chunk(cx, cz);
+					if (chunk != null && chunk.maxY >= minY) {
+						anyAbove = true;
+						break;
 					}
 				}
-				craft.sunCost = System.nanoTime() - start;
-				return shaded.isEmpty() ? null : new SunMask(image.width(), image.height(), shaded);
-			}, "work out what shades a craft");
+			}
+			if (!anyAbove) {
+				craft.sunMask = null;
+				craft.sunFor = List.of();
+				craft.sunAt = nanos;
+				return null;
+			}
+			// The chunks whose blocks can shade it, as a snapshot is replaced when its blocks change.
+			List<Object> key = new ArrayList<>(List.of(image, d.pu0(), d.pv0(), Math.round(d.depth() * 16)));
+			for (int cx = cx0; cx <= cx1; cx++) {
+				for (int cz = cz0; cz <= cz1; cz++) {
+					key.add(System.identityHashCode(this.map.chunk(cx, cz)));
+				}
+			}
+			craft.sunAt = nanos;
+			if (!key.equals(craft.sunFor)) {
+				craft.sunFor = key;
+				int pu0 = d.pu0();
+				int pv0 = d.pv0();
+				double depth0 = d.depth();
+				craft.sunPending = later(() -> {
+					long start = System.nanoTime();
+					TileBaker baker = TileBaker.forSunChecks(this.map, looks, pu0, pv0, pu0 + image.width(), pv0 + image.height());
+					int ppu = Projection.PIXELS_PER_UNIT;
+					double sin = Projection.sin();
+					double cos = Projection.cos();
+					java.util.BitSet shaded = new java.util.BitSet();
+					for (int y = 0; y < image.height(); y++) {
+						double v = (pv0 + y + 0.5) / ppu;
+						for (int x = 0; x < image.width(); x++) {
+							int i = y * image.width() + x;
+							float depth = image.depth()[i];
+							if (Float.isNaN(depth)) {
+								continue;
+							}
+							double world = depth0 + depth;
+							if (baker.sunBlocked((pu0 + x + 0.5) / ppu, -v * cos - world * sin, v * sin - world * cos)) {
+								shaded.set(i);
+							}
+						}
+					}
+					craft.sunCost = System.nanoTime() - start;
+					return shaded.isEmpty() ? null : new SunMask(image, pu0, pv0, depth0, shaded);
+				}, "work out what shades a craft");
+			}
 		}
-		SunMask mask = craft.sunMask;
-		return mask != null && mask.width() == image.width() && mask.height() == image.height() ? mask : null;
+		return usable ? current : null;
+	}
+
+	/** Union of the craft's current box and the drawn sprite's box (when baked from earlier blocks or bank angle). */
+	private static double[] drawnBox(Drawn d) {
+		Craft craft = d.craft();
+		CraftBlocks currentBlocks = craft.blocks.blocks();
+		double[] box = currentBlocks.box(craft.framePose);
+		double[] imgLinear = d.image().linear();
+		CraftBlocks bakedBlocks = craft.imageBlocks != null ? craft.imageBlocks : currentBlocks;
+		if (bakedBlocks != currentBlocks || !Arrays.equals(imgLinear, 0, 9, craft.framePose, 3, 12)) {
+			double[] center = craft.center(craft.framePose);
+			double[] bakedPose = new double[12];
+			System.arraycopy(imgLinear, 0, bakedPose, 3, 9);
+			double[] bakedCenter = Craft.center(bakedPose, bakedBlocks);
+			bakedPose[0] = center[0] - bakedCenter[0];
+			bakedPose[1] = center[1] - bakedCenter[1];
+			bakedPose[2] = center[2] - bakedCenter[2];
+			double[] bakedBox = bakedBlocks.box(bakedPose);
+			for (int i = 0; i < 3; i++) {
+				box[i] = Math.min(box[i], bakedBox[i]);
+				box[i + 3] = Math.max(box[i + 3], bakedBox[i + 3]);
+			}
+		}
+		return box;
 	}
 
 	/**
 	 * Whether any ground could stand between the camera and the craft: false when all of it is
 	 * above the ground there, as a tall windmill's sails are, and no pixel needs looking at. The
-	 * camera looks north and down, so what covers a craft stands south of it.
+	 * camera looks north and down, so what covers a craft stands south of it and rises with the
+	 * camera's slope.
 	 */
-	private boolean mayBeCovered(Craft craft) {
-		int[] box = craft.box(craft.framePose);
-		double run = Math.max(0, this.map.topY() - box[1]) * Projection.cos() / Projection.sin();
-		for (int cx = box[0] >> 4; cx <= box[3] >> 4; cx++) {
-			for (int cz = box[2] >> 4; cz <= (int) Math.floor(box[5] + run) >> 4; cz++) {
+	private boolean mayBeCovered(Drawn d) {
+		double[] box = drawnBox(d);
+		// Pad for pixel-center sampling and sprite placement rounding.
+		double floorY = box[1] - 2;
+		if (floorY >= this.map.topY()) {
+			return false;
+		}
+		int ppu = Projection.PIXELS_PER_UNIT;
+		double sin = Projection.sin();
+		double cos = Projection.cos();
+		double maxV = (double) (d.pv1() + 1) / ppu;
+		int cx0 = (int) Math.floor(Math.min(box[0], (double) d.pu0() / ppu) - 1) >> 4;
+		int cx1 = (int) Math.floor(Math.max(box[3], (double) d.pu1() / ppu) + 1) >> 4;
+		int cz0 = (int) Math.floor(box[2] - 1) >> 4;
+		int cz1 = (int) Math.floor((maxV + this.map.topY() * cos) / sin + 1) >> 4;
+		for (int cx = cx0; cx <= cx1; cx++) {
+			for (int cz = cz0; cz <= cz1; cz++) {
 				ChunkSnapshot chunk = this.map.chunk(cx, cz);
-				if (chunk != null && chunk.maxY >= box[1]) {
+				if (chunk == null) {
+					continue;
+				}
+				double rayY = ((cz << 4) * sin - maxV) / cos - 1;
+				if (chunk.maxY + 1 > Math.max(floorY, rayY)) {
 					return true;
 				}
 			}
@@ -455,26 +624,28 @@ final class CraftPainter {
 
 	/**
 	 * Cuts out the craft's pixels the ground the tiles show is nearer the camera than. Ground a
-	 * tile doesn't know yet hides nothing. Returns how many it cut.
+	 * tile doesn't know yet hides nothing.
 	 */
-	private static int hideBehindGround(Drawn d, int[] pixels, SurfaceArea ground) {
+	private static int @Nullable [] hideBehindGround(Drawn d, int[] source, int @Nullable [] pixels, SurfaceArea ground) {
 		CraftBaker.Image image = d.image();
-		int hidden = 0;
 		for (int y = 0; y < image.height(); y++) {
 			for (int x = 0; x < image.width(); x++) {
 				int i = y * image.edge() + x;
+				int pixel = pixels == null ? source[i] : pixels[i];
 				float depth = image.depth()[y * image.width() + x];
 				float near = ground.near(d.pu0() + x, d.pv0() + y);
-				if (pixels[i] == 0 || Float.isNaN(depth) || Float.isNaN(near)) {
+				if (pixel == 0 || Float.isNaN(depth) || Float.isNaN(near)) {
 					continue;
 				}
 				if (near < d.depth() + depth - GROUND_HIDES) {
+					if (pixels == null) {
+						pixels = source.clone();
+					}
 					pixels[i] = 0;
-					hidden++;
 				}
 			}
 		}
-		return hidden;
+		return pixels;
 	}
 
 	/** Runs a job on the baker thread; null where it fails. */
@@ -493,7 +664,9 @@ final class CraftPainter {
 			if (image != null) {
 				craft.texture = Craft.put(craft.texture, craft.image != null && craft.image.edge() == image.edge(), "diorama craft " + craft.id, image.edge(), image.mips());
 				craft.image = image;
+				craft.imageBlocks = craft.pendingBlocks;
 			}
+			craft.pendingBlocks = null;
 		}
 		if (craft.pending != null) {
 			return;
@@ -502,18 +675,22 @@ final class CraftPainter {
 		CraftBlocks b = inputs.blocks();
 		double[] linear = Arrays.copyOfRange(pose, 3, 12);
 		double y = pose[1];
+		boolean fast = craft.speed >= FAST_SPEED;
+		double miss = fast ? FAST_REBAKE_MISS : REBAKE_MISS;
+		long gap = fast ? FAST_IMAGE_GAP : IMAGE_GAP;
 		// Height shading changes too little over a few blocks to see.
 		boolean turned = image != null
-			? image.pitchSin() != Projection.sin() || Math.abs(craft.imageY - y) > REBAKE_CLIMB || stretched(image.linear(), linear, b)
+			? image.pitchSin() != Projection.sin() || Math.abs(craft.imageY - y) > REBAKE_CLIMB || stretched(image.linear(), linear, b, miss)
 			// Too big to bake at the last angle: it may fit at another.
-			: craft.triedLinear != null && stretched(craft.triedLinear, linear, b);
-		if (inputs.equals(craft.imageFrom) && (!turned || System.nanoTime() - craft.imageAt < craft.imageCost * IDLE_PER_WORK)) {
+			: craft.triedLinear != null && stretched(craft.triedLinear, linear, b, miss);
+		if (inputs.equals(craft.imageFrom) && (!turned || System.nanoTime() - craft.imageAt < Math.max(gap, craft.imageCost * IDLE_PER_WORK))) {
 			return;
 		}
 		craft.imageAt = System.nanoTime();
 		craft.imageFrom = inputs;
 		craft.imageY = y;
 		craft.triedLinear = linear;
+		craft.pendingBlocks = b;
 		craft.pending = later(() -> {
 			long start = System.nanoTime();
 			CraftBaker.Image baked = CraftBaker.bake(b, linear, y, inputs.looks(), inputs.style(), inputs.fast());
@@ -522,12 +699,12 @@ final class CraftPainter {
 		}, "draw a craft");
 	}
 
-	/** Whether turning from {@code from} to {@code to} moves any of the craft's corners far enough to show on the map. */
-	private static boolean stretched(double[] from, double[] to, CraftBlocks b) {
+	/** Whether turning from {@code from} to {@code to} moves any of the craft's corners past {@code miss} map units. */
+	private static boolean stretched(double[] from, double[] to, CraftBlocks b, double miss) {
 		double[] w = new double[4];
 		double missed = CraftBaker.warp(from, to, b.sizeX, b.sizeY, b.sizeZ, w);
 		double radius = 0.5 * Math.sqrt(b.sizeX * b.sizeX + b.sizeY * b.sizeY + b.sizeZ * b.sizeZ);
-		return missed + radius * (Math.abs(w[0] - 1) + Math.abs(w[1]) + Math.abs(w[2]) + Math.abs(w[3] - 1)) > REBAKE_MISS;
+		return missed + radius * (Math.abs(w[0] - 1) + Math.abs(w[1]) + Math.abs(w[2]) + Math.abs(w[3] - 1)) > miss;
 	}
 
 	/**
@@ -548,53 +725,115 @@ final class CraftPainter {
 			}
 		}
 		long nanos = System.nanoTime();
-		// By its middle, as a spinning rotor's corners move every frame while it stays put.
-		double[] middle = Craft.center(pose, inputs.blocks());
-		double[] was = craft.shadowAreaMiddle;
-		if (nanos - craft.shadowAreaAt > AREA_KEPT || was == null
-			|| Math.abs(was[0] - middle[0]) + Math.abs(was[1] - middle[1]) + Math.abs(was[2] - middle[2]) > AREA_MOVE) {
-			craft.shadowArea = this.shadowArea(inputs.blocks(), pose, inputs.style());
-			craft.shadowAreaMiddle = middle;
-			craft.shadowAreaAt = nanos;
-		}
-		int[] area = craft.shadowArea;
 		int ppu = Projection.PIXELS_PER_UNIT;
-		if (area == null || !inView(view, (double) area[0] / ppu, (double) area[1] / ppu, (double) area[2] / ppu, (double) area[3] / ppu)) {
-			return null;
+		double tan = Math.tan(Math.toRadians(inputs.style().sunElevation()));
+		CraftShadow.Image existing = craft.shadow;
+		double[] nowCenter = null;
+		double slideDx = 0;
+		double slideDz = 0;
+		double slideDist = 0;
+		if (existing != null && existing.mips() != null && craft.shadowTexture != null) {
+			nowCenter = craft.center(pose);
+			double[] thenCenter = craft.center(existing.pose());
+			double run = (nowCenter[1] - thenCenter[1]) / tan;
+			slideDx = nowCenter[0] - thenCenter[0] - TileBaker.SUN_AZIMUTH_X * run;
+			slideDz = nowCenter[2] - thenCenter[2] - TileBaker.SUN_AZIMUTH_Z * run;
+			slideDist = Math.hypot(slideDx, slideDz);
 		}
-		SurfaceArea ground = this.map.surfaces(TileKey.SURFACE, area[0], area[1], area[2], area[3]);
-		CraftShadow.Image shadow = craft.shadow;
-		CraftBlocks b = inputs.blocks();
-		double[] linear = Arrays.copyOfRange(pose, 3, 12);
-		boolean turned = shadow == null || !inputs.equals(craft.shadowFrom) || shadow.pitchSin() != Projection.sin()
-			|| shadow.silhouette() == null || CraftShadow.stale(shadow.silhouette(), linear, b);
-		boolean moved = turned || !shadow.ground().same(ground)
-			|| Math.abs(shadow.pose()[0] - pose[0]) + Math.abs(shadow.pose()[1] - pose[1]) + Math.abs(shadow.pose()[2] - pose[2]) > SHADOW_STEP;
-		if (moved && craft.shadowPending == null && nanos - craft.shadowAt >= Math.max(SHADOW_GAP, craft.shadowCost * IDLE_PER_WORK)) {
+		boolean hasUsable = existing != null && existing.mips() != null && craft.shadowTexture != null
+			&& craft.shadowVisible && slideDist <= SHADOW_REBAKE_SLIDE;
+		long shadowGap = !craft.shadowWaiting && hasUsable && craft.speed >= FAST_SPEED ? FAST_SHADOW_GAP : SHADOW_GAP;
+		// Surface-availability retries poll at SHADOW_GAP without multiplying by the previous cast cost.
+		long waitGap = craft.shadowWaiting ? SHADOW_GAP : Math.max(shadowGap, craft.shadowCost * IDLE_PER_WORK);
+		boolean canBake = craft.shadowPending == null
+			&& (craft.shadowAreaMiddle == null || nanos - craft.shadowAt >= waitGap);
+		if (canBake) {
+			// By its middle, as a spinning rotor's corners move every frame while it stays put.
+			double[] middle = nowCenter != null ? nowCenter : Craft.center(pose, inputs.blocks());
+			double[] was = craft.shadowAreaMiddle;
+			if (nanos - craft.shadowAreaAt > AREA_KEPT || was == null
+				|| Math.abs(was[0] - middle[0]) + Math.abs(was[1] - middle[1]) + Math.abs(was[2] - middle[2]) > AREA_MOVE) {
+				craft.shadowArea = this.shadowArea(inputs.blocks(), pose, inputs.style());
+				craft.shadowAreaMiddle = middle;
+				craft.shadowAreaAt = nanos;
+			}
+			int[] area = craft.shadowArea;
+			if (area == null) {
+				craft.shadow = null;
+				craft.shadowVisible = false;
+				craft.shadowWaiting = false;
+				craft.shadowAt = nanos;
+				return null;
+			}
+			if (!inView(view, (double) area[0] / ppu, (double) area[1] / ppu, (double) area[2] / ppu, (double) area[3] / ppu)) {
+				craft.shadowVisible = false;
+				craft.shadowWaiting = false;
+				craft.shadowAt = nanos;
+				return null;
+			}
+			craft.shadowVisible = true;
+			int padU = 0;
+			int padV = 0;
+			if (craft.speed >= FAST_SPEED) {
+				Facing facing = Projection.facing();
+				double stepRun = craft.vy / tan;
+				double su = facing.x(craft.vx, craft.vz) - TileBaker.SUN_AZIMUTH_X * stepRun;
+				double sz = facing.z(craft.vx, craft.vz) - TileBaker.SUN_AZIMUTH_Z * stepRun;
+				padU = Math.max(-128, Math.min(128, (int) Math.round(su * 4 * ppu)));
+				padV = Math.max(-128, Math.min(128, (int) Math.round(sz * Projection.sin() * 4 * ppu)));
+			}
+			SurfaceArea ground = this.map.surfaces(TileKey.SURFACE, area[0], area[1], area[2], area[3], padU, padV);
+			boolean deferForSurface = ground.incomplete();
+			if (deferForSurface) {
+				if (!craft.shadowWaiting) {
+					craft.shadowWaiting = true;
+					craft.shadowWaitSince = nanos;
+				} else if (nanos - craft.shadowWaitSince >= SHADOW_WAIT_MAX) {
+					// Never starve a fast craft forever if a surface worker lags: cast with what's ready,
+					// and clear shadowWaiting so subsequent casts still respect IDLE_PER_WORK.
+					craft.shadowWaiting = false;
+					deferForSurface = false;
+				}
+			} else {
+				craft.shadowWaiting = false;
+			}
 			craft.shadowAt = nanos;
-			// The craft as the sun sees it only changes when it turns.
-			CraftShadow.Silhouette kept = turned ? null : shadow.silhouette();
-			double[] at = pose.clone();
-			craft.shadowFrom = inputs;
-			craft.shadowPending = later(() -> {
-				long start = System.nanoTime();
-				CraftShadow.Silhouette silhouette = kept != null ? kept : CraftShadow.silhouette(b, linear, inputs.looks(), inputs.style());
-				CraftShadow.Image cast = CraftShadow.cast(silhouette, at, area[0], area[1], area[2] - area[0], area[3] - area[1], ground);
-				craft.shadowCost = System.nanoTime() - start;
-				return cast;
-			}, "make a craft's shadow");
+			if (!deferForSurface) {
+				CraftShadow.Image shadow = craft.shadow;
+				CraftBlocks b = inputs.blocks();
+				double[] linear = Arrays.copyOfRange(pose, 3, 12);
+				boolean turned = shadow == null || !inputs.equals(craft.shadowFrom) || shadow.pitchSin() != Projection.sin()
+					|| shadow.silhouette() == null || CraftShadow.stale(shadow.silhouette(), linear, b);
+				boolean moved = turned || !shadow.ground().same(ground)
+					|| Math.abs(shadow.pose()[0] - pose[0]) + Math.abs(shadow.pose()[1] - pose[1]) + Math.abs(shadow.pose()[2] - pose[2]) > SHADOW_STEP;
+				if (moved) {
+					// The craft as the sun sees it only changes when it turns.
+					CraftShadow.Silhouette kept = turned ? null : shadow.silhouette();
+					double[] at = pose.clone();
+					craft.shadowFrom = inputs;
+					craft.shadowPending = later(() -> {
+						long start = System.nanoTime();
+						CraftShadow.Silhouette silhouette = kept != null ? kept : CraftShadow.silhouette(b, linear, inputs.looks(), inputs.style());
+						CraftShadow.Image cast = CraftShadow.cast(silhouette, at, area[0], area[1], area[2] - area[0], area[3] - area[1], ground);
+						craft.shadowCost = System.nanoTime() - start;
+						return cast;
+					}, "make a craft's shadow");
+				}
+			}
 		}
-		if (shadow == null || shadow.mips() == null || craft.shadowTexture == null) {
+		CraftShadow.Image shadow = craft.shadow;
+		if (!craft.shadowVisible || shadow == null || shadow.mips() == null || craft.shadowTexture == null) {
 			return null;
 		}
 		// Moved since it was made: it slides across the ground with the craft, and away from the
 		// sun as it climbs, until the next one is ready.
-		double[] now = craft.center(pose);
-		double[] then = craft.center(shadow.pose());
-		double run = (now[1] - then[1]) / Math.tan(Math.toRadians(inputs.style().sunElevation()));
-		double dx = now[0] - then[0] - TileBaker.SUN_AZIMUTH_X * run;
-		double dz = now[2] - then[2] - TileBaker.SUN_AZIMUTH_Z * run;
-		return new Shade(craft, (double) shadow.pu0() / ppu + dx, (double) shadow.pv0() / ppu + dz * Projection.sin());
+		if (slideDist > MAX_SHADOW_SLIDE) {
+			return null;
+		}
+		double u0 = (double) shadow.pu0() / ppu + slideDx;
+		double v0 = (double) shadow.pv0() / ppu + slideDz * Projection.sin();
+		return inView(view, u0, v0, u0 + (double) shadow.width() / ppu, v0 + (double) shadow.height() / ppu)
+			? new Shade(craft, u0, v0) : null;
 	}
 
 	/**
@@ -608,36 +847,61 @@ final class CraftPainter {
 		if (middle == Integer.MIN_VALUE) {
 			return null;
 		}
-		int[] reach = CraftShadow.reach(blocks, pose, middle, style);
+		int topCeil = (int) Math.ceil(blocks.box(pose)[4]);
+		int[] broad = CraftShadow.reach(blocks, pose, middle, topCeil, style);
+		int maxGround = this.maxChunkTop(broad, middle);
+		int highest = Math.min(topCeil, maxGround);
+		int[] reach = CraftShadow.reach(blocks, pose, middle, highest, style);
+		if (reach == null) {
+			return null;
+		}
 		int lowest = middle;
 		for (int z = reach[1]; z <= reach[3]; z += 2) {
 			for (int x = reach[0]; x <= reach[2]; x += 2) {
-				int top = this.surface(x, z);
-				if (top != Integer.MIN_VALUE) {
-					lowest = Math.min(lowest, top);
+				int s = this.surface(x, z);
+				if (s != Integer.MIN_VALUE) {
+					lowest = Math.min(lowest, s);
 				}
 			}
 		}
 		if (lowest < middle) {
-			reach = CraftShadow.reach(blocks, pose, lowest, style);
+			reach = CraftShadow.reach(blocks, pose, lowest, highest, style);
+			int expandedMax = this.maxChunkTop(reach, maxGround);
+			if (expandedMax > maxGround) {
+				highest = Math.min(topCeil, expandedMax);
+				reach = CraftShadow.reach(blocks, pose, lowest, highest, style);
+			}
 		}
 		int ppu = Projection.PIXELS_PER_UNIT;
 		double sin = Projection.sin();
 		double cos = Projection.cos();
-		double top = blocks.box(pose)[4];
 		int[] area = {
 			reach[0] * ppu,
-			(int) Math.floor((reach[1] * sin - top * cos) * ppu),
+			(int) Math.floor((reach[1] * sin - highest * cos) * ppu),
 			(reach[2] + 1) * ppu,
 			(int) Math.ceil(((reach[3] + 1) * sin - lowest * cos) * ppu),
 		};
-		// The area runs from the craft's top down to the ground. A craft far enough under the ground
-		// the map shows (a mine lift, a drill in a cave) has its top below that, and the area comes
-		// out upside down: there's no ground there for its shadow.
+		// The area runs from the craft's shadowed ground down to its lowest point. A craft far
+		// enough under the ground the map shows (a mine lift, a drill in a cave) has its top below
+		// that, and the area comes out upside down: there's no ground there for its shadow.
 		if (area[3] <= area[1]) {
 			return null;
 		}
 		return area[2] - area[0] > CraftBaker.MAX_PIXELS || area[3] - area[1] > CraftBaker.MAX_PIXELS ? null : area;
+	}
+
+	/** Highest top-of-block Y among chunks overlapping {@code reach} ({x0, z0, x1, z1}), or at least {@code fallback}. */
+	private int maxChunkTop(int[] reach, int fallback) {
+		int best = fallback;
+		for (int cx = reach[0] >> 4; cx <= reach[2] >> 4; cx++) {
+			for (int cz = reach[1] >> 4; cz <= reach[3] >> 4; cz++) {
+				ChunkSnapshot chunk = this.map.chunk(cx, cz);
+				if (chunk != null && chunk.maxY != Integer.MIN_VALUE) {
+					best = Math.max(best, chunk.maxY + 1);
+				}
+			}
+		}
+		return best;
 	}
 
 	private int surface(int x, int z) {

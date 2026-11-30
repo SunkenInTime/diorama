@@ -297,6 +297,10 @@ public final class MapSession {
 		}
 		int cx = chunk.getPos().x();
 		int cz = chunk.getPos().z();
+		if (SubLevels.holds(level, cx, cz)) {
+			SubLevels.edited(cx, cz);
+			return;
+		}
 		session.schedule(cx, cz, LOAD_DELAY_MS, null);
 		// A neighbour snapshotted before this chunk loaded blended its tints along this edge against
 		// the game's fallback biome. Snapshot it again and re-bake that strip, as the game itself
@@ -384,7 +388,11 @@ public final class MapSession {
 			return;
 		}
 		if (SubLevels.holds(level, pos.getX() >> 4, pos.getZ() >> 4)) {
-			SubLevels.edited(pos.getX() >> 4, pos.getZ() >> 4);
+			// Only a copycat's data changes what the map draws of a ship; kinetic blocks and gauges
+			// send block-entity packets continuously and mustn't re-read the whole ship.
+			if (Copycats.isCopycat(level.getBlockEntity(pos))) {
+				SubLevels.edited(pos.getX() >> 4, pos.getZ() >> 4);
+			}
 			return;
 		}
 		ChunkSnapshot snapshot = current.map.worldChunk(pos.getX() >> 4, pos.getZ() >> 4);

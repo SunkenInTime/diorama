@@ -92,7 +92,9 @@ public final class Contraptions {
 		}
 		List<Body> bodies = new ArrayList<>();
 		for (Entity entity : level.entitiesForRendering()) {
-			if (!entityType.isInstance(entity) || entity.isRemoved()) {
+			// A contraption mounted on a Sable ship lives in that ship's far-off plot, not in the world.
+			if (!entityType.isInstance(entity) || entity.isRemoved()
+				|| SubLevels.holds(level, entity.getBlockX() >> 4, entity.getBlockZ() >> 4)) {
 				continue;
 			}
 			// A train's carriage goes by its train and its place in it, which Create tells the client
