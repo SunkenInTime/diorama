@@ -115,6 +115,12 @@ public final class ShareServer {
 		}
 	}
 
+	/** Whether a running dedicated server uses {@code InhabitedTime} to tell which chunks were visited. */
+	public static boolean tracksVisited() {
+		ShareServer share = running;
+		return share != null && share.settings.land() == ShareSettings.Land.VISITED;
+	}
+
 	/** Whether this server's settings turn the map off in a level's dimension. */
 	public static boolean mapOff(ServerLevel level) {
 		return locks(level.getServer()).mapOffDimensions().contains(level.dimension().identifier().toString());

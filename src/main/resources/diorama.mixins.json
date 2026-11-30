@@ -4,6 +4,7 @@
 	"compatibilityLevel": "JAVA_${java}",
 	"mixins": [
 		"BiomeManagerAccessor",
+		"ChunkAccessMixin",
 		"ChunkMapInvoker"
 	],
 	"client": [
