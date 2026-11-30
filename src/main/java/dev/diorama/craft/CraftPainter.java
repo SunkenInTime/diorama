@@ -479,9 +479,14 @@ final class CraftPainter {
 			craft.sunPending = null;
 		}
 		CraftBaker.Image image = d.image();
-		int[] box = craft.box(craft.framePose);
+		double[] bounds = drawnBox(d);
+		int minX = (int) Math.floor(bounds[0]);
+		int minY = (int) Math.floor(bounds[1]);
+		int minZ = (int) Math.floor(bounds[2]);
+		int maxX = (int) Math.floor(bounds[3]);
+		int maxZ = (int) Math.floor(bounds[5]);
 		// The sun is above the horizon, so nothing below the craft's lowest block can shade it.
-		if (box[1] >= this.map.topY()) {
+		if (minY >= this.map.topY()) {
 			craft.sunMask = null;
 			craft.sunFor = null;
 			return null;
@@ -496,14 +501,14 @@ final class CraftPainter {
 		BlockLooks looks = BlockLooks.get();
 		if (craft.sunPending == null && looks != null && (craft.sunFor == null || nanos - craft.sunAt >= Math.max(sunGap, craft.sunCost * IDLE_PER_WORK))) {
 			boolean anyAbove = false;
-			int cx0 = box[0] - TileBaker.SHADOW_REACH_X >> 4;
-			int cx1 = box[3] + TileBaker.SHADOW_REACH_X >> 4;
-			int cz0 = box[2] - TileBaker.SHADOW_REACH_Z >> 4;
-			int cz1 = box[5] + TileBaker.SHADOW_REACH_Z >> 4;
+			int cx0 = minX - TileBaker.SHADOW_REACH_X >> 4;
+			int cx1 = maxX + TileBaker.SHADOW_REACH_X >> 4;
+			int cz0 = minZ - TileBaker.SHADOW_REACH_Z >> 4;
+			int cz1 = maxZ + TileBaker.SHADOW_REACH_Z >> 4;
 			for (int cx = cx0; cx <= cx1 && !anyAbove; cx++) {
 				for (int cz = cz0; cz <= cz1; cz++) {
 					ChunkSnapshot chunk = this.map.chunk(cx, cz);
-					if (chunk != null && chunk.maxY >= box[1]) {
+					if (chunk != null && chunk.maxY >= minY) {
 						anyAbove = true;
 						break;
 					}
@@ -557,19 +562,11 @@ final class CraftPainter {
 		return usable ? current : null;
 	}
 
-	/**
-	 * Whether any ground could stand between the camera and the craft: false when all of it is
-	 * above the ground there, as a tall windmill's sails are, and no pixel needs looking at. The
-	 * camera looks north and down, so what covers a craft stands south of it and rises with the
-	 * camera's slope.
-	 */
-	private boolean mayBeCovered(Drawn d) {
+	/** Union of the craft's current box and the drawn sprite's box (when baked from earlier blocks or bank angle). */
+	private static double[] drawnBox(Drawn d) {
 		Craft craft = d.craft();
 		CraftBlocks currentBlocks = craft.blocks.blocks();
 		double[] box = currentBlocks.box(craft.framePose);
-		double minY = box[1];
-		double minZ = box[2];
-		// If the drawn sprite was baked from earlier blocks or an earlier bank angle, include its bounds too.
 		double[] imgLinear = d.image().linear();
 		CraftBlocks bakedBlocks = craft.imageBlocks != null ? craft.imageBlocks : currentBlocks;
 		if (bakedBlocks != currentBlocks || !Arrays.equals(imgLinear, 0, 9, craft.framePose, 3, 12)) {
@@ -581,11 +578,24 @@ final class CraftPainter {
 			bakedPose[1] = center[1] - bakedCenter[1];
 			bakedPose[2] = center[2] - bakedCenter[2];
 			double[] bakedBox = bakedBlocks.box(bakedPose);
-			minY = Math.min(minY, bakedBox[1]);
-			minZ = Math.min(minZ, bakedBox[2]);
+			for (int i = 0; i < 3; i++) {
+				box[i] = Math.min(box[i], bakedBox[i]);
+				box[i + 3] = Math.max(box[i + 3], bakedBox[i + 3]);
+			}
 		}
+		return box;
+	}
+
+	/**
+	 * Whether any ground could stand between the camera and the craft: false when all of it is
+	 * above the ground there, as a tall windmill's sails are, and no pixel needs looking at. The
+	 * camera looks north and down, so what covers a craft stands south of it and rises with the
+	 * camera's slope.
+	 */
+	private boolean mayBeCovered(Drawn d) {
+		double[] box = drawnBox(d);
 		// Pad for pixel-center sampling and sprite placement rounding.
-		double floorY = minY - 2;
+		double floorY = box[1] - 2;
 		if (floorY >= this.map.topY()) {
 			return false;
 		}
@@ -595,7 +605,7 @@ final class CraftPainter {
 		double maxV = (double) (d.pv1() + 1) / ppu;
 		int cx0 = (int) Math.floor(Math.min(box[0], (double) d.pu0() / ppu) - 1) >> 4;
 		int cx1 = (int) Math.floor(Math.max(box[3], (double) d.pu1() / ppu) + 1) >> 4;
-		int cz0 = (int) Math.floor(minZ - 1) >> 4;
+		int cz0 = (int) Math.floor(box[2] - 1) >> 4;
 		int cz1 = (int) Math.floor((maxV + this.map.topY() * cos) / sin + 1) >> 4;
 		for (int cx = cx0; cx <= cx1; cx++) {
 			for (int cz = cz0; cz <= cz1; cz++) {
