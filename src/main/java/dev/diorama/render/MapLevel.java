@@ -1086,6 +1086,13 @@ public final class MapLevel implements ChunkSource {
 		if (this.closed) {
 			return;
 		}
+		if (image.failed()) {
+			if (this.store != null && !this.savedOnly && !image.key().isCave() && image.key().lod() == 0) {
+				// Keep failed surface tiles unsaved so they retry and aren't handed off as Progress.LIVE.
+				this.unsaved.put(image.key(), System.currentTimeMillis());
+			}
+			return;
+		}
 		if (image.generation() != this.generation(image.key())) {
 			// Baked under old colours or the other cave mode; bake it again.
 			MapTile stale = this.tiles.remove(image.key());
@@ -1265,7 +1272,7 @@ public final class MapLevel implements ChunkSource {
 				logBakeTime(System.nanoTime() - start, System.nanoTime() - spots, blocks == null);
 			} catch (Throwable t) {
 				logFailed("Failed to bake tile {}", key, t);
-				this.finished.add(TileImage.partial(key, List.of()).withGeneration(generation));
+				this.finished.add(TileImage.failed(key).withGeneration(generation));
 			}
 		});
 	}
@@ -1320,12 +1327,12 @@ public final class MapLevel implements ChunkSource {
 						this.finished.add(image.withGeneration(generation));
 					} catch (Throwable t) {
 						logFailed("Failed to finish GPU tile {}", key, t);
-						this.finished.add(TileImage.partial(key, List.of()).withGeneration(generation));
+						this.finished.add(TileImage.failed(key).withGeneration(generation));
 					}
 				}));
 			} catch (Throwable t) {
 				logFailed("Failed to mesh tile {}", key, t);
-				this.finished.add(TileImage.partial(key, List.of()).withGeneration(generation));
+				this.finished.add(TileImage.failed(key).withGeneration(generation));
 			}
 		});
 	}
@@ -1761,6 +1768,7 @@ public final class MapLevel implements ChunkSource {
 		long hardDeadline = deadline + CLOSE_DRAIN_NANOS;
 		boolean fog = this.fogOfWar;
 		boolean interrupted = false;
+		Map<TileKey, Integer> retries = new HashMap<>();
 		try {
 			while (true) {
 				// GPU bakes need frames this wait holds up: trace those tiles instead, including ones
@@ -1770,6 +1778,12 @@ public final class MapLevel implements ChunkSource {
 				while ((image = this.finished.poll()) != null) {
 					this.inFlight.remove(image.key());
 					if (image.key().lod() != 0) {
+						continue;
+					}
+					if (image.failed()) {
+						if (canTrace && !image.key().isCave() && retries.merge(image.key(), 1, Integer::sum) <= 2) {
+							toBake.add(image.key());
+						}
 						continue;
 					}
 					if (image.generation() != this.generation(image.key())) {
@@ -1916,7 +1930,13 @@ public final class MapLevel implements ChunkSource {
 		}
 		Facing facing = Projection.facing();
 		ChunkSnapshot turned = snapshot.turned(facing);
-		int floor = this.roofless() ? this.minY : snapshot.floorY;
+		ChunkSnapshot front = this.worldChunk(facing.worldBlockX(turned.chunkX, turned.chunkZ + 1), facing.worldBlockZ(turned.chunkX, turned.chunkZ + 1));
+		if (front == null) {
+			return false;
+		}
+		// Include the immediate front chunk's floor so sheer south-facing cliffs dropping below
+		// snapshot.floorY also verify the extra front rows their lower wall faces look through.
+		int floor = this.roofless() ? this.minY : Math.min(snapshot.floorY, front.floorY);
 		int missingTop;
 		if (this.roofless()) {
 			missingTop = Math.min(this.roof, this.maxY);
@@ -1931,7 +1951,7 @@ public final class MapLevel implements ChunkSource {
 			}
 		}
 		int maxCz = Math.floorDiv((int) Math.ceil((turned.chunkZ + 1) * 16 + Math.max(0, missingTop - floor) * Projection.cos() / Projection.sin()) + 1, 16);
-		for (int cz = turned.chunkZ + 1; cz <= maxCz; cz++) {
+		for (int cz = turned.chunkZ + 2; cz <= maxCz; cz++) {
 			if (this.worldChunk(facing.worldBlockX(turned.chunkX, cz), facing.worldBlockZ(turned.chunkX, cz)) == null) {
 				return false;
 			}

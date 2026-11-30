@@ -874,8 +874,9 @@ public final class SavedChunkImport {
 		double top = summary.maxY() + 2;
 		double bottom = summary.floorY() - 1 - TileBaker.SHADOW_REACH_Y - TileBaker.SKY_REACH;
 		if (this.map.roofless()) {
-			// Under a roof the view starts at the roof and can reach any floor below it.
-			top = Math.min(top, this.map.roof());
+			// Under a roof the view starts at the roof and can reach any floor below it, so rays
+			// hitting ledges north of this chunk could have stopped anywhere up to the roof.
+			top = this.map.roof();
 			bottom = this.map.minY() - 1;
 		} else {
 			// Rays hitting chunks north of this one could have stopped here while it was missing;

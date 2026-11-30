@@ -83,6 +83,10 @@ final class SurfaceSaveTest {
 		int[] pendingPixel = new int[1];
 		int[] pendingBeforeRgb = new int[1];
 		boolean[] pendingQueued = new boolean[1];
+		TileKey[] unsavedTile = new TileKey[1];
+		int[] unsavedPixel = new int[1];
+		int[] unsavedBeforeRgb = new int[1];
+		boolean[] unsavedQueued = new boolean[1];
 		String[] keyBefore = new String[1];
 		TestWorldSave save;
 		try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
@@ -117,12 +121,12 @@ final class SurfaceSaveTest {
 			DioramaClientTest.waitUntilGenerated(context, world);
 			DioramaClientTest.settle(context, 60);
 
-			// Fly east across the corridor at ~30 blocks/s with only the minimap open, then Save & Quit at once.
+			// Fly east across the corridor at ~35 blocks/s with only the minimap open, then Save & Quit at once.
 			world.getServer().runCommand("tp @a " + start[0] + " 160 " + start[1] + " -90 0");
 			context.waitTicks(20);
 			context.runOnClient(mc -> {
 				mc.player.getAbilities().flying = true;
-				mc.player.getAbilities().setFlyingSpeed(0.05F * 30.0F / 21.6F);
+				mc.player.getAbilities().setFlyingSpeed(0.05F * 35.0F / 21.6F);
 			});
 			net.minecraft.client.KeyMapping keyUp = context.computeOnClient(mc -> mc.options.keyUp);
 			net.minecraft.client.KeyMapping keySprint = context.computeOnClient(mc -> mc.options.keySprint);
@@ -131,14 +135,16 @@ final class SurfaceSaveTest {
 			try {
 				for (int tick = 0; tick < 6000; tick++) {
 					context.waitTick();
-					int flown = context.computeOnClient(mc -> {
+					int posX = context.computeOnClient(mc -> {
 						mc.player.getAbilities().flying = true;
 						return mc.player.blockPosition().getX();
-					}) - start[0];
+					});
+					int flown = posX - start[0];
 					if (tick % 10 == 0) {
 						context.runOnClient(mc -> noteSeen(mc, seen));
 					}
-					if (flown >= blocks) {
+					int mod = Math.floorMod(posX, Projection.TILE_UNITS);
+					if (flown >= blocks && mod >= 56 && mod <= 104) {
 						break;
 					}
 				}
@@ -146,15 +152,41 @@ final class SurfaceSaveTest {
 				context.getInput().releaseKey(keyUp);
 				context.getInput().releaseKey(keySprint);
 			}
-			// Place a 7x7 gold marker right beneath the player so a known interior chunk is waiting in MapSession.pending at disconnect.
+			// Place two deterministic 7x7 markers so Save & Quit must flush both queues:
+			// 1. An emerald patch one tile west (off-minimap, inside render distance) snapshotted into MapLevel.unsaved.
+			// 2. A gold patch beneath the player still waiting in MapSession.pending at disconnect.
 			int[] endAt = context.computeOnClient(mc -> new int[] {mc.player.blockPosition().getX(), mc.player.blockPosition().getZ()});
+			int unsavedX = endAt[0] - Projection.TILE_UNITS;
+			int unsavedZ = endAt[1];
+			int unsavedY = world.getServer().computeOnServer(s -> s.overworld().getHeight(Heightmap.Types.WORLD_SURFACE, unsavedX, unsavedZ)) + 12;
+			unsavedTile[0] = tileAt(unsavedX, unsavedY + 1, unsavedZ);
+			unsavedPixel[0] = pixelAt(unsavedX, unsavedY + 1, unsavedZ);
+			long unsavedChunk = ChunkSnapshot.key(unsavedX >> 4, unsavedZ >> 4);
 			int markerY = world.getServer().computeOnServer(s -> s.overworld().getHeight(Heightmap.Types.WORLD_SURFACE, endAt[0], endAt[1])) + 12;
 			pendingTile[0] = tileAt(endAt[0], markerY + 1, endAt[1]);
 			pendingPixel[0] = pixelAt(endAt[0], markerY + 1, endAt[1]);
-			pendingBeforeRgb[0] = context.computeOnClient(mc -> {
-				int[] px = MapSession.get().map().savedMap().read(pendingTile[0]);
-				return px == null ? 0 : px[pendingPixel[0]];
+			long markerChunk = ChunkSnapshot.key(endAt[0] >> 4, endAt[1] >> 4);
+			// Wait for unsavedTile to be completely idle before placing the emerald patch so an older flight bake
+			// cannot race into inFlight or re-queue it with timestamp 0L during the pending delay.
+			context.waitFor(mc -> !mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0])
+				&& !setContains(MapSession.get().map(), MapLevel.class, "inFlight", unsavedTile[0]), 600);
+			context.runOnClient(mc -> {
+				TileStore store = MapSession.get().map().savedMap();
+				int[] ux = store.read(unsavedTile[0]);
+				unsavedBeforeRgb[0] = ux == null ? 0 : ux[unsavedPixel[0]];
+				int[] px = store.read(pendingTile[0]);
+				pendingBeforeRgb[0] = px == null ? 0 : px[pendingPixel[0]];
 			});
+			world.getServer().runOnServer(server -> {
+				for (int dx = -3; dx <= 3; dx++) {
+					for (int dz = -3; dz <= 3; dz++) {
+						server.overworld().setBlockAndUpdate(new BlockPos(unsavedX + dx, unsavedY, unsavedZ + dz), Blocks.EMERALD_BLOCK.defaultBlockState());
+					}
+				}
+			});
+			context.waitFor(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(unsavedChunk), 40);
+			context.waitFor(mc -> !mapKeys(MapSession.get(), MapSession.class, "pending").contains(unsavedChunk)
+				&& mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]), 160);
 			world.getServer().runOnServer(server -> {
 				for (int dx = -3; dx <= 3; dx++) {
 					for (int dz = -3; dz <= 3; dz++) {
@@ -162,7 +194,7 @@ final class SurfaceSaveTest {
 					}
 				}
 			});
-			context.waitTicks(2);
+			context.waitFor(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk), 40);
 			context.runOnClient(mc -> {
 				noteSeen(mc, seen);
 				MapSession s = MapSession.get();
@@ -173,10 +205,12 @@ final class SurfaceSaveTest {
 				storeFolder[0] = store.folder();
 				backlogCounts[0] = mapSize(s, MapSession.class, "pending");
 				backlogCounts[1] = mapSize(m, MapLevel.class, "unsaved");
-				long markerChunk = ChunkSnapshot.key(endAt[0] >> 4, endAt[1] >> 4);
 				pendingQueued[0] = mapKeys(s, MapSession.class, "pending").contains(markerChunk);
+				unsavedQueued[0] = !mapKeys(s, MapSession.class, "pending").contains(unsavedChunk)
+					&& mapKeys(m, MapLevel.class, "unsaved").contains(unsavedTile[0])
+					&& !setContains(m, MapLevel.class, "inFlight", unsavedTile[0]);
 				Map<TileKey, int[]> beforeCache = new HashMap<>();
-				// Record interior chunks already snapshotted whose surface tile is queued in MapLevel.unsaved
+				// Also record any interior flight chunks whose surface tile is queued in MapLevel.unsaved
 				// (not yet baking) and whose pixel is currently absent in TileStore before Save & Quit.
 				java.util.Set<Object> unsavedSet = new java.util.HashSet<>(mapKeys(m, MapLevel.class, "unsaved"));
 				for (Map.Entry<Long, double[]> e : seen.entrySet()) {
@@ -205,22 +239,27 @@ final class SurfaceSaveTest {
 					+ " inFlight=" + m.bakingCount()
 					+ " chunks=" + m.chunkCount()
 					+ " pendingMarkerQueued=" + pendingQueued[0]
+					+ " unsavedMarkerQueued=" + unsavedQueued[0]
 					+ " unsavedSamples=" + unsavedSamples.size();
 			});
 			Diorama.LOGGER.info("SurfaceSave 1 before Save & Quit: {} (seen {} chunks)", backlog, seen.size());
 			if (endPos[0] - startPos[0] < blocks) {
 				failures.add("Flight timed out after only " + (endPos[0] - startPos[0]) + " of " + blocks + " blocks");
 			}
-			if (!pendingQueued[0] || unsavedSamples.isEmpty()) {
+			if (!pendingQueued[0] || (!unsavedQueued[0] && unsavedSamples.isEmpty())) {
 				failures.add("Save & Quit test did not exercise both queues (pendingMarkerQueued="
-					+ pendingQueued[0] + ", unsavedSamples=" + unsavedSamples.size() + ")");
+					+ pendingQueued[0] + ", unsavedMarkerQueued=" + unsavedQueued[0]
+					+ ", unsavedSamples=" + unsavedSamples.size() + ")");
 			}
 		}
 		context.waitFor(mc -> MapSession.get() == null, 400);
 		int[] diskStats = checkSavedOnDisk(storeFolder[0], seen, unsavedSamples);
 		int pendingAfterRgb = readPixelOnDisk(storeFolder[0], pendingTile[0], pendingPixel[0]);
-		Diorama.LOGGER.info("SurfaceSave 1 on disk right after Save & Quit: {}/{} interior chunks missing (0/{} pending marker: {}->{}, {}/{} unsaved samples missing), {}/{} total missing",
-			diskStats[0], diskStats[1], 1, Integer.toHexString(pendingBeforeRgb[0]), Integer.toHexString(pendingAfterRgb), diskStats[4], diskStats[5], diskStats[2], diskStats[3]);
+		int unsavedAfterRgb = readPixelOnDisk(storeFolder[0], unsavedTile[0], unsavedPixel[0]);
+		Diorama.LOGGER.info("SurfaceSave 1 on disk right after Save & Quit: {}/{} interior chunks missing (pending marker: {}->{}, unsaved marker: {}->{}, {}/{} unsaved samples missing), {}/{} total missing",
+			diskStats[0], diskStats[1], Integer.toHexString(pendingBeforeRgb[0]), Integer.toHexString(pendingAfterRgb),
+			Integer.toHexString(unsavedBeforeRgb[0]), Integer.toHexString(unsavedAfterRgb),
+			diskStats[4], diskStats[5], diskStats[2], diskStats[3]);
 		if (diskStats[0] > 0) {
 			failures.add("Unsaved tiles dropped on Save & Quit: " + diskStats[0] + "/" + diskStats[1]
 				+ " interior explored chunks missing on disk (total " + diskStats[2] + "/" + diskStats[3] + ")");
@@ -228,6 +267,10 @@ final class SurfaceSaveTest {
 		if (pendingAfterRgb == pendingBeforeRgb[0] || (pendingAfterRgb >>> 24) == 0) {
 			failures.add("Pending marker chunk dropped on Save & Quit (rgb stayed " + Integer.toHexString(pendingBeforeRgb[0])
 				+ " -> " + Integer.toHexString(pendingAfterRgb) + ")");
+		}
+		if (unsavedAfterRgb == unsavedBeforeRgb[0] || (unsavedAfterRgb >>> 24) == 0) {
+			failures.add("Unsaved marker tile dropped on Save & Quit (rgb stayed " + Integer.toHexString(unsavedBeforeRgb[0])
+				+ " -> " + Integer.toHexString(unsavedAfterRgb) + ")");
 		}
 		if (diskStats[4] > 0) {
 			failures.add("Unsaved-queue chunks dropped on Save & Quit: " + diskStats[4] + "/" + diskStats[5]);
@@ -321,9 +364,8 @@ final class SurfaceSaveTest {
 					}
 				}
 				context.setScreen(() -> null);
-				// Wait for the partial bake to finish and reach TileStore.
+				// Wait for the partial bake to finish and check TileStore immediately before anything else can bake it.
 				context.waitFor(mc -> MapSession.get().map().bakingCount() == 0, 600);
-				context.waitTicks(20);
 				boolean stayedEvicted = context.computeOnClient(mc -> MapSession.get().map().peek(targetTile[0]) == null);
 				int afterRgb = context.computeOnClient(mc -> {
 					storeFolder[0] = MapSession.get().map().savedMap().folder();
@@ -375,7 +417,7 @@ final class SurfaceSaveTest {
 			Settings.get().mapSavedChunks = true;
 			mc.options.renderDistance().set(8);
 		});
-		Object[] upgradeState = new Object[4];
+		Object[] upgradeState = new Object[5];
 		try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
 			s.setName("Diorama Surface Save 3");
 			s.setSeed("surface-save-3");
@@ -491,16 +533,9 @@ final class SurfaceSaveTest {
 				return;
 			}
 			int[] c2 = upgradeTarget;
-			boolean c2StillMissing = context.computeOnClient(mc -> {
-				TileStore store = MapSession.get().map().savedMap();
-				TileKey tk = tileAt(c2[2], c2[3], c2[4]);
-				int[] pixels = store.read(tk);
-				return pixels == null || (pixels[pixelAt(c2[2], c2[3], c2[4])] >>> 24) == 0;
-			});
-			if (!c2StillMissing) {
-				failures.add("DSC2 upgrade target chunk " + c2[0] + "," + c2[1] + " was already drawn before upgrade check");
-				return;
-			}
+			// Stop SavedChunkImport before force-loading c2's neighbours so the first session cannot heal c2 early.
+			context.runOnClient(mc -> Settings.get().mapSavedChunks = false);
+			context.waitFor(mc -> MapSession.get().savedChunks() == null && importer.finished(), 600);
 			forceloadAndSave(context, world, c2);
 			// Re-open with a DSC2 progress file that has c2 marked Progress.LIVE (-1) and its neighbours already stamped.
 			Path importFolder = context.computeOnClient(mc -> MapSession.get().map().importFolder());
@@ -508,19 +543,29 @@ final class SurfaceSaveTest {
 				.getStorageFolder(net.minecraft.world.level.Level.OVERWORLD, s.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT))
 				.resolve("region"));
 			TestWorldSave save = world.getWorldSave();
-			// Wait for session close after leaving World 3 below, then patch saved-chunks.bin and reopen.
+			// Wait for session close after leaving World 3 below, then verify c2 is still absent on disk, patch saved-chunks.bin and reopen.
 			upgradeState[0] = save;
 			upgradeState[1] = importFolder;
 			upgradeState[2] = c2;
 			upgradeState[3] = regionFolder;
+			upgradeState[4] = importer;
 		}
 		if (upgradeState[0] != null) {
-			context.waitFor(mc -> MapSession.get() == null, 400);
+			SavedChunkImport prevImporter = (SavedChunkImport) upgradeState[4];
+			context.waitFor(mc -> MapSession.get() == null && prevImporter.finished(), 600);
 			TestWorldSave save = (TestWorldSave) upgradeState[0];
-			Path progressFile = ((Path) upgradeState[1]).resolve("saved-chunks.bin");
+			Path importFolder = (Path) upgradeState[1];
+			Path progressFile = importFolder.resolve("saved-chunks.bin");
 			int[] c2 = (int[]) upgradeState[2];
 			Path regionFolder = (Path) upgradeState[3];
+			int c2BeforeUpgrade = readPixelOnDisk(importFolder, tileAt(c2[2], c2[3], c2[4]), pixelAt(c2[2], c2[3], c2[4]));
+			if ((c2BeforeUpgrade >>> 24) != 0) {
+				failures.add("DSC2 upgrade target chunk " + c2[0] + "," + c2[1] + " was already drawn on disk before migration (rgb="
+					+ Integer.toHexString(c2BeforeUpgrade) + ")");
+				return;
+			}
 			writeLegacyDsc2WithLive(progressFile, regionFolder, c2[0], c2[1]);
+			context.runOnClient(mc -> Settings.get().mapSavedChunks = true);
 			try (TestSingleplayerContext reopened = save.open()) {
 				context.waitFor(mc -> MapSession.get() != null && MapSession.get().savedChunks() != null, 2400);
 				SavedChunkImport importer = context.computeOnClient(mc -> MapSession.get().savedChunks());
@@ -569,14 +614,16 @@ final class SurfaceSaveTest {
 	}
 
 	private static void forceloadAndSave(ClientGameTestContext context, TestSingleplayerContext world, int[] c) {
+		int top = Math.max(200, context.computeOnClient(mc -> MapSession.get() != null ? MapSession.get().map().topY() + 16 : 200));
+		int south = Math.max(6, (int) Math.ceil((top - c[3]) * Projection.cos() / Projection.sin() / 16.0) + 1);
 		int x0 = (c[0] - 2) * 16;
 		int z0 = (c[1] - 2) * 16;
 		int x1 = (c[0] + 2) * 16 + 15;
-		int z1 = (c[1] + 4) * 16 + 15;
+		int z1 = (c[1] + south) * 16 + 15;
 		world.getServer().runCommand("forceload add " + x0 + " " + z0 + " " + x1 + " " + z1);
 		for (int i = 0; !world.getServer().computeOnServer(server -> {
 			for (int cx = c[0] - 2; cx <= c[0] + 2; cx++) {
-				for (int cz = c[1] - 2; cz <= c[1] + 4; cz++) {
+				for (int cz = c[1] - 2; cz <= c[1] + south; cz++) {
 					if (server.overworld().getChunkSource().getChunkNow(cx, cz) == null) {
 						return false;
 					}
