@@ -184,7 +184,7 @@ public final class SavedChunkImport {
 			if (magic == Progress.BEFORE_LIGHT) {
 				return true;
 			}
-			if (magic != Progress.MAGIC) {
+			if (magic != Progress.MAGIC && magic != Progress.BEFORE_LIVE_CHECK) {
 				return false;
 			}
 			// A run that stopped partway left some to do.
@@ -874,9 +874,14 @@ public final class SavedChunkImport {
 		double top = summary.maxY() + 2;
 		double bottom = summary.floorY() - 1 - TileBaker.SHADOW_REACH_Y - TileBaker.SKY_REACH;
 		if (this.map.roofless()) {
-			// Under a roof the view starts at the roof and can reach any floor below it.
-			top = Math.min(top, this.map.roof());
+			// Under a roof the view starts at the roof and can reach any floor below it, so rays
+			// hitting ledges north of this chunk could have stopped anywhere up to the roof.
+			top = this.map.roof();
 			bottom = this.map.minY() - 1;
+		} else {
+			// Rays hitting chunks north of this one could have stopped here while it was missing;
+			// SavedChunkSource uses the world ceiling up to ORDINARY_TOP regardless of live topY.
+			top = Math.max(top, Math.min(this.map.maxY(), dev.diorama.bake.TallChunks.ORDINARY_TOP) + 2);
 		}
 		double u0 = x0 - 1 - TileBaker.SKY_REACH;
 		double u1 = x1 + 2 + Math.max(TileBaker.SHADOW_REACH_X, TileBaker.SKY_REACH);
@@ -920,13 +925,16 @@ public final class SavedChunkImport {
 	/**
 	 * Which saved chunks need no drawing: for each, when the save had last written it at the time,
 	 * {@link #LIVE}, {@link #NOT_REMEMBERED} or {@link #CHANGED}. Kept in {@code saved-chunks.bin}:
-	 * {@code DSC2}, then deflated, the region count and, per region, its x, z and 1024 values.
-	 * {@code DSC1} is the same from before tiles kept their block light: in a sky view that gets
-	 * dark at night, everything it drew counts as {@link #RELIGHT}, so it's all drawn once more,
-	 * with its light (#204).
+	 * {@code DSC3}, then deflated, the region count and, per region, its x, z and 1024 values.
+	 * {@code DSC2} is from before {@code MapLevel.handOverLiveChunks} checked that front chunks were
+	 * loaded: its {@link #LIVE} markers clear to {@code 0} on load, so whole tiles are skipped via
+	 * {@link MapLevel#pictureWhole} while incomplete edge tiles fill in. {@code DSC1} is from before
+	 * tiles kept their block light: in a sky view that gets dark at night, everything it drew counts
+	 * as {@link #RELIGHT}, so it's all drawn once more, with its light (#204).
 	 */
 	private static final class Progress {
-		private static final int MAGIC = 0x44534332;
+		private static final int MAGIC = 0x44534333;
+		private static final int BEFORE_LIVE_CHECK = 0x44534332;
 		private static final int BEFORE_LIGHT = 0x44534331;
 		/**
 		 * The map saw this chunk live and saved its tiles, and the game saves a chunk it had loaded
@@ -935,6 +943,12 @@ public final class SavedChunkImport {
 		static final int LIVE = -1;
 		/** Not on the map that's being redrawn, so it isn't drawn, unless the map starts filling in. */
 		static final int NOT_REMEMBERED = -2;
+		/**
+		 * In-memory only: a {@link #LIVE} marker loaded from a pre-DSC3 file while {@link #leftAt} is
+		 * set, kept until {@link #back} promotes chunks saved while away to {@link #CHANGED} and
+		 * clears the rest to {@code 0}.
+		 */
+		private static final int LEGACY_LIVE = -3;
 		/** Drawn once, and changed since: no save time, so it's work, and not a first drawing either. */
 		static final int CHANGED = 1;
 		/**
@@ -974,10 +988,11 @@ public final class SavedChunkImport {
 			}
 			try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
 				int magic = in.readInt();
-				if (magic != MAGIC && magic != BEFORE_LIGHT) {
+				if (magic != MAGIC && magic != BEFORE_LIVE_CHECK && magic != BEFORE_LIGHT) {
 					return progress;
 				}
 				boolean relight = magic == BEFORE_LIGHT && night;
+				boolean clearOldLive = magic != MAGIC;
 				DataInputStream data = new DataInputStream(new InflaterInputStream(in));
 				int count = data.readInt();
 				for (int r = 0; r < count; r++) {
@@ -990,12 +1005,21 @@ public final class SavedChunkImport {
 						if (relight && (times[i] > RELIGHT || times[i] == LIVE || times[i] == CHANGED)) {
 							times[i] = RELIGHT;
 							progress.changed = true;
+						} else if (clearOldLive && times[i] == LIVE) {
+							// Old LIVE markers could cover undrawn edge chunks; clearing to 0 lets whole
+							// tiles skip redraw while incomplete tiles fill in once neighbours exist.
+							// If leftAt is set, defer until back() so chunks saved while away become CHANGED.
+							times[i] = progress.leftAt != 0 ? LEGACY_LIVE : 0;
+							progress.changed = true;
 						}
 						if (times[i] == RELIGHT) {
 							progress.relight.add(ChunkSnapshot.key(x << 5 | i & 31, z << 5 | i >> 5));
 						}
 					}
 					progress.times.put(SavedChunks.regionKey(x, z), times);
+				}
+				if (magic != MAGIC) {
+					progress.changed = true;
 				}
 			} catch (IOException e) {
 				Diorama.LOGGER.warn("Couldn't read which saved chunks are drawn from {}; drawing them again", file, e);
@@ -1036,11 +1060,16 @@ public final class SavedChunkImport {
 			if (this.leftAt == 0) {
 				return false;
 			}
-			for (Map.Entry<Long, int[]> region : regions.entrySet()) {
-				int[] times = this.times.get(region.getKey());
-				for (int i = 0; times != null && i < 1024; i++) {
-					if (times[i] == LIVE && region.getValue()[i] >= this.leftAt) {
-						times[i] = CHANGED;
+			for (Map.Entry<Long, int[]> region : this.times.entrySet()) {
+				int[] saved = regions.get(region.getKey());
+				int[] times = region.getValue();
+				for (int i = 0; i < 1024; i++) {
+					if (times[i] == LIVE) {
+						if (saved != null && saved[i] >= this.leftAt) {
+							times[i] = CHANGED;
+						}
+					} else if (times[i] == LEGACY_LIVE) {
+						times[i] = saved != null && saved[i] >= this.leftAt ? CHANGED : 0;
 					}
 				}
 			}

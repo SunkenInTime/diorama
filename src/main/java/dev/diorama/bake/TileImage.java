@@ -15,7 +15,7 @@ import org.jspecify.annotations.Nullable;
  */
 public record TileImage(
 	TileKey key, int @Nullable [][] mips, byte @Nullable [] coverage, byte @Nullable [] info, List<Patch> patches, int generation, int @Nullable [] spots,
-	byte @Nullable [] blockLight
+	byte @Nullable [] blockLight, boolean failed
 ) {
 	/** Edge of a re-bake block in pixels. A power of two at least 2^(mip levels - 1), so mips stay aligned. */
 	public static final int BLOCK = 32;
@@ -25,24 +25,29 @@ public record TileImage(
 	}
 
 	public static TileImage full(TileKey key, int[][] mips, byte[] coverage, byte @Nullable [] info) {
-		return new TileImage(key, mips, coverage, info, List.of(), 0, null, null);
+		return new TileImage(key, mips, coverage, info, List.of(), 0, null, null, false);
 	}
 
 	public static TileImage partial(TileKey key, List<Patch> patches) {
-		return new TileImage(key, null, null, null, patches, 0, null, null);
+		return new TileImage(key, null, null, null, patches, 0, null, null, false);
+	}
+
+	/** Marker returned when a bake threw before finishing, so callers can retry instead of dropping it. */
+	public static TileImage failed(TileKey key) {
+		return new TileImage(key, null, null, null, List.of(), 0, null, null, true);
 	}
 
 	/** Tags the image with the map state it was baked under; see {@code MapLevel}. */
 	public TileImage withGeneration(int generation) {
-		return new TileImage(this.key, this.mips, this.coverage, this.info, this.patches, generation, this.spots, this.blockLight);
+		return new TileImage(this.key, this.mips, this.coverage, this.info, this.patches, generation, this.spots, this.blockLight, this.failed);
 	}
 
 	public TileImage withSpots(int @Nullable [] spots) {
-		return new TileImage(this.key, this.mips, this.coverage, this.info, this.patches, this.generation, spots, this.blockLight);
+		return new TileImage(this.key, this.mips, this.coverage, this.info, this.patches, this.generation, spots, this.blockLight, this.failed);
 	}
 
 	public TileImage withBlockLight(byte @Nullable [] blockLight) {
-		return new TileImage(this.key, this.mips, this.coverage, this.info, this.patches, this.generation, this.spots, blockLight);
+		return new TileImage(this.key, this.mips, this.coverage, this.info, this.patches, this.generation, this.spots, blockLight, this.failed);
 	}
 
 	public boolean isFull() {

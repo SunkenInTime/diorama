@@ -117,7 +117,7 @@ public final class ServerAddresses {
 		WorldKey.linksChanged();
 		// The map in use is saved and closed, as on a switch of maps; the next tick opens the
 		// world's map under its new folder. The waypoints and drawings follow the folder.
-		MapSession.close();
+		MapSession.close(false);
 		return true;
 	}
 

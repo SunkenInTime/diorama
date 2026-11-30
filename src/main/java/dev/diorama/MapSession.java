@@ -76,6 +76,9 @@ public final class MapSession {
 	private final Queue<Portals.Spot> savedPortals = new ConcurrentLinkedQueue<>();
 	private final Lights lights;
 	private final Map<Long, Pending> pending = new LinkedHashMap<>();
+	/** Last known viewer chunk, kept for flushing {@link #pending} after the client leaves the level. */
+	private int lastPlayerChunkX;
+	private int lastPlayerChunkZ;
 	private boolean underground;
 	/** The slice {@link #autoLayer} shows underground, or {@link TileKey#SURFACE} before one is picked. */
 	private int caveLayer = TileKey.SURFACE;
@@ -105,8 +108,12 @@ public final class MapSession {
 		}
 	}
 
-	/** Stops filling in from the save, then saves and closes the map. */
-	private void end() {
+	/**
+	 * Stops filling in from the save, then saves and closes the map. {@code saveUnsaved} flushes
+	 * queued chunk snapshots and drains unsaved surface tiles (on Save &amp; Quit / shutdown), while
+	 * routine dimension changes, map switches and disabling the map close without blocking on them.
+	 */
+	private void end(boolean saveUnsaved) {
 		if (this.savedChunks != null) {
 			this.savedChunks.stop();
 		}
@@ -115,7 +122,38 @@ public final class MapSession {
 			this.seenBiomes.close();
 		}
 		this.crafts.close(this.ticks);
-		this.map.close();
+		if (saveUnsaved) {
+			this.flushPending();
+		} else {
+			this.pending.clear();
+		}
+		this.map.close(saveUnsaved);
+	}
+
+	/**
+	 * Snapshots chunks still waiting in {@link #pending} before the map closes, so land loaded
+	 * shortly before leaving reaches the saved map. Chunks the client already unloaded are skipped.
+	 */
+	private void flushPending() {
+		if (this.pending.isEmpty() || this.map.savedMap() == null || BlockLooks.get() == null) {
+			this.pending.clear();
+			return;
+		}
+		Entity viewer = viewer();
+		int playerChunkX = viewer == null ? this.lastPlayerChunkX : viewer.blockPosition().getX() >> 4;
+		int playerChunkZ = viewer == null ? this.lastPlayerChunkZ : viewer.blockPosition().getZ() >> 4;
+		for (Map.Entry<Long, Pending> entry : this.pending.entrySet()) {
+			long key = entry.getKey();
+			int cx = (int) (key >> 32);
+			int cz = (int) key;
+			Object loaded = this.level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
+			if (loaded instanceof LevelChunk chunk) {
+				boolean known = this.map.worldChunk(cx, cz) != null;
+				ChunkSnapshot snapshot = ChunkSnapshot.take(chunk, this.level);
+				this.map.put(snapshot, known ? entry.getValue().box : null, playerChunkX, playerChunkZ);
+			}
+		}
+		this.pending.clear();
 	}
 
 	/** The folder of the dimension's map in use ({@link Maps}), or null outside a world. */
@@ -135,7 +173,7 @@ public final class MapSession {
 	 */
 	public static void mapChanged(String dimension) {
 		if (current != null && current.level.dimension().identifier().toString().equals(dimension)) {
-			current.end();
+			current.end(false);
 			current = null;
 		}
 	}
@@ -194,12 +232,20 @@ public final class MapSession {
 	}
 
 	/**
-	 * Saves and ends the session. For closing the game, and for a world whose folder changed
-	 * ({@link ServerAddresses}): the next tick starts one there. Leaving a world is noticed by {@link #tick}.
+	 * Saves and ends the session (draining unsaved surface tiles for game shutdown). Leaving a
+	 * world is noticed by {@link #tick}.
 	 */
 	public static void close() {
+		close(true);
+	}
+
+	/**
+	 * Saves and ends the session. {@code saveUnsaved} drains queued snapshots and unsaved tiles;
+	 * routine switches such as {@link ServerAddresses} pass {@code false}.
+	 */
+	public static void close(boolean saveUnsaved) {
 		if (current != null) {
-			current.end();
+			current.end(saveUnsaved);
 			current = null;
 		}
 	}
@@ -248,14 +294,14 @@ public final class MapSession {
 	 */
 	private static @Nullable MapSession forLevel(@Nullable ClientLevel level) {
 		if (current != null && current.level != level) {
-			current.end();
+			current.end(level == null);
 			current = null;
 		}
 		if (level != null && ServerRules.mapOff(level.dimension().identifier().toString())) {
 			// The map is off in this dimension: nothing is mapped or saved there, and what was
 			// mapped before stays as it is on disk.
 			if (current != null) {
-				current.end();
+				current.end(false);
 				current = null;
 			}
 			return null;
@@ -614,8 +660,12 @@ public final class MapSession {
 				this.seenBiomes.save();
 			}
 		}
-		int playerChunkX = viewer == null ? 0 : viewer.blockPosition().getX() >> 4;
-		int playerChunkZ = viewer == null ? 0 : viewer.blockPosition().getZ() >> 4;
+		if (viewer != null) {
+			this.lastPlayerChunkX = viewer.blockPosition().getX() >> 4;
+			this.lastPlayerChunkZ = viewer.blockPosition().getZ() >> 4;
+		}
+		int playerChunkX = this.lastPlayerChunkX;
+		int playerChunkZ = this.lastPlayerChunkZ;
 		long now = System.currentTimeMillis();
 		boolean fog = ServerRules.fogOfWar(this.level.dimension() == Level.NETHER, this.map.roofless());
 		String dimension = this.level.dimension().identifier().toString();

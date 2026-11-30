@@ -526,6 +526,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		if (tests.contains("leave-during-fill")) {
 			LeaveDuringFillTest.run(context);
 		}
+		if (tests.contains("surface-save")) {
+			SurfaceSaveTest.run(context);
+		}
 		if (tests.contains("tall-world")) {
 			TallWorldTest.run(context);
 		}
