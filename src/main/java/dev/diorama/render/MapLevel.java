@@ -32,6 +32,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -783,21 +784,29 @@ public final class MapLevel implements ChunkSource {
 	 * Whether a surface tile this chunk shows in still has to be baked and saved: it changed since
 	 * its last bake, or its bake is running and may still read this chunk.
 	 */
+	/** Projected surface tile bounds {tu0, tu1, tv0, tv1} for {@code turned}. */
+	private int[] surfaceTileBounds(ChunkSnapshot turned, int floor) {
+		double units = Projection.TILE_UNITS;
+		int x0 = turned.chunkX << 4;
+		int z0 = turned.chunkZ << 4;
+		int top = this.roofless() ? Math.min(turned.maxY + 1, this.roof) : turned.maxY + 1;
+		return new int[] {
+			(int) Math.floor(x0 / units),
+			(int) Math.floor((x0 + 16) / units),
+			(int) Math.floor(Projection.v(top, z0) / units),
+			(int) Math.floor(Projection.v(floor, z0 + 16) / units)
+		};
+	}
+
 	private boolean waitingToSave(ChunkSnapshot snapshot) {
 		if (this.unsaved.isEmpty() && this.inFlight.isEmpty() || snapshot.maxY == Integer.MIN_VALUE) {
 			return false;
 		}
-		double units = Projection.TILE_UNITS;
 		ChunkSnapshot turned = snapshot.turned(Projection.facing());
-		int x0 = turned.chunkX << 4;
-		int z0 = turned.chunkZ << 4;
-		int tu0 = (int) Math.floor(x0 / units);
-		int tu1 = (int) Math.floor((x0 + 16) / units);
 		// Under a roof the chunk's height is the roof's: what shows can be anywhere down to the floor.
-		int tv0 = (int) Math.floor(Projection.v(this.roofless() ? Math.min(snapshot.maxY + 1, this.roof) : snapshot.maxY + 1, z0) / units);
-		int tv1 = (int) Math.floor(Projection.v(this.roofless() ? this.minY : snapshot.floorY, z0 + 16) / units);
-		for (int tu = tu0; tu <= tu1; tu++) {
-			for (int tv = tv0; tv <= tv1; tv++) {
+		int[] bounds = this.surfaceTileBounds(turned, this.roofless() ? this.minY : snapshot.floorY);
+		for (int tu = bounds[0]; tu <= bounds[1]; tu++) {
+			for (int tv = bounds[2]; tv <= bounds[3]; tv++) {
 				TileKey key = new TileKey(TileKey.SURFACE, tu, tv);
 				if (this.unsaved.containsKey(key) || this.inFlight.contains(key)) {
 					return true;
@@ -1084,7 +1093,7 @@ public final class MapLevel implements ChunkSource {
 				stale.close();
 				this.coverageVersion++;
 			}
-			if (background) {
+			if (background || this.store != null && !this.savedOnly && !image.key().isCave() && image.key().lod() == 0) {
 				this.unsaved.put(image.key(), 0L);
 			}
 			return;
@@ -1109,7 +1118,11 @@ public final class MapLevel implements ChunkSource {
 				}
 			}
 			if (!image.isFull()) {
-				// The tile was evicted while its patch baked.
+				// The tile was evicted while its patch baked; still save the patch to disk.
+				if (this.store != null && !this.savedOnly && !image.key().isCave() && image.key().lod() == 0 && !image.patches().isEmpty()) {
+					this.store.baked(image);
+					this.pixelsMoved(image.key());
+				}
 				return;
 			}
 			tile = new MapTile();
@@ -1233,6 +1246,14 @@ public final class MapLevel implements ChunkSource {
 			// Traced for the map below, and checked on the side.
 			this.checkOnGpu(key, looks, generation, fog, overlays, view);
 		}
+		this.traceOnCpu(key, looks, blocks, generation, fog, overlays, store, saveTo);
+	}
+
+	/** Traces one tile on a baker thread and hands the result to {@link #finished}. */
+	private void traceOnCpu(
+		TileKey key, BlockLooks looks, @Nullable BitSet blocks, int generation, boolean fog, @Nullable Overlays overlays, @Nullable TileStore store,
+		@Nullable TileStore saveTo
+	) {
 		BAKERS.execute(() -> {
 			try {
 				long start = System.nanoTime();
@@ -1669,11 +1690,15 @@ public final class MapLevel implements ChunkSource {
 	}
 
 	public void close() {
+		this.close(false);
+	}
+
+	public void close(boolean saveUnsaved) {
 		if (this.closed) {
 			return;
 		}
 		if (this.store != null && !this.savedOnly) {
-			this.saveLastBakes(this.store);
+			this.saveLastBakes(this.store, saveUnsaved);
 		}
 		this.closed = true;
 		if (this.store != null) {
@@ -1696,35 +1721,97 @@ public final class MapLevel implements ChunkSource {
 		this.chunks.clear();
 	}
 
+	/** Longest {@link #saveLastBakes} spends starting unsaved surface tiles when leaving a world. */
+	private static final long CLOSE_BAKE_NANOS = 15_000_000_000L;
+	/** Extra grace after {@link #CLOSE_BAKE_NANOS} (and on routine transitions) for running bakes to land. */
+	private static final long CLOSE_DRAIN_NANOS = 3_000_000_000L;
+
 	/**
-	 * Saves the bakes that are kept and finished since the last update, waiting a moment for the ones still
-	 * running: they hold the latest look of their tiles.
+	 * Saves the bakes that are kept and finished since the last update and waits for those still
+	 * running. When {@code saveUnsaved} is true (leaving a world or closing the game), also traces
+	 * queued {@link #unsaved} surface tiles (furthest from the player first, since reopening reloads
+	 * the land right around them) and re-traces any stale in-flight surface tiles within a bounded
+	 * shutdown budget.
 	 */
-	private void saveLastBakes(TileStore store) {
-		long deadline = System.currentTimeMillis() + 3000;
-		while (true) {
-			// GPU bakes need frames this wait holds up: trace those tiles instead, including ones
-			// whose mesh a baker thread finishes while it waits.
-			dev.diorama.render.gpu.GpuTileBaker.cancelAll();
-			TileImage image;
-			while ((image = this.finished.poll()) != null) {
-				this.inFlight.remove(image.key());
-				if (image.key().lod() == 0 && image.generation() == this.generation(image.key())) {
+	private void saveLastBakes(TileStore store, boolean saveUnsaved) {
+		BlockLooks looks = BlockLooks.get();
+		boolean canTrace = saveUnsaved && looks != null && this.topY != Integer.MIN_VALUE;
+		Set<TileKey> toBake = new LinkedHashSet<>();
+		if (canTrace && !this.unsaved.isEmpty()) {
+			Facing facing = Projection.facing();
+			double pu = facing.x(this.playerChunkX * 16 + 8, this.playerChunkZ * 16 + 8);
+			double pv = Projection.v(64, facing.z(this.playerChunkX * 16 + 8, this.playerChunkZ * 16 + 8));
+			List<Map.Entry<TileKey, Long>> entries = new ArrayList<>();
+			for (Map.Entry<TileKey, Long> entry : this.unsaved.entrySet()) {
+				if (entry.getKey().lod() == 0 && !entry.getKey().isCave()) {
+					entries.add(entry);
+				}
+			}
+			entries.sort(Comparator.comparingDouble((Map.Entry<TileKey, Long> e) -> {
+				double du = e.getKey().minU() + Projection.TILE_UNITS * 0.5 - pu;
+				double dv = e.getKey().minV() + Projection.TILE_UNITS * 0.5 - pv;
+				return -(du * du + dv * dv);
+			}).thenComparingLong(Map.Entry::getValue));
+			for (Map.Entry<TileKey, Long> entry : entries) {
+				toBake.add(entry.getKey());
+			}
+		}
+		long start = System.nanoTime();
+		long deadline = start + (saveUnsaved ? CLOSE_BAKE_NANOS : 0L);
+		long hardDeadline = deadline + CLOSE_DRAIN_NANOS;
+		boolean fog = this.fogOfWar;
+		boolean interrupted = false;
+		try {
+			while (true) {
+				// GPU bakes need frames this wait holds up: trace those tiles instead, including ones
+				// whose mesh a baker thread finishes while it waits.
+				dev.diorama.render.gpu.GpuTileBaker.cancelAll();
+				TileImage image;
+				while ((image = this.finished.poll()) != null) {
+					this.inFlight.remove(image.key());
+					if (image.key().lod() != 0) {
+						continue;
+					}
+					if (image.generation() != this.generation(image.key())) {
+						if (canTrace && !image.key().isCave()) {
+							toBake.add(image.key());
+						}
+						continue;
+					}
 					TileStore saveTo = image.key().isCave() ? this.roofStore(image.key()) : store;
-					if (saveTo != null) {
+					if (saveTo != null && (image.isFull() || !image.patches().isEmpty())) {
 						saveTo.baked(image);
 					}
 				}
+				long now = System.nanoTime();
+				if (canTrace && now - deadline < 0 && !toBake.isEmpty()) {
+					Iterator<TileKey> it = toBake.iterator();
+					while (this.inFlight.size() < BAKER_COUNT && it.hasNext()) {
+						TileKey key = it.next();
+						if (this.inFlight.contains(key)) {
+							continue;
+						}
+						it.remove();
+						this.unsaved.remove(key);
+						this.dirty.remove(key);
+						this.inFlight.add(key);
+						this.traceOnCpu(key, looks, null, this.generation(key), fog, null, store, store);
+					}
+				}
+				boolean baking = this.inFlight.stream().anyMatch(key -> key.lod() == 0 && (!key.isCave() || this.onRoof(key)));
+				boolean moreToSubmit = canTrace && !toBake.isEmpty() && now - deadline < 0;
+				if (!baking && !moreToSubmit || now - hardDeadline >= 0) {
+					return;
+				}
+				try {
+					Thread.sleep(5);
+				} catch (InterruptedException e) {
+					interrupted = true;
+				}
 			}
-			boolean baking = this.inFlight.stream().anyMatch(key -> key.lod() == 0 && (!key.isCave() || this.onRoof(key)));
-			if (!baking || System.currentTimeMillis() > deadline) {
-				return;
-			}
-			try {
-				Thread.sleep(5);
-			} catch (InterruptedException e) {
+		} finally {
+			if (interrupted) {
 				Thread.currentThread().interrupt();
-				return;
 			}
 		}
 	}
@@ -1795,17 +1882,61 @@ public final class MapLevel implements ChunkSource {
 		}
 	}
 
-	/** Moves live chunks whose tiles are saved along to {@link #takeLiveChunks}. A trim only drops saved ones. */
+	/**
+	 * Moves live chunks whose tiles are saved and whose front chunks were loaded along to
+	 * {@link #takeLiveChunks}. Outer edge chunks left transparent because the chunks south of them
+	 * aren't loaded stay out of {@code Progress.LIVE}, so {@link SavedChunkImport} can draw them
+	 * once the save has their neighbours.
+	 */
 	private void handOverLiveChunks() {
+		if (this.liveChunks.isEmpty()) {
+			return;
+		}
+		Map<TileKey, Integer> tops = new HashMap<>();
 		Iterator<Long> it = this.liveChunks.iterator();
 		while (it.hasNext()) {
 			long key = it.next();
 			ChunkSnapshot snapshot = this.chunks.get(key);
-			if (snapshot == null || !this.waitingToSave(snapshot)) {
+			if (snapshot == null) {
+				it.remove();
+			} else if (!this.waitingToSave(snapshot) && this.drawnLive(snapshot, tops)) {
 				this.liveChunksSaved.add(key);
 				it.remove();
 			}
 		}
+	}
+
+	/**
+	 * Whether every chunk in front of {@code snapshot} along its sky-view camera rays is loaded, so
+	 * a live bake of its tiles drew it instead of aborting on missing chunks.
+	 */
+	private boolean drawnLive(ChunkSnapshot snapshot, Map<TileKey, Integer> tops) {
+		if (snapshot.maxY == Integer.MIN_VALUE) {
+			return true;
+		}
+		Facing facing = Projection.facing();
+		ChunkSnapshot turned = snapshot.turned(facing);
+		int floor = this.roofless() ? this.minY : snapshot.floorY;
+		int missingTop;
+		if (this.roofless()) {
+			missingTop = Math.min(this.roof, this.maxY);
+		} else {
+			int[] bounds = this.surfaceTileBounds(turned, floor);
+			missingTop = Integer.MIN_VALUE;
+			for (int tu = bounds[0]; tu <= bounds[1]; tu++) {
+				for (int tv = bounds[2]; tv <= bounds[3]; tv++) {
+					TileKey key = new TileKey(TileKey.SURFACE, tu, tv);
+					missingTop = Math.max(missingTop, tops.computeIfAbsent(key, k -> TileBaker.missingTop(k, this)));
+				}
+			}
+		}
+		int maxCz = Math.floorDiv((int) Math.ceil((turned.chunkZ + 1) * 16 + Math.max(0, missingTop - floor) * Projection.cos() / Projection.sin()) + 1, 16);
+		for (int cz = turned.chunkZ + 1; cz <= maxCz; cz++) {
+			if (this.worldChunk(facing.worldBlockX(turned.chunkX, cz), facing.worldBlockZ(turned.chunkX, cz)) == null) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** Hands over the chunks seen live with their tiles saved since the last call. */

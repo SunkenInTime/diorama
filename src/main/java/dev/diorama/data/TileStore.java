@@ -847,11 +847,19 @@ public final class TileStore {
 				this.cache.clear();
 			}
 		});
-		try {
-			flush.get();
-		} catch (ExecutionException e) {
-			Diorama.LOGGER.error("Couldn't save map tiles", e);
-		} catch (InterruptedException e) {
+		boolean interrupted = false;
+		while (true) {
+			try {
+				flush.get();
+				break;
+			} catch (ExecutionException e) {
+				Diorama.LOGGER.error("Couldn't save map tiles", e);
+				break;
+			} catch (InterruptedException e) {
+				interrupted = true;
+			}
+		}
+		if (interrupted) {
 			Thread.currentThread().interrupt();
 		}
 	}

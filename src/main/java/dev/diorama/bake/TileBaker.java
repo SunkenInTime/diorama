@@ -589,6 +589,18 @@ public final class TileBaker {
 	}
 
 	/**
+	 * The height below which a missing chunk south of a sky-view ray aborts that ray for {@code key},
+	 * matching {@link TileBaker} and {@link TallChunks}.
+	 */
+	public static int missingTop(TileKey key, ChunkSource source) {
+		int top = Math.min(source.maxY(), source.topY());
+		if (top <= source.minY()) {
+			return source.minY();
+		}
+		return localTop(key, source, 0, Math.min(top, TallChunks.ORDINARY_TOP));
+	}
+
+	/**
 	 * One above the tallest block any ray or shadow ray of this tile can touch. Starting rays here
 	 * instead of at the tallest block in the whole dimension skips a lot of empty sky.
 	 */
