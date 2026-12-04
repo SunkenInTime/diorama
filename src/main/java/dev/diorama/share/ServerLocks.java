@@ -56,8 +56,9 @@ public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean
 			# false: no players or mobs on the minimap or the map.
 			""", "true"},
 		{TELEPORT, """
-			# false: no Teleport buttons in the waypoint list or the map's right-click menus. Players
-			# who may use /tp can still type it.
+			# false: no Teleport in the waypoint list, the waypoint editor or the map's right-click
+			# menus, for players with a Diorama newer than 0.12.0 (older ones ignore it). Players who
+			# may use /tp can still type it.
 			""", "true"},
 		{MAP_OFF, """
 			# Dimensions where Diorama is off: no minimap, no map, no waypoints in the world, and
