@@ -125,8 +125,9 @@ final class TeleportOffTest {
 		DioramaClientTest.openMapOnPlayer(context);
 		double[] at = context.computeOnClient(mc -> {
 			MapViewport.View view = ((MapScreen) mc.gui.screen()).view();
-			double u = mc.player.getBlockX() - 9 + 0.5;
-			double v = Projection.v(mc.player.getY(), mc.player.getZ()) + 12;
+			// Through the map's facing: the facing section, run before this one, leaves it east.
+			double u = Projection.u(mc.player.getBlockX(), mc.player.getBlockZ()) - 9 + 0.5;
+			double v = Projection.v(mc.player.getBlockX(), mc.player.getY(), mc.player.getZ()) + 12;
 			double scale = mc.getWindow().getGuiScale();
 			return new double[] {view.screenX(u) * scale, view.screenY(v) * scale};
 		});
