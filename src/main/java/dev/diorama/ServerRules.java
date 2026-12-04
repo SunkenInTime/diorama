@@ -99,6 +99,11 @@ public final class ServerRules {
 		return !fairPlay && locks.radarAllowed();
 	}
 
+	/** Whether the server lets the waypoint list and the map's menus offer Teleport. */
+	public static boolean teleportAllowed() {
+		return locks.teleportAllowed();
+	}
+
 	/** Whether there's a minimap and a map where the player is: the server allows them, and the dimension isn't one with the map off. */
 	public static boolean minimapAllowed() {
 		return !noMinimap && !mapOffHere();

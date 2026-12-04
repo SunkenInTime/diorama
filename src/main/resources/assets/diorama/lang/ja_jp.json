@@ -350,6 +350,8 @@
 	"diorama.new_waypoints.about": "作成したウェイポイントを最初にどこに表示するかを選びます。各ウェイポイントの編集画面で変更できます。すべて外すと、新しいウェイポイントは非表示で作成されます。",
 	"diorama.settings.map_add_waypoints": "マップから追加",
 	"diorama.settings.map_add_waypoints.tooltip": "マップを右クリックすると、「ここにウェイポイントを追加」及び「一時ウェイポイントを追加」という選択肢が表示されます。オフの場合、ウェイポイントはキー操作またはウェイポイント一覧から追加します。",
+	"diorama.settings.teleportation": "テレポート機能",
+	"diorama.settings.teleportation.tooltip": "ウェイポイント一覧、ウェイポイント編集画面、マップの右クリックメニューに「テレポート」を表示します。オフの場合、どこにも表示されません。",
 	"diorama.settings.map_waypoints_button": "ウェイポイントボタン",
 	"diorama.settings.map_waypoints_button.tooltip": "マップ上部に「ウェイポイント」ボタンを表示します。オフの場合でも対応するキーを押せばウェイポイント一覧を開くことが出来ます。",
 	"diorama.settings.map_settings_button": "設定ボタン",

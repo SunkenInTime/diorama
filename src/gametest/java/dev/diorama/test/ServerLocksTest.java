@@ -8,6 +8,8 @@ import dev.diorama.Settings;
 import dev.diorama.SettingsScreen;
 import dev.diorama.bake.TileKey;
 import dev.diorama.share.ShareClient;
+import dev.diorama.waypoint.Waypoint;
+import dev.diorama.waypoint.WaypointStore;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -27,6 +29,7 @@ final class ServerLocksTest {
 	/** Settings' tabs, in order. */
 	private static final int MINIMAP_TAB = 0;
 	private static final int RADAR_TAB = 1;
+	private static final int WAYPOINTS_TAB = TeleportOffTest.WAYPOINTS_TAB;
 	private static final int LOOK_TAB = 4;
 
 	private ServerLocksTest() {
@@ -40,6 +43,7 @@ final class ServerLocksTest {
 			s.radarOnMinimap = true;
 			s.radarOnMap = true;
 			s.alwaysFogOfWar = false;
+			s.allowTeleport = true;
 			s.save();
 		});
 		String saved = context.computeOnClient(mc -> read(mc.gameDirectory.toPath().resolve(Diorama.MOD_ID).resolve("config.json")));
@@ -97,11 +101,27 @@ final class ServerLocksTest {
 			context.setScreen(() -> null);
 		});
 
-		onServer(context, "none", "cave-maps-allowed=true\ncave-fog-of-war=false\nradar-allowed=true\n", () -> {
-			check(context, () -> ServerRules.caveMapsAllowed() && ServerRules.radarAllowed() && !ServerRules.fogOfWarForced(), "nothing locked");
+		// Teleport off, for a player who may use /tp: none of Diorama's Teleport buttons or menu lines.
+		onServer(context, "teleport", "teleport-allowed=false\n", () -> {
+			check(context, () -> ServerRules.caveMapsAllowed() && ServerRules.radarAllowed() && !ServerRules.fogOfWarForced() && !ServerRules.teleportAllowed(),
+				"only teleporting locked");
+			settings(context, WAYPOINTS_TAB, "teleportation", "teleport");
+		}, server -> {
+			String me = context.computeOnClient(mc -> mc.player.getName().getString());
+			server.command("op " + me);
+			context.waitFor(mc -> mc.getConnection().getCommands().getRoot().getChild("tp") != null, 400);
+			Waypoint camp = TeleportOffTest.camp(context);
+			TeleportOffTest.offered(context, camp, false, "locks-teleport");
+			context.runOnClient(mc -> WaypointStore.get().remove(camp));
+			server.command("deop " + me);
+		});
+
+		onServer(context, "none", "cave-maps-allowed=true\ncave-fog-of-war=false\nradar-allowed=true\nteleport-allowed=true\n", () -> {
+			check(context, () -> ServerRules.caveMapsAllowed() && ServerRules.radarAllowed() && !ServerRules.fogOfWarForced() && ServerRules.teleportAllowed(), "nothing locked");
 			settings(context, MINIMAP_TAB, "auto_caves", "none-minimap");
 			settings(context, RADAR_TAB, "radar_minimap", "none-radar");
 			settings(context, LOOK_TAB, "fog_of_war", "none-look");
+			settings(context, WAYPOINTS_TAB, "teleportation", "none-waypoints");
 		}, server -> {
 			pigs(context, server);
 			context.takeScreenshot("locks-none-minimap-pigs");
@@ -151,14 +171,15 @@ final class ServerLocksTest {
 				throw new AssertionError("The server's console " + (locks ? "says it locks settings" : "doesn't say it locks settings") + " for " + file);
 			}
 			String written = read(config);
-			for (String key : new String[] {"cave-maps-allowed=", "cave-fog-of-war=", "radar-allowed=", "web-map="}) {
+			for (String key : new String[] {"cave-maps-allowed=", "cave-fog-of-war=", "radar-allowed=", "teleport-allowed=", "web-map="}) {
 				if (!written.contains(key)) {
 					throw new AssertionError("The server didn't add " + key + " to its settings file:\n" + written);
 				}
 			}
 		}
-		check(context, () -> ServerRules.caveMapsAllowed() && ServerRules.radarAllowed() && !ServerRules.fogOfWarForced(), "nothing locked after leaving the " + name + " server");
-		check(context, () -> Settings.get().autoCaves && Settings.get().radarOnMinimap && Settings.get().radarOnMap && !Settings.get().alwaysFogOfWar,
+		check(context, () -> ServerRules.caveMapsAllowed() && ServerRules.radarAllowed() && !ServerRules.fogOfWarForced() && ServerRules.teleportAllowed(),
+			"nothing locked after leaving the " + name + " server");
+		check(context, () -> Settings.get().autoCaves && Settings.get().radarOnMinimap && Settings.get().radarOnMap && !Settings.get().alwaysFogOfWar && Settings.get().allowTeleport,
 			"the player's own settings back after leaving the " + name + " server");
 		try {
 			Files.deleteIfExists(config);
@@ -304,7 +325,8 @@ final class ServerLocksTest {
 	/** Checks {@code ok} on the client's thread, where the rules and settings live. */
 	private static void check(ClientGameTestContext context, java.util.function.BooleanSupplier ok, String what) {
 		String state = context.computeOnClient(mc -> ok.getAsBoolean() ? null
-			: "caves " + ServerRules.caveMapsAllowed() + ", radar " + ServerRules.radarAllowed() + ", fog forced " + ServerRules.fogOfWarForced());
+			: "caves " + ServerRules.caveMapsAllowed() + ", radar " + ServerRules.radarAllowed() + ", fog forced " + ServerRules.fogOfWarForced()
+				+ ", teleport " + ServerRules.teleportAllowed());
 		if (state != null) {
 			throw new AssertionError("Expected " + what + ": " + state);
 		}

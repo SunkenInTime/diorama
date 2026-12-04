@@ -350,6 +350,8 @@
     "diorama.new_waypoints.about": "Дзе спачатку паказваецца створаная вамі метка. У яе рэдактары гэта можна змяніць. Калі нічога не адзначана, новыя меткі спачатку схаваныя.",
     "diorama.settings.map_add_waypoints": "Дадаць з мапы",
     "diorama.settings.map_add_waypoints.tooltip": "ПКМ па мапе прапаноўвае дадаць указальнік або часовы ўказальнік. Калі адключана, указальнікі дадаюцца клавішай або са спіса ўказальнікаў.",
+    "diorama.settings.teleportation": "Тэлепартацыя",
+    "diorama.settings.teleportation.tooltip": "Прапануе тэлепорт у спісе ўказальнікаў, рэдактары ўказальніка і меню ПКМ па мапе. Калі адключана, тэлепорту няма нідзе.",
     "diorama.settings.map_waypoints_button": "Кнопка указальнікаў",
     "diorama.settings.map_waypoints_button.tooltip": "Кнопка указальнікаў наверсе мапы. Калі адключана, спіс указальнікаў адкрываецца клавішай.",
     "diorama.settings.map_settings_button": "Кнопка налад",

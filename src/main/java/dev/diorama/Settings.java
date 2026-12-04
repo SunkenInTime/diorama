@@ -227,6 +227,12 @@ public final class Settings {
 	/** Add waypoint and Add temporary waypoint in the map's right-click menu. */
 	public boolean mapAddWaypoints = true;
 	/**
+	 * Teleport in the waypoint list, the waypoint editor and the map's right-click menus. Off, none
+	 * of them offers it, as Xaero's Minimap's Teleportation and World Map's Map Teleportation do.
+	 * A server can turn it off for everyone ({@link ServerRules#teleportAllowed}).
+	 */
+	public boolean allowTeleport = true;
+	/**
 	 * The command sent to teleport, with {x}, {y} and {z} for the block. Servers that don't let
 	 * players use /tp often have their own teleport command.
 	 */

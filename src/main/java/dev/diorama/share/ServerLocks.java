@@ -27,14 +27,17 @@ import org.jspecify.annotations.Nullable;
  * @param caveMapsAllowed false: no cave slices, only the view from the sky
  * @param caveFogOfWar true: cave slices show only blocks the player has seen, as "Fog of war always" does
  * @param radarAllowed false: no players or mobs on the minimap or the map
+ * @param teleportAllowed false: no Teleport in the waypoint list or the map's menus, as Xaero's World
+ *     Map's {@code map_teleport_allowed}
  * @param mapOffDimensions the IDs of the dimensions with no map at all, as {@code minecraft:the_nether}
  */
-public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean radarAllowed, Set<String> mapOffDimensions) {
-	public static final ServerLocks NONE = new ServerLocks(true, false, true, Set.of());
+public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean radarAllowed, boolean teleportAllowed, Set<String> mapOffDimensions) {
+	public static final ServerLocks NONE = new ServerLocks(true, false, true, true, Set.of());
 
 	private static final String CAVE_MAPS = "cave-maps-allowed";
 	private static final String CAVE_FOG = "cave-fog-of-war";
 	private static final String RADAR = "radar-allowed";
+	private static final String TELEPORT = "teleport-allowed";
 	private static final String MAP_OFF = "map-off-dimensions";
 
 	/** Each setting: its key, what it means, its default. */
@@ -51,6 +54,10 @@ public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean
 			""", "false"},
 		{RADAR, """
 			# false: no players or mobs on the minimap or the map.
+			""", "true"},
+		{TELEPORT, """
+			# false: no Teleport buttons in the waypoint list or the map's right-click menus. Players
+			# who may use /tp can still type it.
 			""", "true"},
 		{MAP_OFF, """
 			# Dimensions where Diorama is off: no minimap, no map, no waypoints in the world, and
@@ -107,6 +114,7 @@ public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean
 			flag(properties, CAVE_MAPS, NONE.caveMapsAllowed, where),
 			flag(properties, CAVE_FOG, NONE.caveFogOfWar, where),
 			flag(properties, RADAR, NONE.radarAllowed, where),
+			flag(properties, TELEPORT, NONE.teleportAllowed, where),
 			dimensions(properties.getProperty(MAP_OFF, "")));
 	}
 
@@ -148,7 +156,7 @@ public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean
 		try (DataOutputStream out = new DataOutputStream(bytes)) {
 			out.writeByte(ShareProtocol.LOCKS);
 			out.writeUTF(CAVE_MAPS + "=" + this.caveMapsAllowed + "\n" + CAVE_FOG + "=" + this.caveFogOfWar + "\n" + RADAR + "=" + this.radarAllowed + "\n"
-				+ MAP_OFF + "=" + String.join(",", this.mapOffDimensions) + "\n");
+				+ TELEPORT + "=" + this.teleportAllowed + "\n" + MAP_OFF + "=" + String.join(",", this.mapOffDimensions) + "\n");
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
