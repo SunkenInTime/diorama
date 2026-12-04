@@ -396,7 +396,7 @@ final class AddonsSettingsTest {
 		context.waitTicks(10);
 		// The Minimap tab with the server's note too (a server sending cave-maps-allowed=false): one
 		// line for both, the server's, so no row runs into Done.
-		context.runOnClient(mc -> dev.diorama.ServerRules.onLocks(new dev.diorama.share.ServerLocks(false, false, true, Set.of())));
+		context.runOnClient(mc -> dev.diorama.ServerRules.onLocks(new dev.diorama.share.ServerLocks(false, false, true, true, Set.of())));
 		openSettings(context, 0);
 		context.getInput().setCursorPos(2, 2);
 		context.waitTicks(3);

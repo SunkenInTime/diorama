@@ -67,17 +67,17 @@ final class SettingsScrollTest {
 			throw new AssertionError("Waypoints kept its scroll after another tab was picked: " + context.computeOnClient(mc -> screen(mc).scroll()));
 		}
 
-		// At the top, the Distance slider runs past the tab's bottom edge, cut off there. Pointed at
+		// At the top, the Text size slider runs past the tab's bottom edge, cut off there. Pointed at
 		// and clicked where it's cut off, over the line above Done, it neither lights up nor changes.
-		AbstractWidget slider = context.computeOnClient(mc -> distanceSlider(mc));
+		AbstractWidget slider = context.computeOnClient(mc -> textSizeSlider(mc));
 		double[] below = context.computeOnClient(mc -> {
 			ScreenRectangle area = screen(mc).tabArea();
 			if (slider.getY() >= area.bottom() || slider.getBottom() <= area.bottom() + 2) {
-				throw new AssertionError("The Distance slider (" + slider.getY() + " to " + slider.getBottom() + ") isn't cut off by the tab's bottom " + area.bottom());
+				throw new AssertionError("The Text size slider (" + slider.getY() + " to " + slider.getBottom() + ") isn't cut off by the tab's bottom " + area.bottom());
 			}
 			return new double[] {slider.getX() + 6, area.bottom() + 2};
 		});
-		int distance = context.computeOnClient(mc -> Settings.get().waypointDistance);
+		int size = context.computeOnClient(mc -> Settings.get().waypointWorldTextSize);
 		pointAt(context, below[0], below[1]);
 		context.waitTicks(3);
 		context.takeScreenshot("settings-05-small-cut-off-pointed-at");
@@ -86,9 +86,9 @@ final class SettingsScrollTest {
 		}
 		context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_LEFT);
 		context.waitTicks(3);
-		if (!(context.computeOnClient(mc -> mc.gui.screen()) instanceof SettingsScreen) || context.computeOnClient(mc -> Settings.get().waypointDistance) != distance) {
-			throw new AssertionError("A click below the tab reached the slider cut off there: distance " + distance + " became "
-				+ context.computeOnClient(mc -> Settings.get().waypointDistance));
+		if (!(context.computeOnClient(mc -> mc.gui.screen()) instanceof SettingsScreen) || context.computeOnClient(mc -> Settings.get().waypointWorldTextSize) != size) {
+			throw new AssertionError("A click below the tab reached the slider cut off there: text size " + size + " became "
+				+ context.computeOnClient(mc -> Settings.get().waypointWorldTextSize));
 		}
 
 		// The wheel over the settings brings it into view, and then a click at its right end works.
@@ -103,19 +103,22 @@ final class SettingsScrollTest {
 		}
 		int scrolled = context.computeOnClient(mc -> screen(mc).scroll());
 		if (scrolled <= 0 || !context.computeOnClient(mc -> slider.getBottom() <= screen(mc).tabArea().bottom())) {
-			throw new AssertionError("The wheel didn't bring the Distance slider into view: scrolled " + scrolled);
+			throw new AssertionError("The wheel didn't bring the Text size slider into view: scrolled " + scrolled);
 		}
 		double[] end = context.computeOnClient(mc -> new double[] {slider.getRight() - 2, slider.getY() + slider.getHeight() / 2.0});
 		pointAt(context, end[0], end[1]);
 		context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_LEFT);
 		context.waitTicks(3);
-		int farthest = Settings.WAYPOINT_DISTANCES[Settings.WAYPOINT_DISTANCES.length - 1];
-		if (context.computeOnClient(mc -> Settings.get().waypointDistance) != farthest) {
-			throw new AssertionError("Clicking the scrolled-in slider at its right end set the distance to "
-				+ context.computeOnClient(mc -> Settings.get().waypointDistance) + ", not " + farthest);
+		int biggest = context.computeOnClient(mc -> {
+			int[] sizes = dev.diorama.render.TextSize.sizes();
+			return sizes[sizes.length - 1];
+		});
+		if (context.computeOnClient(mc -> Settings.get().waypointWorldTextSize) != biggest) {
+			throw new AssertionError("Clicking the scrolled-in slider at its right end set the text size to "
+				+ context.computeOnClient(mc -> Settings.get().waypointWorldTextSize) + ", not " + biggest);
 		}
 		context.runOnClient(mc -> {
-			Settings.get().waypointDistance = distance;
+			Settings.get().waypointWorldTextSize = size;
 			Settings.get().save();
 		});
 
@@ -249,9 +252,9 @@ final class SettingsScrollTest {
 		return null;
 	}
 
-	/** The Waypoints tab's Distance slider. */
-	private static AbstractWidget distanceSlider(Minecraft mc) {
-		String label = net.minecraft.network.chat.Component.translatable("diorama.settings.waypoint_distance").getString() + ": ";
+	/** The Waypoints tab's Text size slider, for waypoint labels in the world. */
+	private static AbstractWidget textSizeSlider(Minecraft mc) {
+		String label = net.minecraft.network.chat.Component.translatable("diorama.settings.waypoint_text_size").getString() + ": ";
 		for (AbstractWidget widget : screen(mc).tabWidgets()) {
 			if (!(widget instanceof Checkbox) && widget.getMessage().getString().startsWith(label)) {
 				return widget;

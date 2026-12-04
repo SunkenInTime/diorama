@@ -218,6 +218,7 @@ public final class SettingsScreen extends Screen {
 		waypoints.toggle("portals", () -> s.portalMarkers, v -> s.portalMarkers = v);
 		waypoints.toggle("map_add_waypoints", () -> s.mapAddWaypoints, v -> s.mapAddWaypoints = v);
 		waypoints.toggle("portals_world", () -> s.portalMarkersInWorld, v -> s.portalMarkersInWorld = v);
+		waypoints.toggle("teleportation", () -> s.allowTeleport, v -> s.allowTeleport = v, ServerRules.teleportAllowed() ? null : false);
 		// Where new waypoints show, three boxes on a screen of their own, first under the checkboxes
 		// that say where waypoints show.
 		waypoints.open("new_waypoints", () -> this.minecraft.gui.setScreen(new NewWaypointsScreen(this)));

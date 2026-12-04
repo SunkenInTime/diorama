@@ -1,6 +1,7 @@
 package dev.diorama.waypoint;
 
 import dev.diorama.MapSession;
+import dev.diorama.ServerRules;
 import dev.diorama.Settings;
 import java.time.LocalTime;
 import java.util.List;
@@ -69,11 +70,20 @@ public final class Waypoints {
 	}
 
 	/**
+	 * Whether Diorama offers teleporting at all: the player's Teleportation setting is on and the
+	 * server doesn't turn it off. Off, Teleport is left out of every list and menu, as Add waypoint
+	 * is with its setting off, rather than greyed out like a teleport the player may not use here.
+	 */
+	public static boolean teleportOn() {
+		return Settings.get().allowTeleport && ServerRules.teleportAllowed();
+	}
+
+	/**
 	 * The server only sends the commands a player may use, so teleporting is offered when it sent
 	 * the teleport command's first word.
 	 */
 	public static boolean canTeleport() {
-		return mayUse(Settings.get().teleportCommand);
+		return teleportOn() && mayUse(Settings.get().teleportCommand);
 	}
 
 	/**
@@ -107,8 +117,9 @@ public final class Waypoints {
 			.replace("{x}", Integer.toString(x))
 			.replace("{y}", Integer.toString(y))
 			.replace("{z}", Integer.toString(z));
-		// The command packet holds 256 characters; a longer one throws instead of sending.
-		if (player != null && command.length() <= 256) {
+		// The command packet holds 256 characters; a longer one throws instead of sending. A menu
+		// left open while the server's lock came in can still be clicked, so that's checked here too.
+		if (player != null && command.length() <= 256 && teleportOn()) {
 			player.connection.sendCommand(command);
 		}
 	}

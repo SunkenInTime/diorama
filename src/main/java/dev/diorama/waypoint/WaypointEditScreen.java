@@ -196,8 +196,10 @@ public final class WaypointEditScreen extends Screen {
 		if (!this.isNew) {
 			this.share = this.addRenderableWidget(Button.builder(Component.translatable("diorama.waypoint.share"), b -> this.share())
 				.bounds(previewLeft, this.previewBottom() + 38, previewWidth, 20).build());
-			this.teleport = this.addRenderableWidget(Button.builder(Component.translatable("diorama.waypoint.teleport"), b -> this.teleport())
-				.bounds(previewLeft, this.previewBottom() + 62, previewWidth, 20).build());
+			if (Waypoints.teleportOn()) {
+				this.teleport = this.addRenderableWidget(Button.builder(Component.translatable("diorama.waypoint.teleport"), b -> this.teleport())
+					.bounds(previewLeft, this.previewBottom() + 62, previewWidth, 20).build());
+			}
 		}
 
 		// The footer: only the two ways out, Save then Cancel, as vanilla orders them.

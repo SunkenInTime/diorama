@@ -297,6 +297,8 @@
 	"diorama.new_waypoints.about": "你新增的路徑點最初顯示在哪裡。可在每個路徑點的編輯畫面中變更。全部不勾選時，新路徑點建立後為隱藏狀態。",
 	"diorama.settings.map_add_waypoints": "在地圖上新增",
 	"diorama.settings.map_add_waypoints.tooltip": "右鍵地圖時提供「在此處新增路徑點」和「新增臨時路徑點」。關閉後，可用按鍵或在路徑點列表中新增。",
+	"diorama.settings.teleportation": "傳送功能",
+	"diorama.settings.teleportation.tooltip": "在路徑點列表、路徑點編輯畫面和地圖右鍵選單中提供「傳送」。關閉後，這些地方都不再提供傳送。",
 	"diorama.settings.map_waypoints_button": "路徑點按鈕",
 	"diorama.settings.map_waypoints_button.tooltip": "地圖頂部的路徑點按鈕。關閉後，仍可用按鍵開啟路徑點列表。",
 	"diorama.settings.map_settings_button": "設定按鈕",

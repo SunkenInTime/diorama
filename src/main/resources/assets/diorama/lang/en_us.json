@@ -350,6 +350,8 @@
 	"diorama.new_waypoints.about": "Where a waypoint you make shows at first. Its editor can change that for each one. With none ticked, new waypoints start hidden.",
 	"diorama.settings.map_add_waypoints": "Add from the map",
 	"diorama.settings.map_add_waypoints.tooltip": "Right-clicking the map offers Add waypoint here and Add temporary waypoint. Off, waypoints are added with their key or from the waypoint list.",
+	"diorama.settings.teleportation": "Teleportation",
+	"diorama.settings.teleportation.tooltip": "Offers Teleport in the waypoint list, the waypoint editor and the map's right-click menu. Off, none of them does.",
 	"diorama.settings.map_waypoints_button": "Waypoints button",
 	"diorama.settings.map_waypoints_button.tooltip": "The Waypoints button at the top of the map. Off, its key still opens the waypoint list.",
 	"diorama.settings.map_settings_button": "Settings button",

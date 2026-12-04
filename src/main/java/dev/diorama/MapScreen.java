@@ -1220,10 +1220,12 @@ public final class MapScreen extends Screen {
 				this.minecraft.gui.setScreen(null);
 			}
 		}));
-		items.add(MapMenu.Item.action(Component.translatable("diorama.menu.teleport_here"), Waypoints.canTeleport(dimension), () -> {
-			Waypoints.teleport(dimension, x, y, z);
-			this.minecraft.gui.setScreen(null);
-		}));
+		if (Waypoints.teleportOn()) {
+			items.add(MapMenu.Item.action(Component.translatable("diorama.menu.teleport_here"), Waypoints.canTeleport(dimension), () -> {
+				Waypoints.teleport(dimension, x, y, z);
+				this.minecraft.gui.setScreen(null);
+			}));
+		}
 		if (Settings.get().mapAddWaypoints) {
 			items.add(MapMenu.Item.action(Component.translatable("diorama.menu.add_waypoint"), true, () -> {
 				Waypoint waypoint = Waypoints.at(spot, dimension);
@@ -1265,10 +1267,12 @@ public final class MapScreen extends Screen {
 				this.minecraft.gui.setScreen(null);
 			}
 		})));
-		items.add(MapMenu.Item.action(Component.translatable("diorama.waypoint.teleport"), Waypoints.canTeleport(waypoint.dimension), ifHeld(waypoint, () -> {
-			Waypoints.teleport(waypoint.dimension, waypoint.x, waypoint.y, waypoint.z);
-			this.minecraft.gui.setScreen(null);
-		})));
+		if (Waypoints.teleportOn()) {
+			items.add(MapMenu.Item.action(Component.translatable("diorama.waypoint.teleport"), Waypoints.canTeleport(waypoint.dimension), ifHeld(waypoint, () -> {
+				Waypoints.teleport(waypoint.dimension, waypoint.x, waypoint.y, waypoint.z);
+				this.minecraft.gui.setScreen(null);
+			})));
+		}
 		// Copying stays open to say it copied, so a waypoint gone since closes the menu instead.
 		String coordinates = shown.x + " " + shown.y + " " + shown.z;
 		items.add(MapMenu.Item.stays(Component.translatable("diorama.menu.copy_coordinates"), Component.translatable("diorama.menu.copied"), () -> {
