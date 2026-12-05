@@ -176,7 +176,43 @@ afterEvaluate {
 			logger.lifecycle("${actual.size} API files in ${releaseFile.name} match ${apiFile.name}, no Minecraft or loader names")
 		}
 	}
+	val checkServerProperties = tasks.register("checkServerProperties") {
+		group = "verification"
+		description = "Checks config/diorama-server.properties is only read and updated through ServerProperties."
+		val javaDir = rootProject.file("src/main/java")
+		inputs.dir(javaDir)
+		val marker = layout.buildDirectory.file("checkServerProperties/ok")
+		outputs.file(marker)
+		doLast {
+			val blockComments = Regex("/\\*[\\s\\S]*?\\*/")
+			val lineComments = Regex("//[^\\n]*")
+			val directFileLiteral = Regex("\"diorama-server\\.properties\"")
+			val directResolve = Regex("\\.resolve\\(\\s*(?:ServerProperties|ShareSettings|WebSettings)\\.FILE\\s*\\)")
+			val problems = mutableListOf<String>()
+			javaDir.walkTopDown()
+				.filter { it.isFile && it.name.endsWith(".java") }
+				.sortedBy { it.path }
+				.forEach { file ->
+					val rel = file.relativeTo(javaDir).invariantSeparatorsPath
+					if (rel == "dev/diorama/share/ServerProperties.java") return@forEach
+					val code = lineComments.replace(blockComments.replace(file.readText(Charsets.UTF_8), ""), "")
+					if (directFileLiteral.containsMatchIn(code)) {
+						problems.add("$rel hard-codes \"diorama-server.properties\" — use ServerProperties.FILE and ServerProperties.load(...)")
+					}
+					if (directResolve.containsMatchIn(code)) {
+						problems.add("$rel resolves diorama-server.properties directly — use ServerProperties.load(...) or ServerProperties.path(...)")
+					}
+				}
+			if (problems.isNotEmpty()) {
+				throw GradleException("Direct diorama-server.properties access outside ServerProperties:\n  " + problems.joinToString("\n  "))
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("ok\n")
+			}
+		}
+	}
 	tasks.named("check") {
-		dependsOn(checkApiCopy)
+		dependsOn(checkApiCopy, checkServerProperties)
 	}
 }

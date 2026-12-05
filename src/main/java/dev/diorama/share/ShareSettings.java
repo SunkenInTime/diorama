@@ -6,11 +6,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import org.jspecify.annotations.Nullable;
@@ -24,8 +22,28 @@ import org.jspecify.annotations.Nullable;
  * @param kilobytesPerSecond the most the server sends one player each second
  */
 public record ShareSettings(boolean share, Land land, int kilobytesPerSecond) {
-	public static final String FILE = "diorama-server.properties";
+	public static final String FILE = ServerProperties.FILE;
 	public static final ShareSettings DEFAULTS = new ShareSettings(true, Land.VISITED, 500);
+
+	private static final String HEADER = """
+		# Diorama on this server: which part of the map players with Diorama share.
+		# Players without Diorama, and servers without it, are unaffected.
+		""";
+
+	private static final List<ServerProperties.Entry> SETTINGS = List.of(
+		new ServerProperties.Entry("share-map", """
+			# true: players with Diorama see land other players explored on their map, drawn with
+			# their own resource pack. Only the view from the sky; caves stay what each player found.
+			""", Boolean.toString(DEFAULTS.share())),
+		new ServerProperties.Entry("share-land", """
+			# Which land is shared:
+			#   visited   - chunks players have spent time near (default)
+			#   generated - every finished chunk in the world, for worlds pre-generated with Chunky and the like
+			""", DEFAULTS.land().key()),
+		new ServerProperties.Entry("share-kilobytes-per-second", """
+			# The most this server sends each player for the shared map, in kilobytes a second.
+			""", Integer.toString(DEFAULTS.kilobytesPerSecond()))
+	);
 
 	/** Which land the shared map shows. */
 	public enum Land {
@@ -53,21 +71,16 @@ public record ShareSettings(boolean share, Land land, int kilobytesPerSecond) {
 
 	/** Reads the settings from {@code configFolder}, writing the defaults there if there are none yet. */
 	public static ShareSettings load(Path configFolder) {
-		Path file = configFolder.resolve(FILE);
-		if (!Files.exists(file)) {
-			try {
-				Files.createDirectories(configFolder);
-				Files.writeString(file, DEFAULTS.text());
-			} catch (IOException e) {
-				Diorama.LOGGER.warn("Couldn't write the default map sharing settings to {}", file, e);
-			}
-			return DEFAULTS;
-		}
-		Properties properties = new Properties();
-		try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-			properties.load(reader);
-		} catch (IOException | IllegalArgumentException e) {
-			Diorama.LOGGER.warn("Couldn't read the map sharing settings in {}; using the defaults", file, e);
+		Path file = ServerProperties.path(configFolder);
+		Properties properties = ServerProperties.load(
+			configFolder,
+			HEADER,
+			SETTINGS,
+			true,
+			e -> Diorama.LOGGER.warn("Couldn't read the map sharing settings in {}; using the defaults", file, e),
+			e -> Diorama.LOGGER.warn("Couldn't write the default map sharing settings to {}", file, e)
+		);
+		if (properties == null) {
 			return DEFAULTS;
 		}
 		String shareText = properties.getProperty("share-map", "true").trim();
@@ -91,26 +104,6 @@ public record ShareSettings(boolean share, Land land, int kilobytesPerSecond) {
 			}
 		}
 		return new ShareSettings(share, land, kilobytes);
-	}
-
-	/** The settings as the file has them, with what each means. */
-	String text() {
-		return """
-			# Diorama on this server: which part of the map players with Diorama share.
-			# Players without Diorama, and servers without it, are unaffected.
-
-			# true: players with Diorama see land other players explored on their map, drawn with
-			# their own resource pack. Only the view from the sky; caves stay what each player found.
-			share-map=%s
-
-			# Which land is shared:
-			#   visited   - chunks players have spent time near (default)
-			#   generated - every finished chunk in the world, for worlds pre-generated with Chunky and the like
-			share-land=%s
-
-			# The most this server sends each player for the shared map, in kilobytes a second.
-			share-kilobytes-per-second=%d
-			""".formatted(this.share, this.land.key(), this.kilobytesPerSecond);
 	}
 
 	/** As the server sends them: the protocol version, then the settings. */

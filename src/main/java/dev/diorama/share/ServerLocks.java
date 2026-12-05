@@ -6,13 +6,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
@@ -41,32 +39,32 @@ public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean
 	private static final String MAP_OFF = "map-off-dimensions";
 
 	/** Each setting: its key, what it means, its default. */
-	private static final String[][] SETTINGS = {
-		{CAVE_MAPS, """
+	private static final List<ServerProperties.Entry> SETTINGS = List.of(
+		new ServerProperties.Entry(CAVE_MAPS, """
 			# Map settings this server decides for players with Diorama. Their own settings come back
 			# when they leave. false: no cave maps underground, only the view from the sky; in the
 			# Nether, only what each player has seen under the roof. The web map can't know what
 			# each player has seen, so it leaves out the Nether while this is false.
-			""", "true"},
-		{CAVE_FOG, """
+			""", "true"),
+		new ServerProperties.Entry(CAVE_FOG, """
 			# true: cave maps show only the blocks each player has seen (fog of war), and players
 			# can't turn it off. The web map leaves out the Nether while this is true.
-			""", "false"},
-		{RADAR, """
+			""", "false"),
+		new ServerProperties.Entry(RADAR, """
 			# false: no players or mobs on the minimap or the map.
-			""", "true"},
-		{TELEPORT, """
+			""", "true"),
+		new ServerProperties.Entry(TELEPORT, """
 			# false: no Teleport in the waypoint list, the waypoint editor or the map's right-click
 			# menus, for players with a Diorama newer than 0.12.0 (older ones ignore it). Players who
 			# may use /tp can still type it.
-			""", "true"},
-		{MAP_OFF, """
+			""", "true"),
+		new ServerProperties.Entry(MAP_OFF, """
 			# Dimensions where Diorama is off: no minimap, no map, no waypoints in the world, and
 			# nothing is mapped there; the web map leaves them out too. Dimension IDs separated by
 			# commas, for example minecraft:the_nether,somemod:maze. Empty: the map works in every
 			# dimension.
-			""", ""},
-	};
+			""", "")
+	);
 
 	/** Whether this locks anything at all. */
 	public boolean any() {
@@ -78,34 +76,16 @@ public record ServerLocks(boolean caveMapsAllowed, boolean caveFogOfWar, boolean
 	 * what each means; singleplayer only reads a file a modpack put there, and writes nothing.
 	 */
 	public static ServerLocks load(Path configFolder, boolean addMissing) {
-		Path file = configFolder.resolve(ShareSettings.FILE);
-		if (!Files.exists(file) && !addMissing) {
+		Path file = ServerProperties.path(configFolder);
+		Properties properties = ServerProperties.load(
+			configFolder,
+			SETTINGS,
+			addMissing,
+			e -> Diorama.LOGGER.warn("Couldn't read the map settings locks in {}; locking none", file, e),
+			e -> Diorama.LOGGER.warn("Couldn't add the map settings locks to {}", file, e)
+		);
+		if (properties == null) {
 			return NONE;
-		}
-		Properties properties = new Properties();
-		if (Files.exists(file)) {
-			try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-				properties.load(reader);
-			} catch (IOException | IllegalArgumentException e) {
-				Diorama.LOGGER.warn("Couldn't read the map settings locks in {}; locking none", file, e);
-				return NONE;
-			}
-		}
-		if (addMissing) {
-			StringBuilder missing = new StringBuilder();
-			for (String[] setting : SETTINGS) {
-				if (!properties.containsKey(setting[0])) {
-					missing.append('\n').append(setting[1]).append(setting[0]).append('=').append(setting[2]).append('\n');
-				}
-			}
-			if (!missing.isEmpty()) {
-				try {
-					Files.createDirectories(configFolder);
-					Files.writeString(file, (Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "") + missing, StandardCharsets.UTF_8);
-				} catch (IOException e) {
-					Diorama.LOGGER.warn("Couldn't add the map settings locks to {}", file, e);
-				}
-			}
 		}
 		return of(properties, file.toString());
 	}
