@@ -4,10 +4,8 @@ import dev.diorama.Diorama;
 import dev.diorama.Projection;
 import dev.diorama.bake.TileKey;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.function.DoubleConsumer;
@@ -259,59 +257,50 @@ public final class ImageExport {
 		int[][] tiles = new int[columns][];
 		byte[][] lights = new byte[columns][];
 		int[][] band = new int[TILE][];
-		Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-		Files.createDirectories(file.toAbsolutePath().getParent());
-		try (OutputStream stream = Files.newOutputStream(temp); PngWriter png = new PngWriter(stream, area.width(), area.height())) {
-			png.text("Software", "Diorama");
-			for (long tv = tileV0; tv <= tileV1; tv++) {
-				for (int c = 0; c < columns; c++) {
-					TileStore.Saved saved = source.tile((int) (tileU0 + c), (int) tv, lod);
-					tiles[c] = saved == null ? null : saved.pixels();
-					lights[c] = saved == null ? null : saved.blockLight();
-				}
-				long rowStart = Math.max(area.y(), tv * TILE);
-				int rows = (int) (Math.min(area.y() + area.height(), (tv + 1) * TILE) - rowStart);
-				// Rows are finished in parallel: the fog takes most of the time.
-				IntStream.range(0, rows).parallel().forEach(r -> {
-					int[] row = band[r] == null || band[r].length != area.width() ? new int[area.width()] : band[r];
-					band[r] = row;
-					long gy = rowStart + r;
-					int ty = (int) (gy - Math.floorDiv(gy, TILE) * TILE);
+		AtomicFiles.writeStream(file, stream -> {
+			try (PngWriter png = new PngWriter(stream, area.width(), area.height())) {
+				png.text("Software", "Diorama");
+				for (long tv = tileV0; tv <= tileV1; tv++) {
 					for (int c = 0; c < columns; c++) {
-						long tileX0 = (tileU0 + c) * TILE;
-						int from = (int) Math.max(0, area.x() - tileX0);
-						int to = (int) Math.min(TILE, area.x() + area.width() - tileX0);
-						int at = (int) (tileX0 + from - area.x());
-						int[] tile = tiles[c];
-						if (tile == null) {
-							Arrays.fill(row, at, at + to - from, 0);
-						} else {
-							System.arraycopy(tile, ty * TILE + from, row, at, to - from);
-							if (night > 0) {
-								byte[] light = lights[c];
-								for (int x = from; x < to; x++) {
-									row[at + x - from] = dev.diorama.render.NightLook.light(row[at + x - from], light == null ? 0 : lightAt(light, x, ty), night);
+						TileStore.Saved saved = source.tile((int) (tileU0 + c), (int) tv, lod);
+						tiles[c] = saved == null ? null : saved.pixels();
+						lights[c] = saved == null ? null : saved.blockLight();
+					}
+					long rowStart = Math.max(area.y(), tv * TILE);
+					int rows = (int) (Math.min(area.y() + area.height(), (tv + 1) * TILE) - rowStart);
+					// Rows are finished in parallel: the fog takes most of the time.
+					IntStream.range(0, rows).parallel().forEach(r -> {
+						int[] row = band[r] == null || band[r].length != area.width() ? new int[area.width()] : band[r];
+						band[r] = row;
+						long gy = rowStart + r;
+						int ty = (int) (gy - Math.floorDiv(gy, TILE) * TILE);
+						for (int c = 0; c < columns; c++) {
+							long tileX0 = (tileU0 + c) * TILE;
+							int from = (int) Math.max(0, area.x() - tileX0);
+							int to = (int) Math.min(TILE, area.x() + area.width() - tileX0);
+							int at = (int) (tileX0 + from - area.x());
+							int[] tile = tiles[c];
+							if (tile == null) {
+								Arrays.fill(row, at, at + to - from, 0);
+							} else {
+								System.arraycopy(tile, ty * TILE + from, row, at, to - from);
+								if (night > 0) {
+									byte[] light = lights[c];
+									for (int x = from; x < to; x++) {
+										row[at + x - from] = dev.diorama.render.NightLook.light(row[at + x - from], light == null ? 0 : lightAt(light, x, ty), night);
+									}
 								}
 							}
 						}
+						finish.row(row, gy, area.x());
+					});
+					for (int r = 0; r < rows; r++) {
+						png.row(band[r], 0);
 					}
-					finish.row(row, gy, area.x());
-				});
-				for (int r = 0; r < rows; r++) {
-					png.row(band[r], 0);
+					progress.accept((double) (tv - tileV0 + 1) / (tileV1 - tileV0 + 1));
 				}
-				progress.accept((double) (tv - tileV0 + 1) / (tileV1 - tileV0 + 1));
 			}
-		} catch (IOException | RuntimeException e) {
-			Files.deleteIfExists(temp);
-			throw e;
-		}
-		try {
-			Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-		} catch (IOException | RuntimeException e) {
-			Files.deleteIfExists(temp);
-			throw e;
-		}
+		});
 	}
 
 	/** A tile's block light (0..1) under its pixel (x, y), blended between the values around it. */

@@ -176,7 +176,70 @@ afterEvaluate {
 			logger.lifecycle("${actual.size} API files in ${releaseFile.name} match ${apiFile.name}, no Minecraft or loader names")
 		}
 	}
+	val checkAtomicMoves = tasks.register("checkAtomicMoves") {
+		group = "verification"
+		description = "Checks atomic file writes and moves go through AtomicFiles so AtomicMoveNotSupportedException fallback and temp cleanup are never skipped."
+		val mainJava = rootProject.file("src/main/java")
+		inputs.dir(mainJava)
+		val marker = layout.buildDirectory.file("checkAtomicMoves/ok")
+		outputs.file(marker)
+		doLast {
+			val owner = mainJava.toPath().resolve("dev/diorama/data/AtomicFiles.java")
+			val rawMove = Regex("""\bFiles\.move\s*\(|\bATOMIC_MOVE\b""")
+			val problems = mutableListOf<String>()
+			var scanned = 0
+			java.nio.file.Files.walk(mainJava.toPath()).use { stream ->
+				stream.filter { java.nio.file.Files.isRegularFile(it) && it.toString().endsWith(".java") }
+					.sorted()
+					.forEach { path ->
+						scanned++
+						if (path == owner) {
+							return@forEach
+						}
+						val rel = mainJava.toPath().relativize(path).toString().replace('\\', '/')
+						var inBlockComment = false
+						java.nio.file.Files.readAllLines(path).forEachIndexed { idx, rawLine ->
+							val code = StringBuilder()
+							var i = 0
+							while (i < rawLine.length) {
+								if (inBlockComment) {
+									if (i + 1 < rawLine.length && rawLine[i] == '*' && rawLine[i + 1] == '/') {
+										inBlockComment = false
+										i += 2
+									} else {
+										i++
+									}
+								} else if (i + 1 < rawLine.length && rawLine[i] == '/' && rawLine[i + 1] == '/') {
+									break
+								} else if (i + 1 < rawLine.length && rawLine[i] == '/' && rawLine[i + 1] == '*') {
+									inBlockComment = true
+									i += 2
+								} else {
+									code.append(rawLine[i])
+									i++
+								}
+							}
+							if (rawMove.containsMatchIn(code)) {
+								problems.add("$rel:${idx + 1}: ${rawLine.trim()}")
+							}
+						}
+					}
+			}
+			if (problems.isNotEmpty()) {
+				throw GradleException(
+					"Direct Files.move / ATOMIC_MOVE found outside AtomicFiles.java.\n" +
+						"Use AtomicFiles (write / writeStream / writeString / writeBytes / moveReplacing / moveNew) " +
+						"so AtomicMoveNotSupportedException fallback and temp-file cleanup are consistent:\n  " +
+						problems.joinToString("\n  ")
+				)
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("Scanned $scanned Java files; all atomic writes/moves go through AtomicFiles.java\n")
+			}
+		}
+	}
 	tasks.named("check") {
-		dependsOn(checkApiCopy)
+		dependsOn(checkApiCopy, checkAtomicMoves)
 	}
 }

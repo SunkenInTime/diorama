@@ -5,10 +5,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -252,15 +250,7 @@ public final class SeenBiomes {
 					out.writeShort(number);
 				}
 			}
-			Files.createDirectories(this.folder);
-			// Whole or not at all: a file cut short by a crash would lose the region.
-			Path part = file.resolveSibling(file.getFileName() + ".part");
-			Files.write(part, bytes.toByteArray());
-			try {
-				Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(part, file, StandardCopyOption.REPLACE_EXISTING);
-			}
+			AtomicFiles.writeBytes(file, bytes.toByteArray());
 			return true;
 		} catch (IOException | RuntimeException e) {
 			Diorama.LOGGER.warn("Couldn't save the biomes in {}", file, e);

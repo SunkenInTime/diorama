@@ -10,13 +10,12 @@ import com.google.gson.stream.JsonWriter;
 import dev.diorama.Diorama;
 import dev.diorama.Maps;
 import dev.diorama.WorldKey;
+import dev.diorama.data.AtomicFiles;
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -318,14 +317,11 @@ public final class DrawingStore {
 			return true;
 		}
 		try {
-			Files.createDirectories(this.file.getParent());
-			Path temp = this.file.resolveSibling("drawings.json.tmp");
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
+			AtomicFiles.write(this.file, writer -> {
 				List<Drawing> all = new ArrayList<>(this.drawings);
 				all.addAll(this.elsewhere);
 				GSON.toJson(all, writer);
-			}
-			Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			});
 			return true;
 		} catch (IOException | RuntimeException e) {
 			// Gson wraps writer failures (a full disk, say) in unchecked exceptions.

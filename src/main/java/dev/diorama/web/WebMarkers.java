@@ -3,6 +3,7 @@ package dev.diorama.web;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.diorama.Diorama;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.share.OperatorWaypoints;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,7 +62,7 @@ final class WebMarkers {
 		json.add("markers", list);
 		Path file = this.folder.resolve(FILE);
 		try {
-			OperatorWaypoints.write(file, json.toString());
+			AtomicFiles.writeString(file, json.toString());
 			this.published = true;
 		} catch (IOException e) {
 			this.published = false;

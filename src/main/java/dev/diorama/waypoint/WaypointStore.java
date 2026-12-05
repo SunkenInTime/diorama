@@ -14,13 +14,12 @@ import dev.diorama.WorldKey;
 import dev.diorama.api.EditResult;
 import dev.diorama.api.MapId;
 import dev.diorama.api.WaypointBatch;
+import dev.diorama.data.AtomicFiles;
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -1007,12 +1006,7 @@ public final class WaypointStore {
 	/** Writes folders.json; false if the disk refused, which is logged. */
 	private boolean saveFolders() {
 		try {
-			Files.createDirectories(this.foldersFile.getParent());
-			Path temp = this.foldersFile.resolveSibling("folders.json.tmp");
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-				GSON.toJson(this.folders, writer);
-			}
-			Files.move(temp, this.foldersFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.write(this.foldersFile, writer -> GSON.toJson(this.folders, writer));
 			folderSaves++;
 			this.foldersOwed = false;
 			return true;
@@ -1035,12 +1029,8 @@ public final class WaypointStore {
 
 	private boolean saveWaypoints() {
 		try {
-			Files.createDirectories(this.file.getParent());
-			Path temp = this.file.resolveSibling("waypoints.json.tmp");
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-				GSON.toJson(this.everyWaypoint().stream().filter(w -> w.kind != Waypoint.Kind.TEMPORARY).toList(), writer);
-			}
-			Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.write(this.file, writer ->
+				GSON.toJson(this.everyWaypoint().stream().filter(w -> w.kind != Waypoint.Kind.TEMPORARY).toList(), writer));
 			saves++;
 			return true;
 		} catch (IOException | RuntimeException e) {

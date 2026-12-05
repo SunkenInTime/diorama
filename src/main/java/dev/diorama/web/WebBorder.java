@@ -3,13 +3,12 @@ package dev.diorama.web;
 import dev.diorama.Diorama;
 import dev.diorama.Facing;
 import dev.diorama.compat.ChunkyBorder;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.data.ChunkSnapshot;
 import dev.diorama.data.SavedChunk;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -352,10 +351,8 @@ public final class WebBorder {
 				return;
 			}
 			Path file = this.folder.resolve(FILE);
-			Path part = this.folder.resolve(FILE + ".part");
 			try {
-				Files.writeString(part, json, StandardCharsets.UTF_8);
-				Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+				AtomicFiles.writeString(file, json);
 				this.written = json;
 			} catch (IOException e) {
 				Diorama.LOGGER.warn("Couldn't write the web map's {}", FILE, e);
