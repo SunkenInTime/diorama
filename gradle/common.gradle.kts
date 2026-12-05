@@ -176,7 +176,194 @@ afterEvaluate {
 			logger.lifecycle("${actual.size} API files in ${releaseFile.name} match ${apiFile.name}, no Minecraft or loader names")
 		}
 	}
+	val checkTranslations = tasks.register("checkTranslations") {
+		group = "verification"
+		description = "Checks every translation file matches en_us.json (keys, format specifiers, no duplicates) and matches keys used in source."
+		val langDir = rootProject.file("src/main/resources/assets/diorama/lang")
+		val javaDir = rootProject.file("src/main/java")
+		val metaFiles = listOf(
+			rootProject.file("src/main/resources/fabric.mod.json"),
+			rootProject.file("src/main/resources/META-INF/mods.toml"),
+			rootProject.file("src/main/resources/META-INF/neoforge.mods.toml"),
+		).filter { it.exists() }
+		inputs.dir(langDir)
+		inputs.dir(javaDir)
+		inputs.files(metaFiles)
+		val marker = layout.buildDirectory.file("checkTranslations/ok")
+		outputs.file(marker)
+		doLast {
+			fun parseLangJson(file: File, problems: MutableList<String>): Map<String, String>? {
+				val text = file.readText(Charsets.UTF_8)
+				var i = 0
+				fun skipWs() {
+					while (i < text.length && text[i].isWhitespace()) i++
+				}
+				fun readString(): String {
+					if (i >= text.length || text[i] != '"') error("expected '\"' at offset $i")
+					i++
+					val sb = StringBuilder()
+					while (i < text.length) {
+						val c = text[i++]
+						when (c) {
+							'"' -> return sb.toString()
+							'\\' -> {
+								if (i >= text.length) error("unterminated escape at offset $i")
+								when (val esc = text[i++]) {
+									'"', '\\', '/' -> sb.append(esc)
+									'b' -> sb.append('\b')
+									'f' -> sb.append('\u000C')
+									'n' -> sb.append('\n')
+									'r' -> sb.append('\r')
+									't' -> sb.append('\t')
+									'u' -> {
+										if (i + 4 > text.length) error("short unicode escape at offset $i")
+										sb.append(text.substring(i, i + 4).toInt(16).toChar())
+										i += 4
+									}
+									else -> error("invalid escape '\\$esc' at offset ${i - 1}")
+								}
+							}
+							else -> {
+								if (c.code < 0x20) error("unescaped control character at offset ${i - 1}")
+								sb.append(c)
+							}
+						}
+					}
+					error("unterminated string")
+				}
+				return try {
+					skipWs()
+					if (i >= text.length || text[i] != '{') error("expected '{'")
+					i++
+					skipWs()
+					val map = linkedMapOf<String, String>()
+					if (i < text.length && text[i] == '}') {
+						i++
+					} else {
+						while (true) {
+							skipWs()
+							val key = readString()
+							skipWs()
+							if (i >= text.length || text[i] != ':') error("expected ':' after key \"$key\"")
+							i++
+							skipWs()
+							val value = readString()
+							if (map.put(key, value) != null) {
+								problems.add("${file.name}: duplicate key \"$key\" — keep one entry")
+							}
+							skipWs()
+							if (i >= text.length) error("unexpected end of file")
+							when (text[i]) {
+								',' -> i++
+								'}' -> {
+									i++
+									break
+								}
+								else -> error("expected ',' or '}' at offset $i")
+							}
+						}
+					}
+					skipWs()
+					if (i != text.length) error("trailing characters at offset $i")
+					map
+				} catch (e: Exception) {
+					problems.add("${file.name}: invalid translation JSON (${e.message})")
+					null
+				}
+			}
+
+			val fmtRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?([a-zA-Z%])""")
+			fun formatSpecifiers(value: String): Map<Int, String> {
+				val out = linkedMapOf<Int, String>()
+				var nextPos = 1
+				for (m in fmtRegex.findAll(value)) {
+					val conv = m.groupValues[2]
+					if (conv == "%") continue
+					val explicit = m.groupValues[1]
+					val idx = if (explicit.isNotEmpty()) explicit.toInt() else nextPos++
+					out[idx] = conv
+				}
+				return out
+			}
+
+			val problems = mutableListOf<String>()
+			val langFiles = langDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.sortedBy { it.name } ?: emptyList()
+			val parsed = linkedMapOf<String, Map<String, String>>()
+			for (f in langFiles) {
+				parseLangJson(f, problems)?.let { parsed[f.name] = it }
+			}
+			val en = parsed["en_us.json"]
+			if (en == null) {
+				problems.add("missing en_us.json in ${langDir.path}")
+			} else {
+				for ((name, entries) in parsed) {
+					if (name == "en_us.json") continue
+					val missing = (en.keys - entries.keys).sorted()
+					val extra = (entries.keys - en.keys).sorted()
+					if (missing.isNotEmpty()) {
+						problems.add("$name: missing ${missing.size} key(s) present in en_us.json: ${missing.joinToString(", ")} — add translations in $name")
+					}
+					if (extra.isNotEmpty()) {
+						problems.add("$name: ${extra.size} extra key(s) not in en_us.json: ${extra.joinToString(", ")} — remove them or add them to en_us.json")
+					}
+					for (key in (en.keys intersect entries.keys).sorted()) {
+						val enVal = en.getValue(key)
+						val trVal = entries.getValue(key)
+						if (enVal.isNotBlank() && trVal.isBlank()) {
+							problems.add("$name: blank translation for \"$key\"")
+						}
+						val enFmt = formatSpecifiers(enVal)
+						val trFmt = formatSpecifiers(trVal)
+						if (enFmt != trFmt) {
+							problems.add("$name: format specifiers for \"$key\" are $trFmt but en_us.json has $enFmt")
+						}
+					}
+				}
+
+				val allSources = buildString {
+					javaDir.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }.forEach { f ->
+						append(f.readText(Charsets.UTF_8))
+						append('\n')
+					}
+					metaFiles.forEach { f ->
+						append(f.readText(Charsets.UTF_8))
+						append('\n')
+					}
+				}
+				val translatableCall = Regex("""(?:Component\.translatable|KeyMapping)\(\s*"((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+)"(?=\s*[,)])""")
+				val missingInEn = translatableCall.findAll(allSources)
+					.map { it.groupValues[1] }
+					.filter { !it.endsWith(".") && it !in en }
+					.distinct()
+					.sorted()
+					.toList()
+				if (missingInEn.isNotEmpty()) {
+					problems.add("en_us.json: missing key(s) referenced in source: ${missingInEn.joinToString(", ")} — add them to en_us.json and all other lang files")
+				}
+
+				val dynamicPrefixes = Regex(""""((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+(?:\.|%))"""")
+					.findAll(allSources)
+					.map { it.groupValues[1].trimEnd('%') }
+					.toSet()
+				val orphaned = en.keys.filter { key ->
+					"\"$key\"" !in allSources && dynamicPrefixes.none { key.startsWith(it) }
+				}.sorted()
+				if (orphaned.isNotEmpty()) {
+					problems.add("en_us.json: unused key(s) not referenced in source: ${orphaned.joinToString(", ")} — remove them from all lang files")
+				}
+			}
+
+			if (problems.isNotEmpty()) {
+				throw GradleException("Translation check failed:\n  " + problems.joinToString("\n  "))
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("${parsed.size} translation files verified (${en!!.size} keys each)\n")
+			}
+			logger.lifecycle("${parsed.size} translation files verified (${en!!.size} keys each)")
+		}
+	}
 	tasks.named("check") {
-		dependsOn(checkApiCopy)
+		dependsOn(checkApiCopy, checkTranslations)
 	}
 }
