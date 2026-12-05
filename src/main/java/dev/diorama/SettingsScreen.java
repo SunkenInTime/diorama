@@ -756,7 +756,6 @@ public final class SettingsScreen extends Screen {
 			this.next = Button.builder(Component.literal(">"), b -> this.turn(1)).size(20, 20).build();
 		}
 
-		/** What the addon is doing, in a few words: stopped, hiding something (or kept from it), or just running. */
 		/** The same mods as the rows, in the same order, as they are now: each row's line says what its mod does now. */
 		void update(List<Addons.Listed> addons) {
 			for (int i = 0; i < this.states.size(); i++) {
@@ -764,6 +763,7 @@ public final class SettingsScreen extends Screen {
 			}
 		}
 
+		/** What the addon is doing, in a few words: stopped, hiding something (or kept from it), or just running. */
 		private static String state(Addons.Listed addon) {
 			if (!addon.running()) {
 				return "diorama.settings.addons.stopped";

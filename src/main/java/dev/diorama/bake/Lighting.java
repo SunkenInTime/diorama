@@ -91,6 +91,11 @@ final class Lighting {
 		out[2] = b * facing;
 	}
 
+	/** How bright block and sky light make water in a cave slice; it takes no tint or ceiling. */
+	static float caveWater(float blockLight, int skyLight) {
+		return 0.42F + (float) Math.pow(Math.max(blockLight, skyLight * 0.8F) / 15.0F, 1.5) * 0.8F;
+	}
+
 	/**
 	 * The light on a surface in a cave slice, lit by the game's own light, into {@code out}:
 	 * block and sky light levels (0..15; block light may fall between levels, where a moving light
@@ -98,11 +103,6 @@ final class Lighting {
 	 * how much depth below the cut dims it ({@code fade}, 1 for none), its own glow (0..1) and
 	 * how much its side is darkened (1 for a top).
 	 */
-	/** How bright block and sky light make water in a cave slice; it takes no tint or ceiling. */
-	static float caveWater(float blockLight, int skyLight) {
-		return 0.42F + (float) Math.pow(Math.max(blockLight, skyLight * 0.8F) / 15.0F, 1.5) * 0.8F;
-	}
-
 	static void cave(float blockLight, int skyLight, float ao, float fade, float emission, float facing, float[] out) {
 		float bl = blockLight / 15.0F;
 		float sl = skyLight / 15.0F * 0.8F;
