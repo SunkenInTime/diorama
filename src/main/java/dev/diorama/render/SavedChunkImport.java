@@ -8,6 +8,7 @@ import dev.diorama.Projection;
 import dev.diorama.bake.BlockLooks;
 import dev.diorama.bake.TileBaker;
 import dev.diorama.bake.TileKey;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.data.ChunkSave;
 import dev.diorama.data.ChunkSnapshot;
 import dev.diorama.data.ChunkTags;
@@ -20,7 +21,6 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -1092,24 +1092,23 @@ public final class SavedChunkImport {
 				return;
 			}
 			try {
-				Files.createDirectories(this.file.getParent());
-				Path temp = this.file.resolveSibling(this.file.getFileName() + ".tmp");
-				try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(temp))) {
-					out.writeInt(MAGIC);
-					DeflaterOutputStream deflated = new DeflaterOutputStream(out);
-					DataOutputStream data = new DataOutputStream(deflated);
-					data.writeInt(this.times.size());
-					for (Map.Entry<Long, int[]> e : this.times.entrySet()) {
-						data.writeInt((int) (e.getKey() >> 32));
-						data.writeInt((int) (long) e.getKey());
-						for (int time : e.getValue()) {
-							data.writeInt(time);
+				AtomicFiles.writeStream(this.file, raw -> {
+					try (DataOutputStream out = new DataOutputStream(raw)) {
+						out.writeInt(MAGIC);
+						DeflaterOutputStream deflated = new DeflaterOutputStream(out);
+						DataOutputStream data = new DataOutputStream(deflated);
+						data.writeInt(this.times.size());
+						for (Map.Entry<Long, int[]> e : this.times.entrySet()) {
+							data.writeInt((int) (e.getKey() >> 32));
+							data.writeInt((int) (long) e.getKey());
+							for (int time : e.getValue()) {
+								data.writeInt(time);
+							}
 						}
+						data.flush();
+						deflated.finish();
 					}
-					data.flush();
-					deflated.finish();
-				}
-				Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+				});
 				this.changed = false;
 				if (this.leftChecked) {
 					Files.deleteIfExists(this.file.resolveSibling(MapMemory.LEFT));

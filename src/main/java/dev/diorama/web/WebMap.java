@@ -8,6 +8,7 @@ import dev.diorama.bake.TableLooks;
 import dev.diorama.bake.TileBaker;
 import dev.diorama.bake.TileKey;
 import dev.diorama.bake.VanillaTable;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.data.ChunkSnapshot;
 import dev.diorama.data.ChunkTags;
 import dev.diorama.data.SavedChunk;
@@ -18,7 +19,6 @@ import dev.diorama.share.ShareServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
-import java.io.Writer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
@@ -584,15 +584,9 @@ public final class WebMap {
 
 	private void saveProgress(Properties progress) {
 		Path file = this.folder.resolve("progress.properties");
-		Path part = this.folder.resolve("progress.properties.part");
-		try (Writer writer = Files.newBufferedWriter(part, StandardCharsets.UTF_8)) {
-			progress.store(writer, "When each dimension's last web map pass started, in the region files' seconds");
-		} catch (IOException e) {
-			Diorama.LOGGER.warn("Couldn't save the web map's progress in {}", file, e);
-			return;
-		}
 		try {
-			Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.write(file, writer ->
+				progress.store(writer, "When each dimension's last web map pass started, in the region files' seconds"));
 		} catch (IOException e) {
 			Diorama.LOGGER.warn("Couldn't save the web map's progress in {}", file, e);
 		}
@@ -622,10 +616,8 @@ public final class WebMap {
 		}
 		json.append("]}");
 		Path file = this.folder.resolve("map.json");
-		Path part = this.folder.resolve("map.json.part");
 		try {
-			Files.writeString(part, json, StandardCharsets.UTF_8);
-			Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.writeString(file, json);
 		} catch (IOException e) {
 			Diorama.LOGGER.warn("Couldn't write the web map's map.json", e);
 		}

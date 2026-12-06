@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.drawing.Drawing;
 import dev.diorama.drawing.DrawingStore;
 import dev.diorama.waypoint.Waypoint;
@@ -18,7 +19,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -216,45 +216,51 @@ public final class MapBackup {
 				// Another export is writing this slot right now.
 			}
 		}
-		try (ZipOutputStream zip = new ZipOutputStream(stream)) {
-			Manifest manifest = new Manifest();
-			manifest.made = System.currentTimeMillis();
-			manifest.world = snapshot.world();
-			manifest.waypoints = (int) snapshot.waypoints().stream().filter(w -> !w.deleted).count();
-			manifest.drawings = snapshot.drawings().size();
-			// Sizes first, so the manifest that leads the file can say them.
-			List<List<Path>> files = new ArrayList<>();
-			for (int i = 0; i < snapshot.entries().size(); i++) {
-				List<Path> each = mapFiles(snapshot.folders().get(i));
-				files.add(each);
-				MapEntry entry = snapshot.entries().get(i);
-				entry.tiles = (int) each.stream().filter(f -> f.toString().endsWith(".omt")).count();
-				entry.bytes = each.stream().mapToLong(MapBackup::sizeOf).sum();
-				manifest.maps.add(entry);
-			}
-			putText(zip, MANIFEST, GSON.toJson(manifest));
-			putText(zip, READABLE, snapshot.readable());
-			putText(zip, WAYPOINTS, GSON.toJson(snapshot.waypoints()));
-			putText(zip, DRAWINGS, GSON.toJson(snapshot.drawings()));
-			zip.setLevel(Deflater.NO_COMPRESSION);
-			for (int i = 0; i < files.size(); i++) {
-				Path root = snapshot.folders().get(i);
-				for (Path each : files.get(i)) {
-					String inside = MAPS + i + "/" + root.relativize(each).toString().replace('\\', '/');
-					zip.putNextEntry(new ZipEntry(inside));
-					try {
-						Files.copy(each, zip);
-					} catch (java.nio.file.NoSuchFileException e) {
-						// Deleted while copying (an overview tile being rebuilt): the entry is left empty and skipped on import.
+		try {
+			try (ZipOutputStream zip = new ZipOutputStream(stream)) {
+				Manifest manifest = new Manifest();
+				manifest.made = System.currentTimeMillis();
+				manifest.world = snapshot.world();
+				manifest.waypoints = (int) snapshot.waypoints().stream().filter(w -> !w.deleted).count();
+				manifest.drawings = snapshot.drawings().size();
+				// Sizes first, so the manifest that leads the file can say them.
+				List<List<Path>> files = new ArrayList<>();
+				for (int i = 0; i < snapshot.entries().size(); i++) {
+					List<Path> each = mapFiles(snapshot.folders().get(i));
+					files.add(each);
+					MapEntry entry = snapshot.entries().get(i);
+					entry.tiles = (int) each.stream().filter(f -> f.toString().endsWith(".omt")).count();
+					entry.bytes = each.stream().mapToLong(MapBackup::sizeOf).sum();
+					manifest.maps.add(entry);
+				}
+				putText(zip, MANIFEST, GSON.toJson(manifest));
+				putText(zip, READABLE, snapshot.readable());
+				putText(zip, WAYPOINTS, GSON.toJson(snapshot.waypoints()));
+				putText(zip, DRAWINGS, GSON.toJson(snapshot.drawings()));
+				zip.setLevel(Deflater.NO_COMPRESSION);
+				for (int i = 0; i < files.size(); i++) {
+					Path root = snapshot.folders().get(i);
+					for (Path each : files.get(i)) {
+						String inside = MAPS + i + "/" + root.relativize(each).toString().replace('\\', '/');
+						zip.putNextEntry(new ZipEntry(inside));
+						try {
+							Files.copy(each, zip);
+						} catch (java.nio.file.NoSuchFileException e) {
+							// Deleted while copying (an overview tile being rebuilt): the entry is left empty and skipped on import.
+						}
+						zip.closeEntry();
 					}
-					zip.closeEntry();
 				}
 			}
+			AtomicFiles.moveNew(part, file);
 		} catch (IOException | RuntimeException e) {
-			Files.deleteIfExists(part);
+			try {
+				Files.deleteIfExists(part);
+			} catch (IOException cleanup) {
+				e.addSuppressed(cleanup);
+			}
 			throw e;
 		}
-		Files.move(part, file, StandardCopyOption.ATOMIC_MOVE);
 		return file;
 	}
 
@@ -472,7 +478,7 @@ public final class MapBackup {
 			Path target = maps.tileFolder(entry.dimension, id);
 			Path from = unpacked.folders().get(i);
 			try {
-				Files.move(from, target, StandardCopyOption.ATOMIC_MOVE);
+				AtomicFiles.moveNew(from, target);
 			} catch (IOException e) {
 				Diorama.LOGGER.error("Couldn't put the backup's {} map in place at {}", entry.dimension, target, e);
 				deleteTree(from);
@@ -514,14 +520,14 @@ public final class MapBackup {
 			Path old = target.resolveSibling("replaced-" + Long.toHexString(System.nanoTime()));
 			try {
 				if (Files.exists(target)) {
-					Files.move(target, old, StandardCopyOption.ATOMIC_MOVE);
+					AtomicFiles.moveNew(target, old);
 				}
-				Files.move(from, target, StandardCopyOption.ATOMIC_MOVE);
+				AtomicFiles.moveNew(from, target);
 			} catch (IOException e) {
 				Diorama.LOGGER.error("Couldn't replace the {} map at {} with the backup's", entry.dimension, target, e);
 				if (!Files.exists(target) && Files.exists(old)) {
 					try {
-						Files.move(old, target, StandardCopyOption.ATOMIC_MOVE);
+						AtomicFiles.moveNew(old, target);
 					} catch (IOException again) {
 						Diorama.LOGGER.error("Couldn't put the map back from {}", old, again);
 					}

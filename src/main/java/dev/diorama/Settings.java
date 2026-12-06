@@ -8,13 +8,12 @@ import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.JsonWriter;
 import dev.diorama.bake.TileBaker;
+import dev.diorama.data.AtomicFiles;
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import net.minecraft.client.Minecraft;
 import org.jspecify.annotations.Nullable;
 
@@ -488,12 +487,7 @@ public final class Settings {
 	public void save() {
 		Path file = file();
 		try {
-			Files.createDirectories(file.getParent());
-			Path temp = file.resolveSibling("config.json.tmp");
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-				GSON.toJson(this, writer);
-			}
-			Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.write(file, writer -> GSON.toJson(this, writer));
 		} catch (Exception e) {
 			Diorama.LOGGER.error("Couldn't save settings to {}", file, e);
 		}

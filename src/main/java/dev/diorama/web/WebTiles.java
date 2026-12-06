@@ -1,12 +1,12 @@
 package dev.diorama.web;
 
 import dev.diorama.Projection;
+import dev.diorama.data.AtomicFiles;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Iterator;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -137,14 +137,8 @@ final class WebTiles {
 
 	/** Writes beside the file, then moves it in, so a browser never gets half a picture. */
 	private static long writeJpeg(Path file, BufferedImage image) throws IOException {
-		Files.createDirectories(file.getParent());
-		Path part = file.resolveSibling(file.getFileName() + ".part");
-		try (OutputStream raw = Files.newOutputStream(part)) {
-			encode(raw, image);
-		}
-		long size = Files.size(part);
-		Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-		return size;
+		AtomicFiles.writeStream(file, raw -> encode(raw, image));
+		return Files.size(file);
 	}
 
 	private static void encode(OutputStream raw, BufferedImage image) throws IOException {

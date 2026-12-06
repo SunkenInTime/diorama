@@ -1,6 +1,7 @@
 package dev.diorama;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.waypoint.ScreenArt;
 import dev.diorama.waypoint.Waypoints;
 import java.io.IOException;
@@ -234,10 +235,14 @@ public final class BackupImportScreen extends Screen {
 					Path part = target.resolveSibling(target.getFileName() + ".part");
 					try {
 						Files.copy(file, part, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-						Files.move(part, target);
+						AtomicFiles.moveNew(part, target);
 						last = target;
 					} catch (IOException e) {
-						Files.deleteIfExists(part);
+						try {
+							Files.deleteIfExists(part);
+						} catch (IOException cleanup) {
+							e.addSuppressed(cleanup);
+						}
 						throw e;
 					}
 				}

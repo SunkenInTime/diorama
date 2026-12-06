@@ -1,5 +1,6 @@
 package dev.diorama;
 
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.mixin.BiomeManagerAccessor;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
@@ -306,7 +307,7 @@ public final class WorldKey {
 			return true;
 		}
 		try {
-			Files.move(source, target);
+			AtomicFiles.moveNew(source, target);
 			Diorama.LOGGER.info("This realm's map moved from {} to {}, named by the realm instead of its address", old, key);
 			return true;
 		} catch (IOException e) {

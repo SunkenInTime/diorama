@@ -84,6 +84,57 @@ extensions.getByType(SourceSetContainer::class.java).matching { it.name == "game
 	}
 }
 
+object JavaText {
+	// Java with its comments blanked out, string literals and line breaks kept, for the checks below
+	// to read code alone. A block comment right after a Stonecutter //? line is another version's
+	// code, so it stays.
+	fun code(text: String): String {
+		val out = StringBuilder(text.length)
+		var i = 0
+		var afterDirective = false
+		while (i < text.length) {
+			when {
+				text.startsWith("//", i) -> {
+					val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
+					afterDirective = text.startsWith("//?", i)
+					i = end
+				}
+				text.startsWith("/*", i) -> {
+					val end = text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 }
+					if (afterDirective) {
+						out.append(code(text.substring(i + 2, maxOf(i + 2, end - 2))))
+						i = end
+					} else {
+						while (i < end) out.append(if (text[i++] == '\n') '\n' else ' ')
+					}
+					afterDirective = false
+				}
+				text[i].isWhitespace() -> out.append(text[i++])
+				text.startsWith("\"\"\"", i) -> {
+					val end = text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 }
+					out.append(text, i, end)
+					i = end
+					afterDirective = false
+				}
+				text[i] == '"' || text[i] == '\'' -> {
+					val quote = text[i]
+					var j = i + 1
+					while (j < text.length && text[j] != quote && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+					val end = minOf(j + 1, text.length)
+					out.append(text, i, end)
+					i = end
+					afterDirective = false
+				}
+				else -> {
+					out.append(text[i++])
+					afterDirective = false
+				}
+			}
+		}
+		return out.toString()
+	}
+}
+
 afterEvaluate {
 	val releaseTask = listOf("remapJar", "reobfJar").firstOrNull { it in tasks.names } ?: "jar"
 	val releaseJar = tasks.named(releaseTask).map { task -> task.outputs.files.files.single { it.name.endsWith(".jar") } }
@@ -350,57 +401,9 @@ afterEvaluate {
 					}
 				}
 
-				// Java with its comments blanked out and its string literals kept, so a key named only in a
-				// comment neither counts as used nor as missing. A block comment right after a Stonecutter
-				// //? line is another version's code, so it stays.
-				fun javaCode(text: String): String {
-					val out = StringBuilder(text.length)
-					var i = 0
-					var afterDirective = false
-					while (i < text.length) {
-						when {
-							text.startsWith("//", i) -> {
-								val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
-								afterDirective = text.startsWith("//?", i)
-								i = end
-							}
-							text.startsWith("/*", i) -> {
-								val end = text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 }
-								if (afterDirective) {
-									out.append(javaCode(text.substring(i + 2, maxOf(i + 2, end - 2))))
-									i = end
-								} else {
-									while (i < end) out.append(if (text[i++] == '\n') '\n' else ' ')
-								}
-								afterDirective = false
-							}
-							text[i].isWhitespace() -> out.append(text[i++])
-							text.startsWith("\"\"\"", i) -> {
-								val end = text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 }
-								out.append(text, i, end)
-								i = end
-								afterDirective = false
-							}
-							text[i] == '"' || text[i] == '\'' -> {
-								val quote = text[i]
-								var j = i + 1
-								while (j < text.length && text[j] != quote && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
-								val end = minOf(j + 1, text.length)
-								out.append(text, i, end)
-								i = end
-								afterDirective = false
-							}
-							else -> {
-								out.append(text[i++])
-								afterDirective = false
-							}
-						}
-					}
-					return out.toString()
-				}
 				val allSources = buildString {
 					javaDir.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }.forEach { f ->
-						append(javaCode(f.readText(Charsets.UTF_8)))
+						append(JavaText.code(f.readText(Charsets.UTF_8)))
 						append('\n')
 					}
 					metaFiles.forEach { f ->
@@ -461,7 +464,37 @@ afterEvaluate {
 			logger.lifecycle("${parsed.size} translation files verified (${en!!.size} keys each)")
 		}
 	}
+	val checkAtomicMoves = tasks.register("checkAtomicMoves") {
+		group = "verification"
+		description = "Checks file moves go through AtomicFiles, so no write skips its fallback or leaves its temporary file behind."
+		val mainJava = rootProject.file("src/main/java")
+		inputs.dir(mainJava)
+		val marker = layout.buildDirectory.file("checkAtomicMoves/ok")
+		outputs.file(marker)
+		doLast {
+			val owner = mainJava.resolve("dev/diorama/data/AtomicFiles.java")
+			// Whole files, so a call split over lines is caught, and a static import of Files.move too.
+			val rawMove = Regex("""\bFiles\s*\.\s*move\s*\(|\bATOMIC_MOVE\b|\bimport\s+static\s+java\s*\.\s*nio\s*\.\s*file\s*\.\s*Files\s*\.\s*(?:move|\*)\s*;""")
+			val problems = mutableListOf<String>()
+			val files = mainJava.walkTopDown().filter { it.isFile && it.name.endsWith(".java") && it != owner }.sortedBy { it.path }.toList()
+			for (file in files) {
+				val code = JavaText.code(file.readText(Charsets.UTF_8))
+				val lines = file.readLines(Charsets.UTF_8)
+				for (match in rawMove.findAll(code)) {
+					val line = code.substring(0, match.range.first).count { it == '\n' }
+					problems.add("${file.relativeTo(mainJava).invariantSeparatorsPath}:${line + 1}: ${lines.getOrElse(line) { "" }.trim()}")
+				}
+			}
+			if (problems.isNotEmpty()) {
+				throw GradleException("Files.move outside AtomicFiles; use AtomicFiles.write, writeString, writeBytes, moveReplacing or moveNew:\n  " + problems.joinToString("\n  "))
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("${files.size} Java files move files only through AtomicFiles\n")
+			}
+		}
+	}
 	tasks.named("check") {
-		dependsOn(checkApiCopy, checkTranslations)
+		dependsOn(checkApiCopy, checkTranslations, checkAtomicMoves)
 	}
 }

@@ -5,15 +5,14 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.diorama.data.AtomicFiles;
 import dev.diorama.drawing.DrawingStore;
 import dev.diorama.waypoint.WaypointStore;
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -541,12 +540,7 @@ public final class Maps {
 
 	private boolean save() {
 		try {
-			Files.createDirectories(this.file.getParent());
-			Path temp = this.file.resolveSibling(FILE + ".tmp");
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-				GSON.toJson(this.saved, writer);
-			}
-			Files.move(temp, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.write(this.file, writer -> GSON.toJson(this.saved, writer));
 			return true;
 		} catch (IOException | RuntimeException e) {
 			Diorama.LOGGER.error("Couldn't save this world's maps to {}", this.file, e);
