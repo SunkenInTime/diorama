@@ -3,13 +3,12 @@ package dev.diorama.web;
 import dev.diorama.Projection;
 import dev.diorama.bake.TileChunks;
 import dev.diorama.bake.TileKey;
+import dev.diorama.data.AtomicFiles;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import javax.imageio.ImageIO;
 import org.jspecify.annotations.Nullable;
 
@@ -103,23 +102,11 @@ final class WebChunks {
 		}
 		BufferedImage image = new BufferedImage(COLUMNS, ROWS, BufferedImage.TYPE_BYTE_GRAY);
 		System.arraycopy(values, 0, ((DataBufferByte) image.getRaster().getDataBuffer()).getData(), 0, values.length);
-		Files.createDirectories(file.getParent());
-		Path part = file.resolveSibling(file.getFileName() + ".part");
-		try {
-			try (OutputStream out = Files.newOutputStream(part)) {
-				if (!ImageIO.write(image, "png", out)) {
-					throw new IOException("this Java has no PNG writer");
-				}
+		AtomicFiles.writeStream(file, out -> {
+			if (!ImageIO.write(image, "png", out)) {
+				throw new IOException("this Java has no PNG writer");
 			}
-			Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-		} catch (IOException | RuntimeException e) {
-			// Out of disk, say: no half-written file stays behind.
-			try {
-				Files.deleteIfExists(part);
-			} catch (IOException ignored) {
-			}
-			throw e;
-		}
+		});
 	}
 
 	/** What a file holds, or null if there's none to read. */

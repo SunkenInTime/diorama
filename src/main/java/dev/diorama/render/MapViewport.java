@@ -193,15 +193,15 @@ public final class MapViewport {
 	/** How far into the night to draw the sky view whatever the time, or -1 to follow {@link NightLook}. */
 	private float night = -1;
 
-	/**
-	 * Sets how opaque this map is drawn: the tiles and the fog, and not the backdrop behind them, so
-	 * the game shows through. The fullscreen map leaves it at 1; the minimap takes it from the settings.
-	 */
 	/** Draws the sky view this far into the night (0..1) whatever the time, or as {@link NightLook} has it for -1. */
 	public void night(float night) {
 		this.night = night;
 	}
 
+	/**
+	 * Sets how opaque this map is drawn: the tiles and the fog, and not the backdrop behind them, so
+	 * the game shows through. The fullscreen map leaves it at 1; the minimap takes it from the settings.
+	 */
 	public void opacity(float opacity) {
 		this.opacity = Math.max(0, Math.min(1, opacity));
 	}

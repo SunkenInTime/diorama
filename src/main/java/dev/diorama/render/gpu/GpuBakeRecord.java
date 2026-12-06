@@ -3,12 +3,11 @@ package dev.diorama.render.gpu;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.diorama.Diorama;
+import dev.diorama.data.AtomicFiles;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
@@ -90,13 +89,9 @@ final class GpuBakeRecord {
 	void save() {
 		Path file = file();
 		try {
-			Files.createDirectories(file.getParent());
 			// Two games can share this folder, so each has its own.
 			Path temp = file.resolveSibling("gpu-bake." + ProcessHandle.current().pid() + ".tmp");
-			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-				GSON.toJson(this, writer);
-			}
-			Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.write(file, temp, writer -> GSON.toJson(this, writer));
 		} catch (Exception e) {
 			Diorama.LOGGER.error("Couldn't save {}", file, e);
 		}

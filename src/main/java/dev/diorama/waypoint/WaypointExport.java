@@ -2,12 +2,12 @@ package dev.diorama.waypoint;
 
 import dev.diorama.Diorama;
 import dev.diorama.Maps;
+import dev.diorama.data.AtomicFiles;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -164,7 +164,7 @@ public final class WaypointExport {
 		}
 		try {
 			Result written = write(store, maps, partial.resolve(world), singleplayer);
-			Files.move(partial, folder, StandardCopyOption.ATOMIC_MOVE);
+			AtomicFiles.moveNew(partial, folder);
 			return new Result(folder, written.count());
 		} catch (IOException | RuntimeException e) {
 			deleteQuietly(partial);

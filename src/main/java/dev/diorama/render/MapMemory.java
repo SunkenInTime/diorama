@@ -260,10 +260,6 @@ public final class MapMemory {
 	}
 
 	/**
-	 * Draws the memories under a view, and asks for the ones that aren't here yet: at the overview
-	 * level the real tiles are drawn at, and sampled as they are.
-	 */
-	/**
 	 * The overview level a view draws memories at: the real tiles' {@code lod}, or coarser where
 	 * that would take more tiles than are kept, as a big screen zoomed in can.
 	 */
@@ -283,6 +279,10 @@ public final class MapMemory {
 		return lod;
 	}
 
+	/**
+	 * Draws the memories under a view, and asks for the ones that aren't here yet: at the overview
+	 * level the real tiles are drawn at, and sampled as they are.
+	 */
 	void draw(MapCanvas canvas, MapViewport.View view, int tint, int realLod, Sampling sampling) {
 		long now = System.currentTimeMillis();
 		this.takeLoaded(now);

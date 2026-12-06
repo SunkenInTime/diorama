@@ -1615,13 +1615,13 @@ public class DioramaClientTest implements FabricClientGameTest {
 		OTHER
 	}
 
+	//? if >=1.21.11 && fabric {
 	/**
 	 * A realm that went to sleep wakes up at another address. Joined through Realms' own connection
 	 * code at one address, then at another, the realm keeps its map and waypoints. The map an older
 	 * Diorama kept under the realm's address becomes the realm's, and another realm on the same
 	 * server and seed gets a folder of its own.
 	 */
-	//? if >=1.21.11 && fabric {
 	private static void realms(ClientGameTestContext context) {
 		String realm = WorldKey.key("realm", Long.toString(REALM_ID));
 		String otherRealm = WorldKey.key("realm", Long.toString(REALM_ID + 1));
@@ -1762,6 +1762,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 		new net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type<>(net.minecraft.resources.Identifier.fromNamespaceAndPath("worldinfo", "world_id"));
 	//?}
 
+	//? if >=1.21 && fabric {
 	/**
 	 * A network's two servers whose worlds share a seed, each naming its world with a level ID a
 	 * second after the player joins, as MapModCompanion does: they keep separate maps and
@@ -1769,7 +1770,6 @@ public class DioramaClientTest implements FabricClientGameTest {
 	 * on the first visit, and keeps it for that visit when the ID comes. From the next visit on,
 	 * the map waits for the ID, since the address named a world before.
 	 */
-	//? if >=1.21 && fabric {
 	private static void serverLevelIds(ClientGameTestContext context) {
 		String address = WorldKey.key("server", "localhost:" + SERVER_PORT);
 		context.runOnClient(mc -> {
@@ -1852,13 +1852,13 @@ public class DioramaClientTest implements FabricClientGameTest {
 	}
 	//?}
 
+	//? if >=1.21 && fabric {
 	/**
 	 * A level ID the server sends just before moving the player to the Nether names the level it
 	 * came in, not the Nether, which waits for its own: the ID keeps its place among the packets,
 	 * also in a bundle ({@code bundled}), whose packets the client handles on its own thread. Run
 	 * while Xaero's mods hold the channels, where Diorama reads IDs on the way to them.
 	 */
-	//? if >=1.21 && fabric {
 	private static void levelIdBeforeHop(ClientGameTestContext context, String address, boolean bundled) {
 		levelIdOnJoin = LOBBY_ID;
 		try (TestDedicatedServerContext server = context.worldBuilder()
@@ -3408,11 +3408,6 @@ public class DioramaClientTest implements FabricClientGameTest {
 		}
 	}
 
-	/**
-	 * Radar: mobs of each kind and another player around the viewer, one mob high above and one
-	 * underground. Then the server's fair-play code must hide the radar, and its no-minimap code
-	 * must hide the minimap.
-	 */
 	/**
 	 * Every mob in the game on a platform, each with the face {@link dev.diorama.render.ModelFaces}
 	 * reads off its model, logged as MODEL-FACE lines beside the face it's drawn with, and on the
@@ -4985,7 +4980,6 @@ public class DioramaClientTest implements FabricClientGameTest {
 		context.takeScreenshot("map-menu-06-shared-location");
 	}
 
-	/** Back in the world after leaving it: the temporary waypoint is gone, the kept one is still there. */
 	/** The waystone the Waystones scenario hid, which the server sends again on rejoining. */
 	private static @Nullable UUID hiddenWaystone;
 	/** The one it picked up with Silk Touch, which the server sends again too, from where it stood. */
@@ -6656,14 +6650,6 @@ public class DioramaClientTest implements FabricClientGameTest {
 		throw new AssertionError("No " + label + " button on " + screen.getClass().getSimpleName());
 	}
 
-	/**
-	 * Settings: the default minimap with its compass and info lines, the settings screen, the
-	 * minimap moved to another corner at another size, and the effect icons pushing it down.
-	 */
-	/**
-	 * Chunk grid, slime chunks and spawn spots on a built scene: a stone platform high in open sky
-	 * across a chunk border, lit by one torch, with a closed stone box on one corner.
-	 */
 	//? if <1.21.6 {
 	/*// Opt-in with DIORAMA_TESTS=broken-fog. A resource pack whose fog shader doesn't compile, the way a
 	// strict graphics driver might reject ours. Before 1.21.6 the game's own shader path clears the

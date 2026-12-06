@@ -6,11 +6,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -152,22 +150,21 @@ public final class SeenBlocks {
 			if (hook != null) {
 				hook.beforeWrite();
 			}
-			Files.createDirectories(file.getParent());
-			Path temp = file.resolveSibling(file.getFileName() + ".tmp");
 			// Listed first, so the count matches the sections written while the client thread adds more.
 			List<Map.Entry<Long, long[]>> entries = new ArrayList<>(this.sections.entrySet());
 			// The buffer hands the compressor 32 KB at a time instead of each 8-byte long.
-			try (OutputStream out = Files.newOutputStream(temp); DataOutputStream data = new DataOutputStream(new BufferedOutputStream(new DeflaterOutputStream(out), 1 << 15))) {
-				data.writeInt(MAGIC);
-				data.writeInt(entries.size());
-				for (Map.Entry<Long, long[]> entry : entries) {
-					data.writeLong(entry.getKey());
-					for (long word : entry.getValue()) {
-						data.writeLong(word);
+			AtomicFiles.writeStream(file, out -> {
+				try (DataOutputStream data = new DataOutputStream(new BufferedOutputStream(new DeflaterOutputStream(out), 1 << 15))) {
+					data.writeInt(MAGIC);
+					data.writeInt(entries.size());
+					for (Map.Entry<Long, long[]> entry : entries) {
+						data.writeLong(entry.getKey());
+						for (long word : entry.getValue()) {
+							data.writeLong(word);
+						}
 					}
 				}
-			}
-			Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			});
 		} catch (IOException | RuntimeException e) {
 			this.changed.set(true);
 			Diorama.LOGGER.error("Couldn't save fog-of-war progress to {}", file, e);

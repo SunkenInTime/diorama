@@ -41,8 +41,10 @@ final class WaypointExportTest {
 	private static final String MINES = "Mines: deep_one";
 	private static final String OLD = "Old";
 
-	/** What a waypoint was when exported: what the files should carry. */
-	/** {@code mapOnly}: shown on the map alone, which Xaero's calls the World Map Local visibility type. */
+	/**
+	 * What a waypoint was when exported: what the files should carry.
+	 * {@code mapOnly}: shown on the map alone, which Xaero's calls the World Map Local visibility type.
+	 */
 	private record Expected(String name, String initials, int x, int y, int z, String dimension, int color, boolean shown, boolean death, String set, boolean mapOnly) {
 	}
 

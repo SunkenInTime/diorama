@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.diorama.Diorama;
+import dev.diorama.data.AtomicFiles;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -12,7 +13,6 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -187,7 +187,7 @@ public final class OperatorWaypoints {
 			}
 			JsonObject json = new JsonObject();
 			json.add("markers", list);
-			write(this.store, json.toString());
+			AtomicFiles.writeString(this.store, json.toString());
 			return true;
 		} catch (IOException e) {
 			Diorama.LOGGER.warn("Couldn't save the server's waypoints in {}", this.store, e);
@@ -243,12 +243,5 @@ public final class OperatorWaypoints {
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
-	}
-
-	/** Writes a file whole or not at all. */
-	public static void write(Path file, String text) throws IOException {
-		Path part = file.resolveSibling(file.getFileName() + ".part");
-		Files.writeString(part, text, StandardCharsets.UTF_8);
-		Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 	}
 }

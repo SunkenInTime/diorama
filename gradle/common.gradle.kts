@@ -28,7 +28,19 @@ tasks.named<ProcessResources>("processResources") {
 tasks.withType<JavaCompile>().configureEach {
 	options.release.set(javaVersion)
 	options.encoding = "UTF-8"
-	options.compilerArgs.addAll(listOf("-Xmaxerrs", "5000"))
+	// Removal warnings are on by default; old versions' own APIs (1.20.1's ResourceLocation) raise them.
+	options.compilerArgs.addAll(listOf("-Xmaxerrs", "5000", "-Xlint:empty,fallthrough,finally,divzero,overrides,-removal"))
+	// Not the game-test window shim: it injects into methods some versions lack (require = 0), which
+	// Forge's Mixin processor warns about.
+	if (!name.contains("Gameshim")) {
+		options.compilerArgs.add("-Werror")
+	}
+	// -Xlint:dangling-doc-comments was added in JDK 23; NeoForge toolchains on older versions run javac 21.
+	val compiler = javaCompiler
+	options.compilerArgumentProviders.add(CommandLineArgumentProvider {
+		val javacMajor = compiler.orNull?.metadata?.languageVersion?.asInt() ?: JavaVersion.current().majorVersion.toInt()
+		if (javacMajor >= 23) listOf("-Xlint:dangling-doc-comments") else emptyList()
+	})
 }
 
 configure<JavaPluginExtension> {
@@ -69,6 +81,57 @@ val testAddons = project(":testaddon").extensions.getByType(SourceSetContainer::
 extensions.getByType(SourceSetContainer::class.java).matching { it.name == "gametest" }.configureEach {
 	for (name in listOf("main", "broken", "linkage", "assertion", "unprintable", "overflow", "recursive")) {
 		dependencies.add(compileOnlyConfigurationName, testAddons.getByName(name).output)
+	}
+}
+
+object JavaText {
+	// Java with its comments blanked out, string literals and line breaks kept, for the checks below
+	// to read code alone. A block comment right after a Stonecutter //? line is another version's
+	// code, so it stays.
+	fun code(text: String): String {
+		val out = StringBuilder(text.length)
+		var i = 0
+		var afterDirective = false
+		while (i < text.length) {
+			when {
+				text.startsWith("//", i) -> {
+					val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
+					afterDirective = text.startsWith("//?", i)
+					i = end
+				}
+				text.startsWith("/*", i) -> {
+					val end = text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 }
+					if (afterDirective) {
+						out.append(code(text.substring(i + 2, maxOf(i + 2, end - 2))))
+						i = end
+					} else {
+						while (i < end) out.append(if (text[i++] == '\n') '\n' else ' ')
+					}
+					afterDirective = false
+				}
+				text[i].isWhitespace() -> out.append(text[i++])
+				text.startsWith("\"\"\"", i) -> {
+					val end = text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 }
+					out.append(text, i, end)
+					i = end
+					afterDirective = false
+				}
+				text[i] == '"' || text[i] == '\'' -> {
+					val quote = text[i]
+					var j = i + 1
+					while (j < text.length && text[j] != quote && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+					val end = minOf(j + 1, text.length)
+					out.append(text, i, end)
+					i = end
+					afterDirective = false
+				}
+				else -> {
+					out.append(text[i++])
+					afterDirective = false
+				}
+			}
+		}
+		return out.toString()
 	}
 }
 
@@ -176,6 +239,238 @@ afterEvaluate {
 			logger.lifecycle("${actual.size} API files in ${releaseFile.name} match ${apiFile.name}, no Minecraft or loader names")
 		}
 	}
+	val checkTranslations = tasks.register("checkTranslations") {
+		group = "verification"
+		description = "Checks every translation file matches en_us.json (keys, format specifiers, no duplicates) and matches keys used in source."
+		val langDir = rootProject.file("src/main/resources/assets/diorama/lang")
+		val javaDir = rootProject.file("src/main/java")
+		val metaFiles = listOf(
+			rootProject.file("src/main/resources/fabric.mod.json"),
+			rootProject.file("src/main/resources/META-INF/mods.toml"),
+			rootProject.file("src/main/resources/META-INF/neoforge.mods.toml"),
+		).filter { it.exists() }
+		inputs.dir(langDir)
+		inputs.dir(javaDir)
+		inputs.files(metaFiles)
+		val marker = layout.buildDirectory.file("checkTranslations/ok")
+		outputs.file(marker)
+		doLast {
+			fun parseLangJson(file: File, problems: MutableList<String>): Map<String, String>? {
+				val text = file.readText(Charsets.UTF_8)
+				var i = 0
+				// Only JSON's own whitespace: Kotlin's isWhitespace() would let a no-break space through.
+				fun skipWs() {
+					while (i < text.length && text[i] in " \t\r\n") i++
+				}
+				fun readString(): String {
+					if (i >= text.length || text[i] != '"') error("expected '\"' at offset $i")
+					i++
+					val sb = StringBuilder()
+					while (i < text.length) {
+						val c = text[i++]
+						when (c) {
+							'"' -> return sb.toString()
+							'\\' -> {
+								if (i >= text.length) error("unterminated escape at offset $i")
+								when (val esc = text[i++]) {
+									'"', '\\', '/' -> sb.append(esc)
+									'b' -> sb.append('\b')
+									'f' -> sb.append('\u000C')
+									'n' -> sb.append('\n')
+									'r' -> sb.append('\r')
+									't' -> sb.append('\t')
+									'u' -> {
+										val hex = text.substring(i, minOf(i + 4, text.length))
+										if (hex.length != 4 || hex.any { it !in "0123456789abcdefABCDEF" }) error("invalid unicode escape '\\u$hex' at offset ${i - 2}")
+										sb.append(hex.toInt(16).toChar())
+										i += 4
+									}
+									else -> error("invalid escape '\\$esc' at offset ${i - 1}")
+								}
+							}
+							else -> {
+								if (c.code < 0x20) error("unescaped control character at offset ${i - 1}")
+								sb.append(c)
+							}
+						}
+					}
+					error("unterminated string")
+				}
+				return try {
+					skipWs()
+					if (i >= text.length || text[i] != '{') error("expected '{'")
+					i++
+					skipWs()
+					val map = linkedMapOf<String, String>()
+					if (i < text.length && text[i] == '}') {
+						i++
+					} else {
+						while (true) {
+							skipWs()
+							val key = readString()
+							skipWs()
+							if (i >= text.length || text[i] != ':') error("expected ':' after key \"$key\"")
+							i++
+							skipWs()
+							val value = readString()
+							if (map.put(key, value) != null) {
+								problems.add("${file.name}: duplicate key \"$key\" — keep one entry")
+							}
+							skipWs()
+							if (i >= text.length) error("unexpected end of file")
+							when (text[i]) {
+								',' -> i++
+								'}' -> {
+									i++
+									break
+								}
+								else -> error("expected ',' or '}' at offset $i")
+							}
+						}
+					}
+					skipWs()
+					if (i != text.length) error("trailing characters at offset $i")
+					map
+				} catch (e: Exception) {
+					problems.add("${file.name}: invalid translation JSON (${e.message})")
+					null
+				}
+			}
+
+			val fmtRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?([a-zA-Z%])""")
+			// Every conversion each argument is used with, so "%1$x %1$s" can't pass for "%1$s".
+			fun formatSpecifiers(value: String): Map<Int, Set<Char>> {
+				val out = sortedMapOf<Int, MutableSet<Char>>()
+				var nextPos = 1
+				for (m in fmtRegex.findAll(value)) {
+					val conv = m.groupValues[2][0]
+					if (conv == '%' || conv == 'n') continue
+					val explicit = m.groupValues[1]
+					val idx = if (explicit.isNotEmpty()) explicit.toInt() else nextPos++
+					out.getOrPut(idx) { sortedSetOf() }.add(conv)
+				}
+				return out
+			}
+			// What java.util.Formatter takes for one argument; Minecraft's own translations take only s.
+			fun formatProblem(value: String): String? {
+				val specifiers = formatSpecifiers(value)
+				val invalid = specifiers.values.flatten().filter { it !in "bBhHsScCdoxXeEfgGaA" }
+				if (invalid.isNotEmpty()) return "invalid format conversion(s) ${invalid.joinToString { "%$it" }}"
+				val mixed = specifiers.filterValues { it.size > 1 }
+				if (mixed.isNotEmpty()) return "an argument formatted more than one way $mixed"
+				return null
+			}
+
+			val problems = mutableListOf<String>()
+			val langFiles = langDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.sortedBy { it.name } ?: emptyList()
+			val parsed = linkedMapOf<String, Map<String, String>>()
+			for (f in langFiles) {
+				parseLangJson(f, problems)?.let { parsed[f.name] = it }
+			}
+			val en = parsed["en_us.json"]
+			if (en == null) {
+				problems.add("missing en_us.json in ${langDir.path}")
+			} else {
+				for ((name, entries) in parsed) {
+					for ((key, value) in entries) {
+						formatProblem(value)?.let { problems.add("$name: \"$key\" has $it") }
+					}
+					if (name == "en_us.json") continue
+					val missing = (en.keys - entries.keys).sorted()
+					val extra = (entries.keys - en.keys).sorted()
+					if (missing.isNotEmpty()) {
+						problems.add("$name: missing ${missing.size} key(s) present in en_us.json: ${missing.joinToString(", ")} — add translations in $name")
+					}
+					if (extra.isNotEmpty()) {
+						problems.add("$name: ${extra.size} extra key(s) not in en_us.json: ${extra.joinToString(", ")} — remove them or add them to en_us.json")
+					}
+					for (key in (en.keys intersect entries.keys).sorted()) {
+						val enVal = en.getValue(key)
+						val trVal = entries.getValue(key)
+						if (enVal.isNotBlank() && trVal.isBlank()) {
+							problems.add("$name: blank translation for \"$key\"")
+						}
+						val enFmt = formatSpecifiers(enVal)
+						val trFmt = formatSpecifiers(trVal)
+						if (enFmt != trFmt) {
+							problems.add("$name: format specifiers for \"$key\" are $trFmt but en_us.json has $enFmt")
+						}
+					}
+				}
+
+				val allSources = buildString {
+					javaDir.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }.forEach { f ->
+						append(JavaText.code(f.readText(Charsets.UTF_8)))
+						append('\n')
+					}
+					metaFiles.forEach { f ->
+						append(f.readText(Charsets.UTF_8))
+						append('\n')
+					}
+				}
+				val translatableCall = Regex("""(?:Component\.translatable|KeyMapping)\s*\(\s*"((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+)"(?=\s*[,)])""")
+				val missingInEn = translatableCall.findAll(allSources)
+					.map { it.groupValues[1] }
+					.filter { !it.endsWith(".") && it !in en }
+					.distinct()
+					.sorted()
+					.toList()
+				if (missingInEn.isNotEmpty()) {
+					problems.add("en_us.json: missing key(s) referenced in source: ${missingInEn.joinToString(", ")} — add them to en_us.json and all other lang files")
+				}
+
+				val dynamicPrefixes = Regex(""""((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+(?:\.|%))"""")
+					.findAll(allSources)
+					.map { it.groupValues[1].trimEnd('%') }
+					.toSet()
+				val orphaned = en.keys.filter { key ->
+					"\"$key\"" !in allSources && dynamicPrefixes.none { key.startsWith(it) }
+				}.sorted()
+				if (orphaned.isNotEmpty()) {
+					problems.add("en_us.json: unused key(s) not referenced in source: ${orphaned.joinToString(", ")} — remove them from all lang files")
+				}
+			}
+
+			if (problems.isNotEmpty()) {
+				throw GradleException("Translation check failed:\n  " + problems.joinToString("\n  "))
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("${parsed.size} translation files verified (${en!!.size} keys each)\n")
+			}
+			logger.lifecycle("${parsed.size} translation files verified (${en!!.size} keys each)")
+		}
+	}
+	val checkAtomicMoves = tasks.register("checkAtomicMoves") {
+		group = "verification"
+		description = "Checks file moves go through AtomicFiles, so no write skips its fallback or leaves its temporary file behind."
+		val mainJava = rootProject.file("src/main/java")
+		inputs.dir(mainJava)
+		val marker = layout.buildDirectory.file("checkAtomicMoves/ok")
+		outputs.file(marker)
+		doLast {
+			val owner = mainJava.resolve("dev/diorama/data/AtomicFiles.java")
+			// Whole files, so a call split over lines is caught, and a static import of Files.move too.
+			val rawMove = Regex("""\bFiles\s*\.\s*move\s*\(|\bATOMIC_MOVE\b|\bimport\s+static\s+java\s*\.\s*nio\s*\.\s*file\s*\.\s*Files\s*\.\s*(?:move|\*)\s*;""")
+			val problems = mutableListOf<String>()
+			val files = mainJava.walkTopDown().filter { it.isFile && it.name.endsWith(".java") && it != owner }.sortedBy { it.path }.toList()
+			for (file in files) {
+				val code = JavaText.code(file.readText(Charsets.UTF_8))
+				val lines = file.readLines(Charsets.UTF_8)
+				for (match in rawMove.findAll(code)) {
+					val line = code.substring(0, match.range.first).count { it == '\n' }
+					problems.add("${file.relativeTo(mainJava).invariantSeparatorsPath}:${line + 1}: ${lines.getOrElse(line) { "" }.trim()}")
+				}
+			}
+			if (problems.isNotEmpty()) {
+				throw GradleException("Files.move outside AtomicFiles; use AtomicFiles.write, writeString, writeBytes, moveReplacing or moveNew:\n  " + problems.joinToString("\n  "))
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("${files.size} Java files move files only through AtomicFiles\n")
+			}
+		}
+	}
 	val checkServerProperties = tasks.register("checkServerProperties") {
 		group = "verification"
 		description = "Checks config/diorama-server.properties is only read and updated through ServerProperties."
@@ -184,23 +479,21 @@ afterEvaluate {
 		val marker = layout.buildDirectory.file("checkServerProperties/ok")
 		outputs.file(marker)
 		doLast {
-			val blockComments = Regex("/\\*[\\s\\S]*?\\*/")
-			val lineComments = Regex("//[^\\n]*")
+			val owner = javaDir.resolve("dev/diorama/share/ServerProperties.java")
 			val directFileLiteral = Regex("\"diorama-server\\.properties\"")
 			val directResolve = Regex("\\.resolve\\(\\s*(?:ServerProperties|ShareSettings|WebSettings)\\.FILE\\s*\\)")
 			val problems = mutableListOf<String>()
 			javaDir.walkTopDown()
-				.filter { it.isFile && it.name.endsWith(".java") }
+				.filter { it.isFile && it.name.endsWith(".java") && it != owner }
 				.sortedBy { it.path }
 				.forEach { file ->
 					val rel = file.relativeTo(javaDir).invariantSeparatorsPath
-					if (rel == "dev/diorama/share/ServerProperties.java") return@forEach
-					val code = lineComments.replace(blockComments.replace(file.readText(Charsets.UTF_8), ""), "")
+					val code = JavaText.code(file.readText(Charsets.UTF_8))
 					if (directFileLiteral.containsMatchIn(code)) {
-						problems.add("$rel hard-codes \"diorama-server.properties\" — use ServerProperties.FILE and ServerProperties.load(...)")
+						problems.add("$rel hard-codes \"diorama-server.properties\": use ServerProperties.FILE and ServerProperties.load(...)")
 					}
 					if (directResolve.containsMatchIn(code)) {
-						problems.add("$rel resolves diorama-server.properties directly — use ServerProperties.load(...) or ServerProperties.path(...)")
+						problems.add("$rel resolves diorama-server.properties directly: use ServerProperties.load(...) or ServerProperties.path(...)")
 					}
 				}
 			if (problems.isNotEmpty()) {
@@ -213,6 +506,6 @@ afterEvaluate {
 		}
 	}
 	tasks.named("check") {
-		dependsOn(checkApiCopy, checkServerProperties)
+		dependsOn(checkApiCopy, checkTranslations, checkAtomicMoves, checkServerProperties)
 	}
 }

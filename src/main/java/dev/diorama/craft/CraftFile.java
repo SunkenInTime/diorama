@@ -2,6 +2,7 @@ package dev.diorama.craft;
 
 import dev.diorama.Diorama;
 import dev.diorama.bake.CraftBlocks;
+import dev.diorama.data.AtomicFiles;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
@@ -10,10 +11,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -205,35 +204,34 @@ final class CraftFile {
 				Files.deleteIfExists(file);
 				return;
 			}
-			Files.createDirectories(file.getParent());
-			Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-			try (OutputStream out = Files.newOutputStream(temp); DataOutputStream data = new DataOutputStream(new DeflaterOutputStream(out))) {
-				data.writeInt(MAGIC);
-				data.writeInt(crafts.size());
-				for (Saved s : crafts) {
-					data.writeLong(s.id().getMostSignificantBits());
-					data.writeLong(s.id().getLeastSignificantBits());
-					for (double d : s.pose()) {
-						data.writeDouble(d);
-					}
-					for (int i : s.size()) {
-						data.writeInt(i);
-					}
-					data.writeInt(s.palette().length);
-					for (String name : s.palette()) {
-						data.writeUTF(name);
-					}
-					data.writeInt(s.runs().length);
-					for (int i : s.runs()) {
-						data.writeInt(i);
-					}
-					data.writeInt(s.copycats().length);
-					for (int i : s.copycats()) {
-						data.writeInt(i);
+			AtomicFiles.writeStream(file, out -> {
+				try (DataOutputStream data = new DataOutputStream(new DeflaterOutputStream(out))) {
+					data.writeInt(MAGIC);
+					data.writeInt(crafts.size());
+					for (Saved s : crafts) {
+						data.writeLong(s.id().getMostSignificantBits());
+						data.writeLong(s.id().getLeastSignificantBits());
+						for (double d : s.pose()) {
+							data.writeDouble(d);
+						}
+						for (int i : s.size()) {
+							data.writeInt(i);
+						}
+						data.writeInt(s.palette().length);
+						for (String name : s.palette()) {
+							data.writeUTF(name);
+						}
+						data.writeInt(s.runs().length);
+						for (int i : s.runs()) {
+							data.writeInt(i);
+						}
+						data.writeInt(s.copycats().length);
+						for (int i : s.copycats()) {
+							data.writeInt(i);
+						}
 					}
 				}
-			}
-			Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			});
 		} catch (IOException | RuntimeException e) {
 			Diorama.LOGGER.error("Couldn't save the parked crafts to {}", file, e);
 		}

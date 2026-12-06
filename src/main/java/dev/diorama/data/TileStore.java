@@ -18,7 +18,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1033,30 +1032,29 @@ public final class TileStore {
 		byte[] chunks = tile.chunks;
 		byte[] light = tile.blockLight;
 		try {
-			Files.createDirectories(file.getParent());
-			Path temp = file.resolveSibling(file.getFileName() + ".tmp");
 			// Straight into the file through a small buffer: building the whole file in memory
 			// first took several tile-sized arrays a write.
 			ByteBuffer buffer = ByteBuffer.allocate(IO_BUFFER).order(ByteOrder.LITTLE_ENDIAN);
-			try (DataOutputStream data = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp), IO_BUFFER))) {
-				data.writeInt(MAGIC);
-				data.writeInt(Projection.TILE_PIXELS);
-				try (OutputStream deflate = new DeflaterOutputStream(data)) {
-					writeInts(deflate, buffer, pixels);
-					if (spots != null) {
-						writeInts(deflate, buffer, new int[] {SPOTS_MAGIC});
-						writeInts(deflate, buffer, spots);
-					} else if (chunks != null) {
-						writeInts(deflate, buffer, new int[] {CHUNKS_MAGIC});
-						deflate.write(chunks);
-					}
-					if (light != null) {
-						writeInts(deflate, buffer, new int[] {LIGHT_MAGIC});
-						deflate.write(light);
+			AtomicFiles.writeStream(file, raw -> {
+				try (DataOutputStream data = new DataOutputStream(new BufferedOutputStream(raw, IO_BUFFER))) {
+					data.writeInt(MAGIC);
+					data.writeInt(Projection.TILE_PIXELS);
+					try (OutputStream deflate = new DeflaterOutputStream(data)) {
+						writeInts(deflate, buffer, pixels);
+						if (spots != null) {
+							writeInts(deflate, buffer, new int[] {SPOTS_MAGIC});
+							writeInts(deflate, buffer, spots);
+						} else if (chunks != null) {
+							writeInts(deflate, buffer, new int[] {CHUNKS_MAGIC});
+							deflate.write(chunks);
+						}
+						if (light != null) {
+							writeInts(deflate, buffer, new int[] {LIGHT_MAGIC});
+							deflate.write(light);
+						}
 					}
 				}
-			}
-			Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			});
 			return true;
 		} catch (IOException | RuntimeException e) {
 			Diorama.LOGGER.error("Couldn't save tile {}", file, e);
