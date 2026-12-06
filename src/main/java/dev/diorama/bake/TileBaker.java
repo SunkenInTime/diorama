@@ -625,10 +625,6 @@ public final class TileBaker {
 		return top == Integer.MIN_VALUE ? ceiling : Math.min(ceiling, top);
 	}
 
-	/**
-	 * Bakes the whole tile, or only the {@link TileImage#BLOCK}-pixel blocks set in {@code blocks}.
-	 * {@code fogOfWar} is the cave mode when the bake was scheduled, so it matches its generation.
-	 */
 	/** Whether bakes take one sample per pixel instead of four. Set from the Quality setting. */
 	public static boolean fast() {
 		return fast;
@@ -638,6 +634,10 @@ public final class TileBaker {
 		fast = value;
 	}
 
+	/**
+	 * Bakes the whole tile, or only the {@link TileImage#BLOCK}-pixel blocks set in {@code blocks}.
+	 * {@code fogOfWar} is the cave mode when the bake was scheduled, so it matches its generation.
+	 */
 	public static TileImage bake(TileKey key, ChunkSource source, Looks looks, @Nullable BitSet blocks, boolean fogOfWar) {
 		return bake(key, source, looks, blocks, fogOfWar, null);
 	}

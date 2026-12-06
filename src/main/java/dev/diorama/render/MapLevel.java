@@ -780,10 +780,6 @@ public final class MapLevel implements ChunkSource {
 		this.lastTrimMs = System.currentTimeMillis();
 	}
 
-	/**
-	 * Whether a surface tile this chunk shows in still has to be baked and saved: it changed since
-	 * its last bake, or its bake is running and may still read this chunk.
-	 */
 	/** Projected surface tile bounds {tu0, tu1, tv0, tv1} for {@code turned}. */
 	private int[] surfaceTileBounds(ChunkSnapshot turned, int floor) {
 		double units = Projection.TILE_UNITS;
@@ -798,6 +794,10 @@ public final class MapLevel implements ChunkSource {
 		};
 	}
 
+	/**
+	 * Whether a surface tile this chunk shows in still has to be baked and saved: it changed since
+	 * its last bake, or its bake is running and may still read this chunk.
+	 */
 	private boolean waitingToSave(ChunkSnapshot snapshot) {
 		if (this.unsaved.isEmpty() && this.inFlight.isEmpty() || snapshot.maxY == Integer.MIN_VALUE) {
 			return false;
