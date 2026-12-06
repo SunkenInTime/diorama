@@ -1,12 +1,11 @@
 package dev.diorama.share;
 
+import dev.diorama.data.AtomicFiles;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Properties;
 import java.util.function.Consumer;
@@ -81,34 +80,15 @@ public final class ServerProperties {
 			}
 			if (!missing.isEmpty()) {
 				try {
-					Files.createDirectories(configFolder);
 					String existing = exists ? Files.readString(file, StandardCharsets.UTF_8) : "";
 					String separator = !existing.isEmpty() && !existing.endsWith("\n") ? "\n" : "";
-					writeAtomically(file, existing + separator + missing);
+					// The owner's file as they set it up: a link to a shared config stays a link.
+					AtomicFiles.replaceString(file, existing + separator + missing);
 				} catch (IOException e) {
 					onWriteError.accept(e);
 				}
 			}
 		}
 		return properties;
-	}
-
-	private static void writeAtomically(Path file, String text) throws IOException {
-		Path temp = Files.createTempFile(file.getParent(), FILE + ".", ".tmp");
-		try {
-			Files.writeString(temp, text, StandardCharsets.UTF_8);
-			try {
-				Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-			}
-		} catch (IOException | RuntimeException e) {
-			try {
-				Files.deleteIfExists(temp);
-			} catch (IOException suppressed) {
-				e.addSuppressed(suppressed);
-			}
-			throw e;
-		}
 	}
 }

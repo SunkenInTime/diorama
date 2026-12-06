@@ -4,10 +4,14 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Atomic sibling-temp writes and moves, with {@link AtomicMoveNotSupportedException} fallback
@@ -56,12 +60,19 @@ public final class AtomicFiles {
 	}
 
 	public static void write(Path file, Path temp, WriterConsumer writer) throws IOException {
+		write(file, temp, writer, null);
+	}
+
+	private static void write(Path file, Path temp, WriterConsumer writer, @Nullable Set<PosixFilePermission> permissions) throws IOException {
 		ensureParent(file);
 		boolean created = false;
 		try {
 			try (Writer out = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
 				created = true;
 				writer.write(out);
+			}
+			if (permissions != null) {
+				Files.setPosixFilePermissions(temp, permissions);
 			}
 			moveReplacing(temp, file);
 		} catch (IOException | RuntimeException e) {
@@ -95,6 +106,32 @@ public final class AtomicFiles {
 
 	public static void writeString(Path file, CharSequence text) throws IOException {
 		write(file, out -> out.append(text));
+	}
+
+	/**
+	 * Like {@link #writeString}, for a file someone else set up, such as a server owner's config.
+	 * Through a symbolic link, the file it points at is replaced and the link stays. A file this
+	 * process may not write stays as it is (an {@link AccessDeniedException}). On POSIX the new
+	 * file takes the old one's permissions, where a fresh file would take the process's defaults;
+	 * its owner and group become this process's, as with any file it makes.
+	 */
+	public static void replaceString(Path file, CharSequence text) throws IOException {
+		Path target = file;
+		if (Files.isSymbolicLink(file)) {
+			target = Files.exists(file) ? file.toRealPath() : file.resolveSibling(Files.readSymbolicLink(file));
+		}
+		Set<PosixFilePermission> permissions = null;
+		if (Files.exists(target)) {
+			if (!Files.isWritable(target)) {
+				throw new AccessDeniedException(target.toString());
+			}
+			try {
+				permissions = Files.getPosixFilePermissions(target);
+			} catch (UnsupportedOperationException notPosix) {
+				// Windows: the new file inherits the folder's permissions, as the old one did.
+			}
+		}
+		write(target, tempSibling(target), out -> out.append(text), permissions);
 	}
 
 	public static void writeBytes(Path file, byte[] bytes) throws IOException {
