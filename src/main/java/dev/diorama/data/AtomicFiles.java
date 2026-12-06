@@ -5,9 +5,7 @@ import java.io.OutputStream;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
@@ -42,16 +40,15 @@ public final class AtomicFiles {
 		}
 	}
 
-	/** Moves {@code from} to a new path {@code to} without overwriting an existing target. */
+	/**
+	 * Moves {@code from} to {@code to}, which mustn't exist yet: if it does, this throws
+	 * {@link java.nio.file.FileAlreadyExistsException} and leaves both alone. Not
+	 * {@code ATOMIC_MOVE}, which replaces an existing file on Windows and Linux alike. On one
+	 * filesystem a plain move is still a single rename; on Windows it refuses an existing target
+	 * atomically, elsewhere Java checks just before renaming.
+	 */
 	public static void moveNew(Path from, Path to) throws IOException {
-		if (Files.exists(to, LinkOption.NOFOLLOW_LINKS)) {
-			throw new FileAlreadyExistsException(to.toString());
-		}
-		try {
-			Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
-		} catch (AtomicMoveNotSupportedException e) {
-			Files.move(from, to);
-		}
+		Files.move(from, to);
 	}
 
 	public static void write(Path file, WriterConsumer writer) throws IOException {
