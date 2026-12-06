@@ -302,6 +302,9 @@ afterEvaluate {
 			}
 			// What java.util.Formatter takes for one argument; Minecraft's own translations take only s.
 			fun formatProblem(value: String): String? {
+				// A % the pattern doesn't take (%<q, a lone %) breaks formatting as surely as a bad conversion.
+				val unread = fmtRegex.replace(value, "").count { it == '%' }
+				if (unread > 0) return "$unread % sign(s) that aren't a format specifier (write %% for a percent sign)"
 				val specifiers = formatSpecifiers(value)
 				val invalid = specifiers.values.flatten().filter { it !in "bBhHsScCdoxXeEfgGaA" }
 				if (invalid.isNotEmpty()) return "invalid format conversion(s) ${invalid.joinToString { "%$it" }}"
@@ -323,6 +326,9 @@ afterEvaluate {
 				for ((name, entries) in parsed) {
 					for ((key, value) in entries) {
 						formatProblem(value)?.let { problems.add("$name: \"$key\" has $it") }
+						if (value.isBlank()) {
+							problems.add("$name: blank value for \"$key\"")
+						}
 					}
 					if (name == "en_us.json") continue
 					val missing = (en.keys - entries.keys).sorted()
@@ -336,9 +342,6 @@ afterEvaluate {
 					for (key in (en.keys intersect entries.keys).sorted()) {
 						val enVal = en.getValue(key)
 						val trVal = entries.getValue(key)
-						if (enVal.isNotBlank() && trVal.isBlank()) {
-							problems.add("$name: blank translation for \"$key\"")
-						}
 						val enFmt = formatSpecifiers(enVal)
 						val trFmt = formatSpecifiers(trVal)
 						if (enFmt != trFmt) {
@@ -405,9 +408,29 @@ afterEvaluate {
 						append('\n')
 					}
 				}
-				val translatableCall = Regex("""(?:Component\.translatable|KeyMapping)\s*\(\s*"((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+)"(?=\s*[,)])""")
+				// Every whole key literal in a call's first argument, so both keys of
+				// translatable(many ? "a" : "b") count; a key built from a prefix ends in '.' and is skipped.
+				val translatableCall = Regex("""(?:Component\.translatable|KeyMapping)\s*\(""")
+				val keyLiteral = Regex(""""((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+)"""")
+				fun firstArgument(from: Int): String {
+					var depth = 0
+					var i = from
+					while (i < allSources.length) {
+						when (allSources[i]) {
+							'(', '[', '{' -> depth++
+							')', ']', '}' -> if (depth-- == 0) break
+							',' -> if (depth == 0) break
+							'"' -> {
+								i++
+								while (i < allSources.length && allSources[i] != '"') i += if (allSources[i] == '\\') 2 else 1
+							}
+						}
+						i++
+					}
+					return allSources.substring(from, minOf(i, allSources.length))
+				}
 				val missingInEn = translatableCall.findAll(allSources)
-					.map { it.groupValues[1] }
+					.flatMap { call -> keyLiteral.findAll(firstArgument(call.range.last + 1)).map { it.groupValues[1] } }
 					.filter { !it.endsWith(".") && it !in en }
 					.distinct()
 					.sorted()
