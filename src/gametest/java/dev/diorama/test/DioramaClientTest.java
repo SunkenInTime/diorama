@@ -1615,13 +1615,13 @@ public class DioramaClientTest implements FabricClientGameTest {
 		OTHER
 	}
 
+	//? if >=1.21.11 && fabric {
 	/**
 	 * A realm that went to sleep wakes up at another address. Joined through Realms' own connection
 	 * code at one address, then at another, the realm keeps its map and waypoints. The map an older
 	 * Diorama kept under the realm's address becomes the realm's, and another realm on the same
 	 * server and seed gets a folder of its own.
 	 */
-	//? if >=1.21.11 && fabric {
 	private static void realms(ClientGameTestContext context) {
 		String realm = WorldKey.key("realm", Long.toString(REALM_ID));
 		String otherRealm = WorldKey.key("realm", Long.toString(REALM_ID + 1));
@@ -1762,6 +1762,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 		new net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type<>(net.minecraft.resources.Identifier.fromNamespaceAndPath("worldinfo", "world_id"));
 	//?}
 
+	//? if >=1.21 && fabric {
 	/**
 	 * A network's two servers whose worlds share a seed, each naming its world with a level ID a
 	 * second after the player joins, as MapModCompanion does: they keep separate maps and
@@ -1769,7 +1770,6 @@ public class DioramaClientTest implements FabricClientGameTest {
 	 * on the first visit, and keeps it for that visit when the ID comes. From the next visit on,
 	 * the map waits for the ID, since the address named a world before.
 	 */
-	//? if >=1.21 && fabric {
 	private static void serverLevelIds(ClientGameTestContext context) {
 		String address = WorldKey.key("server", "localhost:" + SERVER_PORT);
 		context.runOnClient(mc -> {
@@ -1852,13 +1852,13 @@ public class DioramaClientTest implements FabricClientGameTest {
 	}
 	//?}
 
+	//? if >=1.21 && fabric {
 	/**
 	 * A level ID the server sends just before moving the player to the Nether names the level it
 	 * came in, not the Nether, which waits for its own: the ID keeps its place among the packets,
 	 * also in a bundle ({@code bundled}), whose packets the client handles on its own thread. Run
 	 * while Xaero's mods hold the channels, where Diorama reads IDs on the way to them.
 	 */
-	//? if >=1.21 && fabric {
 	private static void levelIdBeforeHop(ClientGameTestContext context, String address, boolean bundled) {
 		levelIdOnJoin = LOBBY_ID;
 		try (TestDedicatedServerContext server = context.worldBuilder()
