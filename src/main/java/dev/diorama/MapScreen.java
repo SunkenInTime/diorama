@@ -2392,7 +2392,6 @@ public final class MapScreen extends Screen {
 		return bits;
 	}
 
-	/** Cave slices and unsaved maps have no overview tiles, so they stop at the detailed zoom. */
 	/**
 	 * Follows the player between the surface and caves, until they pick a layer themselves. Not
 	 * while looking at another dimension, which the player isn't standing in. As on the minimap,
@@ -2428,6 +2427,7 @@ public final class MapScreen extends Screen {
 		}
 	}
 
+	/** Cave slices and unsaved maps have no overview tiles, so they stop at the detailed zoom. */
 	private double minZoom() {
 		return this.minZoom(this.layer);
 	}

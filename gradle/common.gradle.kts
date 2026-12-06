@@ -28,7 +28,19 @@ tasks.named<ProcessResources>("processResources") {
 tasks.withType<JavaCompile>().configureEach {
 	options.release.set(javaVersion)
 	options.encoding = "UTF-8"
-	options.compilerArgs.addAll(listOf("-Xmaxerrs", "5000"))
+	// Removal warnings are on by default; old versions' own APIs (1.20.1's ResourceLocation) raise them.
+	options.compilerArgs.addAll(listOf("-Xmaxerrs", "5000", "-Xlint:empty,fallthrough,finally,divzero,overrides,-removal"))
+	// Not the game-test window shim: it injects into methods some versions lack (require = 0), which
+	// Forge's Mixin processor warns about.
+	if (!name.contains("Gameshim")) {
+		options.compilerArgs.add("-Werror")
+	}
+	// -Xlint:dangling-doc-comments was added in JDK 23; NeoForge toolchains on older versions run javac 21.
+	val compiler = javaCompiler
+	options.compilerArgumentProviders.add(CommandLineArgumentProvider {
+		val javacMajor = compiler.orNull?.metadata?.languageVersion?.asInt() ?: JavaVersion.current().majorVersion.toInt()
+		if (javacMajor >= 23) listOf("-Xlint:dangling-doc-comments") else emptyList()
+	})
 }
 
 configure<JavaPluginExtension> {

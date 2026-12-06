@@ -16,9 +16,9 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 final class SharedChangesTest {
 	private static final int X = 320;
 	private static final int Z = 8;
-	/** A red platform high over Alice's land: from the sky it covers the ground under it. */
 	/**
-	 * High enough to show a tile row above any the ground under it reaches: only the chunk's old
+	 * A red platform high over Alice's land: from the sky it covers the ground under it, and it is
+	 * high enough to show a tile row above any the ground under it reaches, so only the chunk's old
 	 * height brings that row back once the platform is gone.
 	 */
 	private static final int BUILD_Y = 240;

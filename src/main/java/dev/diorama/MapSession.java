@@ -450,10 +450,6 @@ public final class MapSession {
 	}
 
 	/**
-	 * The server sent new light for a chunk. Cave slices draw light, and so do spawn spots, so the
-	 * surface re-bakes too while they're on.
-	 */
-	/**
 	 * The client's light engine changed a section's light, whether from a server packet or its
 	 * own work (a torch placed, a wall opened, a roof closed). Cave slices draw light, and so do
 	 * spawn spots, so the surface re-bakes too while they're on.
