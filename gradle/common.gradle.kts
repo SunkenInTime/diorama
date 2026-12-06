@@ -494,7 +494,41 @@ afterEvaluate {
 			}
 		}
 	}
+	val checkServerProperties = tasks.register("checkServerProperties") {
+		group = "verification"
+		description = "Checks config/diorama-server.properties is only read and updated through ServerProperties."
+		val javaDir = rootProject.file("src/main/java")
+		inputs.dir(javaDir)
+		val marker = layout.buildDirectory.file("checkServerProperties/ok")
+		outputs.file(marker)
+		doLast {
+			val owner = javaDir.resolve("dev/diorama/share/ServerProperties.java")
+			val directFileLiteral = Regex("\"diorama-server\\.properties\"")
+			val directResolve = Regex("\\.resolve\\(\\s*(?:ServerProperties|ShareSettings|WebSettings)\\.FILE\\s*\\)")
+			val problems = mutableListOf<String>()
+			javaDir.walkTopDown()
+				.filter { it.isFile && it.name.endsWith(".java") && it != owner }
+				.sortedBy { it.path }
+				.forEach { file ->
+					val rel = file.relativeTo(javaDir).invariantSeparatorsPath
+					val code = JavaText.code(file.readText(Charsets.UTF_8))
+					if (directFileLiteral.containsMatchIn(code)) {
+						problems.add("$rel hard-codes \"diorama-server.properties\": use ServerProperties.FILE and ServerProperties.load(...)")
+					}
+					if (directResolve.containsMatchIn(code)) {
+						problems.add("$rel resolves diorama-server.properties directly: use ServerProperties.load(...) or ServerProperties.path(...)")
+					}
+				}
+			if (problems.isNotEmpty()) {
+				throw GradleException("Direct diorama-server.properties access outside ServerProperties:\n  " + problems.joinToString("\n  "))
+			}
+			marker.get().asFile.apply {
+				parentFile.mkdirs()
+				writeText("ok\n")
+			}
+		}
+	}
 	tasks.named("check") {
-		dependsOn(checkApiCopy, checkTranslations, checkAtomicMoves)
+		dependsOn(checkApiCopy, checkTranslations, checkAtomicMoves, checkServerProperties)
 	}
 }

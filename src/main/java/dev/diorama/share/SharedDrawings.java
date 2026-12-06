@@ -119,14 +119,13 @@ public final class SharedDrawings {
 
 	static final String FILE = "diorama-drawings.json";
 	private static final String KEY = "share-drawings";
-	private static final String ABOUT = """
-
+	private static final ServerProperties.Entry SETTING = new ServerProperties.Entry(KEY, """
 		# Players with Diorama can share drawings on the map (lines, areas and notes) with everyone
 		# here who has Diorama. Whoever drew one can erase it, and so can operators.
 		#   everyone - every player can share drawings (default)
 		#   ops      - only operators can
 		#   off      - no drawings are shared
-		""";
+		""", Who.EVERYONE.key());
 	private static final Gson GSON = new GsonBuilder().create();
 	private static volatile @Nullable SharedDrawings running;
 
@@ -547,24 +546,17 @@ public final class SharedDrawings {
 	}
 
 	static Who load(Path configFolder) {
-		Path file = configFolder.resolve(ShareSettings.FILE);
-		Properties properties = new Properties();
-		if (Files.exists(file)) {
-			try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-				properties.load(reader);
-			} catch (IOException | IllegalArgumentException e) {
-				// The owner may have set it to off in there: without knowing, nothing is shared.
-				Diorama.LOGGER.warn("Couldn't read {} in {}; no drawings are shared until it can be read", KEY, file, e);
-				return Who.OFF;
-			}
-		}
-		if (!properties.containsKey(KEY)) {
-			try {
-				Files.createDirectories(configFolder);
-				Files.writeString(file, (Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "") + ABOUT + KEY + "=" + Who.EVERYONE.key() + "\n", StandardCharsets.UTF_8);
-			} catch (IOException e) {
-				Diorama.LOGGER.warn("Couldn't add {} to {}", KEY, file, e);
-			}
+		Path file = ServerProperties.path(configFolder);
+		Properties properties = ServerProperties.load(
+			configFolder,
+			List.of(SETTING),
+			true,
+			// The owner may have set it to off in there: without knowing, nothing is shared.
+			e -> Diorama.LOGGER.warn("Couldn't read {} in {}; no drawings are shared until it can be read", KEY, file, e),
+			e -> Diorama.LOGGER.warn("Couldn't add {} to {}", KEY, file, e)
+		);
+		if (properties == null) {
+			return Who.OFF;
 		}
 		String text = properties.getProperty(KEY, Who.EVERYONE.key()).trim().toLowerCase(Locale.ROOT);
 		for (Who who : Who.values()) {

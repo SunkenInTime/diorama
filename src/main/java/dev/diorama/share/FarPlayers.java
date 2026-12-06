@@ -4,11 +4,8 @@ import dev.diorama.Diorama;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -55,15 +52,14 @@ public final class FarPlayers {
 	}
 
 	private static final String KEY = "far-players";
-	private static final String ABOUT = """
-
+	private static final ServerProperties.Entry SETTING = new ServerProperties.Entry(KEY, """
 		# Players with Diorama see these players on their map and minimap from any distance, not only
 		# the ones near enough for the game to show:
 		#   team     - the players in their FTB Teams party or Open Parties and Claims party (default)
 		#   everyone - every player on the server
 		#   off      - no one
 		# Nothing is shown while radar-allowed is false, or of a player in a dimension the map is off in.
-		""";
+		""", Who.TEAM.key());
 	/** How often positions go out, as Xaero's sends its tracked players. */
 	private static final long EVERY_MS = 250;
 	/** Every so many sends, each player is told again though nothing changed, in case their Diorama lost it. */
@@ -141,24 +137,17 @@ public final class FarPlayers {
 	}
 
 	static Who load(Path configFolder, boolean addMissing) {
-		Path file = configFolder.resolve(ShareSettings.FILE);
-		Properties properties = new Properties();
-		if (Files.exists(file)) {
-			try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-				properties.load(reader);
-			} catch (IOException | IllegalArgumentException e) {
-				// The owner may have set it to off in there: without knowing, no one is shown.
-				Diorama.LOGGER.warn("Couldn't read {} in {}; players see no one from afar until it can be read", KEY, file, e);
-				return Who.OFF;
-			}
-		}
-		if (addMissing && !properties.containsKey(KEY)) {
-			try {
-				Files.createDirectories(configFolder);
-				Files.writeString(file, (Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "") + ABOUT + KEY + "=" + Who.TEAM.key() + "\n", StandardCharsets.UTF_8);
-			} catch (IOException e) {
-				Diorama.LOGGER.warn("Couldn't add {} to {}", KEY, file, e);
-			}
+		Path file = ServerProperties.path(configFolder);
+		Properties properties = ServerProperties.load(
+			configFolder,
+			List.of(SETTING),
+			addMissing,
+			// The owner may have set it to off in there: without knowing, no one is shown.
+			e -> Diorama.LOGGER.warn("Couldn't read {} in {}; players see no one from afar until it can be read", KEY, file, e),
+			e -> Diorama.LOGGER.warn("Couldn't add {} to {}", KEY, file, e)
+		);
+		if (properties == null) {
+			return Who.OFF;
 		}
 		String text = properties.getProperty(KEY, Who.TEAM.key()).trim().toLowerCase(Locale.ROOT);
 		for (Who who : Who.values()) {
