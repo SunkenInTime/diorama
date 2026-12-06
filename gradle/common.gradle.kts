@@ -201,8 +201,9 @@ afterEvaluate {
 			fun parseLangJson(file: File, problems: MutableList<String>): Map<String, String>? {
 				val text = file.readText(Charsets.UTF_8)
 				var i = 0
+				// Only JSON's own whitespace: Kotlin's isWhitespace() would let a no-break space through.
 				fun skipWs() {
-					while (i < text.length && text[i].isWhitespace()) i++
+					while (i < text.length && text[i] in " \t\r\n") i++
 				}
 				fun readString(): String {
 					if (i >= text.length || text[i] != '"') error("expected '\"' at offset $i")
@@ -222,8 +223,9 @@ afterEvaluate {
 									'r' -> sb.append('\r')
 									't' -> sb.append('\t')
 									'u' -> {
-										if (i + 4 > text.length) error("short unicode escape at offset $i")
-										sb.append(text.substring(i, i + 4).toInt(16).toChar())
+										val hex = text.substring(i, minOf(i + 4, text.length))
+										if (hex.length != 4 || hex.any { it !in "0123456789abcdefABCDEF" }) error("invalid unicode escape '\\u$hex' at offset ${i - 2}")
+										sb.append(hex.toInt(16).toChar())
 										i += 4
 									}
 									else -> error("invalid escape '\\$esc' at offset ${i - 1}")
@@ -279,17 +281,27 @@ afterEvaluate {
 			}
 
 			val fmtRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?([a-zA-Z%])""")
-			fun formatSpecifiers(value: String): Map<Int, String> {
-				val out = linkedMapOf<Int, String>()
+			// Every conversion each argument is used with, so "%1$x %1$s" can't pass for "%1$s".
+			fun formatSpecifiers(value: String): Map<Int, Set<Char>> {
+				val out = sortedMapOf<Int, MutableSet<Char>>()
 				var nextPos = 1
 				for (m in fmtRegex.findAll(value)) {
-					val conv = m.groupValues[2]
-					if (conv == "%") continue
+					val conv = m.groupValues[2][0]
+					if (conv == '%' || conv == 'n') continue
 					val explicit = m.groupValues[1]
 					val idx = if (explicit.isNotEmpty()) explicit.toInt() else nextPos++
-					out[idx] = conv
+					out.getOrPut(idx) { sortedSetOf() }.add(conv)
 				}
 				return out
+			}
+			// What java.util.Formatter takes for one argument; Minecraft's own translations take only s.
+			fun formatProblem(value: String): String? {
+				val specifiers = formatSpecifiers(value)
+				val invalid = specifiers.values.flatten().filter { it !in "bBhHsScCdoxXeEfgGaA" }
+				if (invalid.isNotEmpty()) return "invalid format conversion(s) ${invalid.joinToString { "%$it" }}"
+				val mixed = specifiers.filterValues { it.size > 1 }
+				if (mixed.isNotEmpty()) return "an argument formatted more than one way $mixed"
+				return null
 			}
 
 			val problems = mutableListOf<String>()
@@ -303,6 +315,9 @@ afterEvaluate {
 				problems.add("missing en_us.json in ${langDir.path}")
 			} else {
 				for ((name, entries) in parsed) {
+					for ((key, value) in entries) {
+						formatProblem(value)?.let { problems.add("$name: \"$key\" has $it") }
+					}
 					if (name == "en_us.json") continue
 					val missing = (en.keys - entries.keys).sorted()
 					val extra = (entries.keys - en.keys).sorted()
@@ -326,9 +341,57 @@ afterEvaluate {
 					}
 				}
 
+				// Java with its comments blanked out and its string literals kept, so a key named only in a
+				// comment neither counts as used nor as missing. A block comment right after a Stonecutter
+				// //? line is another version's code, so it stays.
+				fun javaCode(text: String): String {
+					val out = StringBuilder(text.length)
+					var i = 0
+					var afterDirective = false
+					while (i < text.length) {
+						when {
+							text.startsWith("//", i) -> {
+								val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
+								afterDirective = text.startsWith("//?", i)
+								i = end
+							}
+							text.startsWith("/*", i) -> {
+								val end = text.indexOf("*/", i + 2).let { if (it < 0) text.length else it + 2 }
+								if (afterDirective) {
+									out.append(javaCode(text.substring(i + 2, maxOf(i + 2, end - 2))))
+									i = end
+								} else {
+									while (i < end) out.append(if (text[i++] == '\n') '\n' else ' ')
+								}
+								afterDirective = false
+							}
+							text[i].isWhitespace() -> out.append(text[i++])
+							text.startsWith("\"\"\"", i) -> {
+								val end = text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 }
+								out.append(text, i, end)
+								i = end
+								afterDirective = false
+							}
+							text[i] == '"' || text[i] == '\'' -> {
+								val quote = text[i]
+								var j = i + 1
+								while (j < text.length && text[j] != quote && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+								val end = minOf(j + 1, text.length)
+								out.append(text, i, end)
+								i = end
+								afterDirective = false
+							}
+							else -> {
+								out.append(text[i++])
+								afterDirective = false
+							}
+						}
+					}
+					return out.toString()
+				}
 				val allSources = buildString {
 					javaDir.walkTopDown().filter { it.isFile && it.name.endsWith(".java") }.forEach { f ->
-						append(f.readText(Charsets.UTF_8))
+						append(javaCode(f.readText(Charsets.UTF_8)))
 						append('\n')
 					}
 					metaFiles.forEach { f ->
@@ -336,7 +399,7 @@ afterEvaluate {
 						append('\n')
 					}
 				}
-				val translatableCall = Regex("""(?:Component\.translatable|KeyMapping)\(\s*"((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+)"(?=\s*[,)])""")
+				val translatableCall = Regex("""(?:Component\.translatable|KeyMapping)\s*\(\s*"((?:diorama|key\.diorama|key\.category\.diorama)\.[a-zA-Z0-9_.-]+)"(?=\s*[,)])""")
 				val missingInEn = translatableCall.findAll(allSources)
 					.map { it.groupValues[1] }
 					.filter { !it.endsWith(".") && it !in en }
