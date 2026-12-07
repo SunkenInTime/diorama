@@ -200,11 +200,16 @@ final class GoToCoordinatesTest {
 			List<Waypoint> out = List.of(
 				new Waypoint("Mountain Base", px + 9, py, pz + 9, here, Waypoint.PALETTE[2]),
 				new Waypoint("Base Camp", px - 8, py, pz + 6, here, Waypoint.PALETTE[4]),
-				new Waypoint("Nether Base", 10, 70, 10, "minecraft:the_nether", Waypoint.PALETTE[0]));
+				new Waypoint("Nether Base", 10, 70, 10, "minecraft:the_nether", Waypoint.PALETTE[0]),
+				// A name that reads as coordinates.
+				new Waypoint("120 64", px + 5, py, pz - 9, here, Waypoint.PALETTE[5]));
 			out.forEach(store::add);
 			return out;
 		});
 		try {
+			// Back over the player, where the map is drawn.
+			context.getInput().pressKey(InputConstants.KEY_SPACE);
+			DioramaClientTest.settle(context, 10);
 			clickGoButton(context);
 			context.getInput().typeChars("base");
 			context.waitTicks(3);
@@ -245,7 +250,8 @@ final class GoToCoordinatesTest {
 			context.waitTicks(3);
 			expectWaypoint(context, made.get(0), "Tab and Enter after typing mount");
 
-			// Coordinates are the place, whatever a waypoint is called: nothing is offered for them.
+			// Coordinates are the place, whatever a waypoint is called: nothing is offered for them, and
+			// Enter goes to X 120, Z 64, not to the waypoint called that.
 			clickGoButton(context);
 			context.getInput().typeChars("120 64");
 			context.waitTicks(2);
@@ -253,7 +259,19 @@ final class GoToCoordinatesTest {
 			if (!forNumbers.isEmpty()) {
 				throw new AssertionError("Coordinates offered waypoints: " + forNumbers);
 			}
-			pressEscape(context);
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			int[] typed = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goMark());
+			if (typed == null || typed[0] != 120 || typed[2] != 64) {
+				throw new AssertionError("120 64 typed went to " + java.util.Arrays.toString(typed) + ", not X 120, Z 64");
+			}
+			// That waypoint picked with Tab is the waypoint, though the box then says 120 64.
+			clickGoButton(context);
+			context.getInput().typeChars("120");
+			context.getInput().pressKey(InputConstants.KEY_TAB);
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(3), "Tab and Enter on the waypoint called 120 64");
 		} finally {
 			context.runOnClient(mc -> made.forEach(WaypointStore.get()::remove));
 		}

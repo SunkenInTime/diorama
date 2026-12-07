@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.CommonComponents;
@@ -19,21 +20,27 @@ import org.jspecify.annotations.Nullable;
  * jump the map from it.
  */
 final class GoSuggestions {
-	/** More would cover the map; typing more letters narrows them down. */
-	private static final int MAX = 6;
+	/** Rows shown at once; more scroll, with Up and Down or the wheel. */
+	private static final int ROWS = 6;
+	/** Past this many, typing more letters is quicker than scrolling. */
+	private static final int MOST = 100;
 	private static final int ROW = 12;
 	private static final int PAD = 3;
 	private static final int SWATCH = 7;
+	private static final int SCROLLBAR = 2;
 	private static final int MAX_WIDTH = 260;
 	private static final int TEXT = 0xFFFFFFFF;
 	/** A hidden waypoint's name, and every row's coordinates. */
 	private static final int INFO = 0xFF9BA3AE;
 
 	private final Font font;
-	private List<Waypoint> shown = List.of();
-	/** How many of them there's room to list. */
-	private int rows;
+	/** Every match, best first; {@link #rows} of them from {@link #first} are listed. */
+	private List<Waypoint> found = List.of();
+	/** What they were found for, lower case: the pick stays while it's the same. */
+	private String query = "";
 	private int selected;
+	private int first;
+	private int rows;
 	private int x;
 	private int bottom;
 	private int width;
@@ -89,55 +96,89 @@ final class GoSuggestions {
 		return 3;
 	}
 
-	/** Lists the waypoints {@code typed} finds, keeping the one picked if it's still there. */
-	void update(String typed, List<Waypoint> candidates) {
-		Waypoint picked = this.selected();
-		this.shown = matches(typed, candidates, MAX);
-		this.rows = this.shown.size();
-		int index = picked == null ? -1 : this.shown.indexOf(picked);
-		this.selected = Math.max(0, index);
+	/**
+	 * Lists the waypoints {@code typed} finds. Asked again every frame, so a waypoint moved or
+	 * removed meanwhile (a server's, say) is listed as it is now. Other text picks the best match,
+	 * or {@code wanted} if it's among them (the one Tab wrote the name of); the same text keeps the
+	 * pick, found again by its ID.
+	 */
+	void update(String typed, List<Waypoint> candidates, @Nullable Waypoint wanted) {
+		String query = typed.trim().toLowerCase(Locale.ROOT);
+		UUID picked = query.equals(this.query) ? idOf(this.selected()) : wanted == null ? null : wanted.id;
+		this.found = matches(query, candidates, MOST);
+		this.query = query;
+		this.selected = 0;
+		for (int i = 0; picked != null && i < this.found.size(); i++) {
+			if (this.found.get(i).id.equals(picked)) {
+				this.selected = i;
+				break;
+			}
+		}
+		this.show(this.selected);
+	}
+
+	private static @Nullable UUID idOf(@Nullable Waypoint waypoint) {
+		return waypoint == null ? null : waypoint.id;
 	}
 
 	void clear() {
-		this.shown = List.of();
-		this.rows = 0;
+		this.found = List.of();
+		this.query = "";
 		this.selected = 0;
+		this.first = 0;
 	}
 
 	boolean isEmpty() {
-		return this.rows == 0;
+		return this.found.isEmpty() || this.rows == 0;
 	}
 
 	/** The waypoint Enter goes to: the one picked, the best match until then. */
 	@Nullable Waypoint selected() {
-		return this.rows == 0 ? null : this.shown.get(this.selected);
+		return this.found.isEmpty() ? null : this.found.get(this.selected);
 	}
 
-	/** Up or Down: the next row that way, round from the last to the first. */
+	/** Up or Down: the next match that way, round from the last to the first, scrolled into sight. */
 	void move(int step) {
-		if (this.rows > 0) {
-			this.selected = Math.floorMod(this.selected + step, this.rows);
+		if (!this.found.isEmpty()) {
+			this.selected = Math.floorMod(this.selected + step, this.found.size());
+			this.show(this.selected);
 		}
+	}
+
+	/** The wheel over the list: {@code rows} rows on, without changing the pick. */
+	void scroll(int rows) {
+		this.first = Math.max(0, Math.min(this.found.size() - this.rows, this.first + rows));
+	}
+
+	private void show(int index) {
+		if (index < this.first) {
+			this.first = index;
+		} else if (this.rows > 0 && index >= this.first + this.rows) {
+			this.first = index - this.rows + 1;
+		}
+		this.first = Math.max(0, Math.min(this.first, this.found.size() - Math.max(1, this.rows)));
 	}
 
 	/**
 	 * Lays the list out just above a box at {@code boxX}, {@code boxY}: at least as wide as it, wider
-	 * for long names, and only as many rows as there's room for under {@code top}.
+	 * for long names but not past {@code right}, where the map's other buttons are, and only as many
+	 * rows as there's room for below {@code top}.
 	 */
-	void place(int boxX, int boxY, int boxWidth, int top, int screenWidth) {
+	void place(int boxX, int boxY, int boxWidth, int top, int right) {
 		this.x = boxX;
 		this.bottom = boxY - 1;
-		this.rows = Math.min(this.shown.size(), Math.max(0, (this.bottom - 2 - top) / ROW));
-		this.selected = Math.min(this.selected, Math.max(0, this.rows - 1));
+		this.rows = Math.min(Math.min(ROWS, this.found.size()), Math.max(0, (this.bottom - 2 - top) / ROW));
+		this.show(this.selected);
 		int widest = boxWidth;
-		for (Waypoint waypoint : this.shown.subList(0, this.rows)) {
+		for (Waypoint waypoint : this.found.subList(this.first, this.first + this.rows)) {
 			widest = Math.max(widest, this.rowWidth(waypoint));
 		}
-		this.width = Math.min(widest, Math.min(MAX_WIDTH, screenWidth - boxX - 4));
+		this.width = Math.max(boxWidth, Math.min(widest, Math.min(MAX_WIDTH, right - boxX)));
 	}
 
 	private int rowWidth(Waypoint waypoint) {
-		return PAD + SWATCH + 4 + this.font.width(waypoint.shownName()) + 10 + this.font.width(where(waypoint)) + PAD;
+		int scrollbar = this.found.size() > this.rows ? SCROLLBAR + 2 : 0;
+		return PAD + SWATCH + 4 + this.font.width(waypoint.shownName()) + 10 + this.font.width(where(waypoint)) + PAD + scrollbar;
 	}
 
 	private static String where(Waypoint waypoint) {
@@ -148,40 +189,47 @@ final class GoSuggestions {
 		return this.bottom - this.rows * ROW - 2;
 	}
 
-	/** The row under a point, or -1. */
-	int at(double x, double y) {
-		if (this.rows == 0 || x < this.x || x >= this.x + this.width || y < this.top() || y >= this.bottom) {
+	/** Whether a point is on the list. */
+	boolean contains(double x, double y) {
+		return !this.isEmpty() && x >= this.x - 1 && x < this.x + this.width + 1 && y >= this.top() - 1 && y < this.bottom + 1;
+	}
+
+	/** The match listed under a point, or null. */
+	@Nullable Waypoint waypointAt(double x, double y) {
+		int row = this.rowAt(x, y);
+		return row < 0 ? null : this.found.get(this.first + row);
+	}
+
+	private int rowAt(double x, double y) {
+		if (!this.contains(x, y)) {
 			return -1;
 		}
 		return Math.min(this.rows - 1, Math.max(0, (int) Math.floor((y - this.top() - 1) / ROW)));
 	}
 
-	@Nullable Waypoint waypointAt(double x, double y) {
-		int row = this.at(x, y);
-		return row < 0 ? null : this.shown.get(row);
-	}
-
 	void draw(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
-		if (this.rows == 0) {
+		if (this.isEmpty()) {
 			return;
 		}
 		if (mouseX != this.mouseX || mouseY != this.mouseY) {
-			int row = this.at(mouseX, mouseY);
+			int row = this.rowAt(mouseX, mouseY);
 			if (row >= 0 && this.mouseX != Integer.MIN_VALUE) {
-				this.selected = row;
+				this.selected = this.first + row;
 			}
 			this.mouseX = mouseX;
 			this.mouseY = mouseY;
 		}
 		int top = this.top();
+		boolean more = this.found.size() > this.rows;
+		int inner = this.x + this.width - (more ? SCROLLBAR + 2 : 0);
 		// The right-click menu's frame and highlight, so the two read as the map's own.
 		graphics.fill(this.x - 1, top - 1, this.x + this.width + 1, this.bottom + 1, 0xFF3A4048);
 		graphics.fill(this.x, top, this.x + this.width, this.bottom, 0xF0101418);
 		for (int i = 0; i < this.rows; i++) {
-			Waypoint waypoint = this.shown.get(i);
+			Waypoint waypoint = this.found.get(this.first + i);
 			int rowTop = top + 1 + i * ROW;
-			if (i == this.selected) {
-				graphics.fill(this.x + 1, rowTop, this.x + this.width - 1, rowTop + ROW, 0xFF2D3A4E);
+			if (this.first + i == this.selected) {
+				graphics.fill(this.x + 1, rowTop, inner - 1, rowTop + ROW, 0xFF2D3A4E);
 			}
 			// The pin's colour, as a dot of it beside the name; a copy from another dimension comes faded.
 			int sx = this.x + PAD;
@@ -189,7 +237,7 @@ final class GoSuggestions {
 			graphics.fill(sx, sy, sx + SWATCH, sy + SWATCH, 0xFF000000);
 			graphics.fill(sx + 1, sy + 1, sx + SWATCH - 1, sy + SWATCH - 1, waypoint.color >>> 24 == 0 ? 0xFF000000 | waypoint.color : waypoint.color);
 			String coordinates = where(waypoint);
-			int coordinatesX = this.x + this.width - PAD - this.font.width(coordinates);
+			int coordinatesX = inner - PAD - this.font.width(coordinates);
 			int nameX = sx + SWATCH + 4;
 			String name = waypoint.shownName();
 			int room = coordinatesX - 10 - nameX;
@@ -200,14 +248,27 @@ final class GoSuggestions {
 			graphics.text(this.font, name, nameX, rowTop + 2, waypoint.visible ? TEXT : INFO, false);
 			graphics.text(this.font, coordinates, coordinatesX, rowTop + 2, INFO, false);
 		}
+		if (more) {
+			// How far down the matches the rows shown are.
+			int track = this.bottom - top - 2;
+			int thumb = Math.max(4, track * this.rows / this.found.size());
+			int thumbTop = top + 1 + (track - thumb) * this.first / Math.max(1, this.found.size() - this.rows);
+			int sx = this.x + this.width - SCROLLBAR - 1;
+			graphics.fill(sx, thumbTop, sx + SCROLLBAR, thumbTop + thumb, 0xFF8A929C);
+		}
 	}
 
 	/** For tests: the names listed, top first. */
 	List<String> names() {
-		return this.shown.stream().limit(this.rows).map(Waypoint::shownName).toList();
+		return this.found.stream().skip(this.first).limit(this.rows).map(Waypoint::shownName).toList();
 	}
 
-	/** For tests: the middle of a row, in GUI coordinates. */
+	/** For tests: how many waypoints the text found, listed or scrolled out of sight. */
+	int count() {
+		return this.found.size();
+	}
+
+	/** For tests: the middle of a listed row, in GUI coordinates. */
 	float[] centreOf(int row) {
 		return new float[] {this.x + this.width / 2.0F, this.top() + 1 + row * ROW + ROW / 2.0F};
 	}

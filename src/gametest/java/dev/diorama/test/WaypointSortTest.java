@@ -46,8 +46,9 @@ final class WaypointSortTest {
 			Waypoint mine = add(store, at, here, SORTING, "Mine", "M", "", 1, Waypoint.PALETTE[2]);
 			store.setVisible(mine, false);
 			made.add(mine);
-			// When each was made, for Created: Iron Farm and Zed's Tower at once, so their names decide.
-			long[] created = {1_000, 5_000, 3_000, 3_000, 2_000, 9_000};
+			// When each was made, for Created: Iron Farm and Apple Orchard at once, so their names
+			// decide, which Colour, the order before, has the other way round.
+			long[] created = {1_000, 5_000, 3_000, 2_000, 3_000, 9_000};
 			for (int i = 0; i < made.size(); i++) {
 				made.get(i).created = created[i];
 			}
@@ -121,11 +122,18 @@ final class WaypointSortTest {
 
 		// Created: newest first, the one made last on top, then oldest first. Hidden stays last.
 		click(context, "Colour");
-		expect(context, wrong, "created", "beacon", "Iron Farm", "Zed's Tower", "Apple Orchard", "Home", "Mine");
+		expect(context, wrong, "created", "beacon", "Apple Orchard", "Iron Farm", "Zed's Tower", "Home", "Mine");
 		context.takeScreenshot("sort-10b-created");
 		reverse(context);
-		expect(context, wrong, "created reversed", "Home", "Apple Orchard", "Iron Farm", "Zed's Tower", "beacon", "Mine");
+		expect(context, wrong, "created reversed", "Home", "Zed's Tower", "Apple Orchard", "Iron Farm", "beacon", "Mine");
 		context.takeScreenshot("sort-10c-created-reversed");
+		String savedCreated = context.computeOnClient(mc -> {
+			WaypointStore read = WaypointStore.open(WorldKey.current());
+			return read.sort() + (read.sortReversed() ? " reversed" : "");
+		});
+		if (!savedCreated.equals("CREATED reversed")) {
+			wrong.add("folders.json read again has the order " + savedCreated + ", not CREATED reversed");
+		}
 		reverse(context);
 		hover(context, "Created");
 		context.waitTicks(3);
