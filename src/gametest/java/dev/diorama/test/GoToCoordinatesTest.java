@@ -31,6 +31,10 @@ final class GoToCoordinatesTest {
 	private static final int V_LETTER = 0;
 	*///?}
 
+	/** {@code DIORAMA_GIF=1}: frames of a waypoint's name typed and picked, for a GIF. */
+	private static final boolean GIF = "1".equals(System.getenv("DIORAMA_GIF"));
+	private static int frames;
+
 	private GoToCoordinatesTest() {
 	}
 
@@ -190,15 +194,16 @@ final class GoToCoordinatesTest {
 
 	/**
 	 * A waypoint's name typed in: the box lists the waypoints on this map with it in their name, the
-	 * name starting with it first, and Down, Enter, a click and Tab go to one. Another dimension's
-	 * waypoint isn't offered, and coordinates are never taken for a name.
+	 * name starting with it first, and Down, Enter, a click and Tab go to one. Each letter typed picks
+	 * the best match again. Another dimension's waypoint isn't offered, and coordinates are never
+	 * taken for a name.
 	 */
 	private static void waypointNames(ClientGameTestContext context, int px, int py, int pz) {
 		List<Waypoint> made = context.computeOnClient(mc -> {
 			WaypointStore store = WaypointStore.get();
 			String here = ((MapScreen) mc.gui.screen()).dimension();
 			List<Waypoint> out = List.of(
-				new Waypoint("Mountain Base", px + 9, py, pz + 9, here, Waypoint.PALETTE[2]),
+				new Waypoint("Back Base", px + 9, py, pz + 9, here, Waypoint.PALETTE[2]),
 				new Waypoint("Base Camp", px - 8, py, pz + 6, here, Waypoint.PALETTE[4]),
 				new Waypoint("Nether Base", 10, 70, 10, "minecraft:the_nether", Waypoint.PALETTE[0]),
 				// A name that reads as coordinates.
@@ -210,21 +215,40 @@ final class GoToCoordinatesTest {
 			// Back over the player, where the map is drawn.
 			context.getInput().pressKey(InputConstants.KEY_SPACE);
 			DioramaClientTest.settle(context, 10);
+			context.getInput().setCursorPos(0, 0);
+			frame(context, 3);
 			clickGoButton(context);
-			context.getInput().typeChars("base");
+			context.getInput().setCursorPos(0, 0);
+			frame(context, 2);
+			for (char letter : "base".toCharArray()) {
+				context.getInput().typeChars(String.valueOf(letter));
+				frame(context, 2);
+			}
 			context.waitTicks(3);
 			context.takeScreenshot("go-to-09-waypoint-names");
 			List<String> offered = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestions());
-			if (!offered.equals(List.of("Base Camp", "Mountain Base"))) {
-				throw new AssertionError("Typing base offered " + offered + ", not Base Camp then Mountain Base");
+			if (!offered.equals(List.of("Base Camp", "Back Base"))) {
+				throw new AssertionError("Typing base offered " + offered + ", not Base Camp then Back Base");
 			}
 			context.getInput().pressKey(InputConstants.KEY_DOWN);
+			frame(context, 3);
 			context.getInput().pressKey(InputConstants.KEY_RETURN);
 			context.waitTicks(3);
 			expectWaypoint(context, made.get(0), "Down and Enter after typing base");
+			frame(context, 6);
 			context.getInput().setCursorPos(0, 0);
 			DioramaClientTest.settle(context, 10);
 			context.takeScreenshot("go-to-10-at-waypoint");
+
+			// Back Base is the best match for b and ba, Base Camp for bas: Enter goes to the best for the whole text.
+			clickGoButton(context);
+			for (char letter : "base".toCharArray()) {
+				context.getInput().typeChars(String.valueOf(letter));
+				context.waitTicks(1);
+			}
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(1), "Enter after typing base letter by letter");
 
 			// A click on the row.
 			clickGoButton(context);
@@ -237,18 +261,18 @@ final class GoToCoordinatesTest {
 
 			// Tab writes the name in the box, which keeps the keys, and Enter goes there.
 			clickGoButton(context);
-			context.getInput().typeChars("mount");
+			context.getInput().typeChars("bac");
 			context.getInput().pressKey(InputConstants.KEY_TAB);
 			context.waitTicks(2);
 			context.runOnClient(mc -> {
 				MapScreen map = (MapScreen) mc.gui.screen();
-				if (!map.goBox().getValue().equals("Mountain Base") || map.getFocused() != map.goBox()) {
-					throw new AssertionError("Tab after mount left the box with " + map.goBox().getValue() + ", focused " + (map.getFocused() == map.goBox()));
+				if (!map.goBox().getValue().equals("Back Base") || map.getFocused() != map.goBox()) {
+					throw new AssertionError("Tab after bac left the box with " + map.goBox().getValue() + ", focused " + (map.getFocused() == map.goBox()));
 				}
 			});
 			context.getInput().pressKey(InputConstants.KEY_RETURN);
 			context.waitTicks(3);
-			expectWaypoint(context, made.get(0), "Tab and Enter after typing mount");
+			expectWaypoint(context, made.get(0), "Tab and Enter after typing bac");
 
 			// Coordinates are the place, whatever a waypoint is called: nothing is offered for them, and
 			// Enter goes to X 120, Z 64, not to the waypoint called that.
@@ -274,6 +298,14 @@ final class GoToCoordinatesTest {
 			expectWaypoint(context, made.get(3), "Tab and Enter on the waypoint called 120 64");
 		} finally {
 			context.runOnClient(mc -> made.forEach(WaypointStore.get()::remove));
+		}
+	}
+
+	/** Under {@link #GIF}, {@code count} frames a few ticks apart. */
+	private static void frame(ClientGameTestContext context, int count) {
+		for (int i = 0; GIF && i < count; i++) {
+			context.waitTicks(3);
+			context.takeScreenshot(String.format("go-to-gif-%02d", frames++));
 		}
 	}
 

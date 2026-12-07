@@ -41,6 +41,8 @@ final class GoSuggestions {
 	private int selected;
 	private int first;
 	private int rows;
+	/** How many rows there's room for above the box, as last laid out. */
+	private int room = ROWS;
 	private int x;
 	private int bottom;
 	private int width;
@@ -107,6 +109,8 @@ final class GoSuggestions {
 		UUID picked = query.equals(this.query) ? idOf(this.selected()) : wanted == null ? null : wanted.id;
 		this.found = matches(query, candidates, MOST);
 		this.query = query;
+		// At once, not at the next layout: a click can come before it.
+		this.rows = Math.min(this.room, this.found.size());
 		this.selected = 0;
 		for (int i = 0; picked != null && i < this.found.size(); i++) {
 			if (this.found.get(i).id.equals(picked)) {
@@ -124,6 +128,7 @@ final class GoSuggestions {
 	void clear() {
 		this.found = List.of();
 		this.query = "";
+		this.rows = 0;
 		this.selected = 0;
 		this.first = 0;
 	}
@@ -156,6 +161,10 @@ final class GoSuggestions {
 		} else if (this.rows > 0 && index >= this.first + this.rows) {
 			this.first = index - this.rows + 1;
 		}
+		this.keepInRange();
+	}
+
+	private void keepInRange() {
 		this.first = Math.max(0, Math.min(this.first, this.found.size() - Math.max(1, this.rows)));
 	}
 
@@ -167,8 +176,10 @@ final class GoSuggestions {
 	void place(int boxX, int boxY, int boxWidth, int top, int right) {
 		this.x = boxX;
 		this.bottom = boxY - 1;
-		this.rows = Math.min(Math.min(ROWS, this.found.size()), Math.max(0, (this.bottom - 2 - top) / ROW));
-		this.show(this.selected);
+		this.room = Math.min(ROWS, Math.max(0, (this.bottom - 2 - top) / ROW));
+		this.rows = Math.min(this.room, this.found.size());
+		// Where the wheel left it, so the pick isn't scrolled back into sight every frame.
+		this.keepInRange();
 		int widest = boxWidth;
 		for (Waypoint waypoint : this.found.subList(this.first, this.first + this.rows)) {
 			widest = Math.max(widest, this.rowWidth(waypoint));
