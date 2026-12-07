@@ -212,7 +212,7 @@ public final class WaypointShare {
 	 * The line that opens with the bracket at {@code open}: {@code key:value} pairs split by commas,
 	 * then the closing bracket. x and z, and any of y, the name, the dimension and the colour. A name
 	 * in double quotes (JourneyMap's) can hold anything but the quote; one out of quotes
-	 * (VoxelMap's, which may start with a quote of its own) runs to the next comma, and has VoxelMap's look-alikes for its commas and brackets
+	 * (VoxelMap's, which may start with a quote that closes inside it) runs to the next comma, and has VoxelMap's look-alikes for its commas and brackets
 	 * put back. Keys only VoxelMap reads (its world, icon, and others) are passed over; a key twice,
 	 * or anything that isn't a pair, isn't a waypoint.
 	 */
@@ -230,6 +230,9 @@ public final class WaypointShare {
 			at = key.end();
 			String value;
 			int close = name.equals("name") && at < end && text.charAt(at) == '"' ? quoteEnd(text, at, end) : -1;
+			if (close == UNCLOSED) {
+				return null;
+			}
 			if (close >= 0) {
 				value = text.substring(at + 1, close);
 				at = close + 1;
@@ -277,14 +280,18 @@ public final class WaypointShare {
 		return shared == null ? null : new Found(shared, open, at, false);
 	}
 
+	/** {@link #quoteEnd}'s answer for a quote that never closes, which no mod sends. */
+	private static final int UNCLOSED = -2;
+
 	/**
 	 * Where the quote that opens at {@code open} closes, if it closes before {@code end} with only
-	 * spaces between it and the next comma or the closing bracket; -1 if not.
+	 * spaces between it and the next comma or the closing bracket; -1 if it closes elsewhere, as in
+	 * a VoxelMap name like {@code "The" Mine}; {@link #UNCLOSED} if it never closes.
 	 */
 	private static int quoteEnd(String text, int open, int end) {
 		int close = text.indexOf('"', open + 1);
 		if (close < 0 || close >= end) {
-			return -1;
+			return UNCLOSED;
 		}
 		int after = close + 1;
 		while (after < end && Character.isWhitespace(text.charAt(after))) {
