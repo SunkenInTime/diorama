@@ -19,8 +19,8 @@ import org.jspecify.annotations.Nullable;
  * {@code [name:"Base", x:120, y:64, z:-340, dim:minecraft:overworld]};
  * <li>{@code /tp 120 64 -340}, {@code /tp @s 120 64 -340}, and the line F3+C copies,
  * {@code /execute in minecraft:overworld run tp @s 120.50 64.00 -340.50 90.00 0.00};
- * <li>a waypoint shared in chat, in Xaero's format ({@link WaypointShare}), with whatever chat put
- * around it.
+ * <li>a waypoint shared in chat, in Xaero's, JourneyMap's, VoxelMap's or Charted's format
+ * ({@link WaypointShare}), with whatever chat put around it.
  * </ul>
  *
  * <p>The whole text has to be one of these and nothing more. Read wrongly, text sends the player's
