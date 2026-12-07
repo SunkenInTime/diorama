@@ -32,8 +32,11 @@ import org.jspecify.annotations.Nullable;
  * Saving the map as an image: a sidebar with the choices, the map beside it with the box that
  * will be saved, and Save image and Cancel along the bottom. In Area mode the box starts inside
  * the view the map had; drag inside it to move it, its edges or corners to resize it, outside it
- * to pan, or type its corners in the sidebar. Whole map boxes everything explored. Cancel and Save
- * go back to the map as it was.
+ * to pan, or type its corners in the sidebar. Whole map boxes everything explored.
+ *
+ * <p>Saving keeps the screen open with everything as it was, so the same image can be saved again
+ * or another made from it, as Xaero's export screen stays open; the footer says how the save is
+ * going and then where it went, and Cancel becomes Done. Either goes back to the map as it was.
  *
  * <p>The Area box is kept in whole blocks, so the numbers in the sidebar are all of it and the same
  * numbers save the same image again. The map is drawn at a tilt, where a row of the picture is a
@@ -108,6 +111,10 @@ public final class ExportScreen extends Screen {
 	private int chosenLod = -1;
 	private final Button[] detail = new Button[4];
 	private @Nullable Button save;
+	/** Cancel, or Done once something was saved from here. */
+	private @Nullable Button close;
+	/** The last export started from here, whose outcome the footer shows once it's done. */
+	private @Nullable MapExport saved;
 	/** Whether the player's drawings go in the image; only asked when this map has some. */
 	private boolean withDrawings = true;
 	/** Whether the image is drawn at night, as Xaero's Nighttime option does; only asked where the sky has a night. */
@@ -343,7 +350,7 @@ public final class ExportScreen extends Screen {
 		}
 		this.save = this.addRenderableWidget(Button.builder(Component.translatable("diorama.export.save"), b -> this.save())
 			.bounds(6, this.height - FOOTER + 4, 80, 20).build());
-		this.addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, b -> this.onClose())
+		this.close = this.addRenderableWidget(Button.builder(this.saved != null ? CommonComponents.GUI_DONE : CommonComponents.GUI_CANCEL, b -> this.onClose())
 			.bounds(90, this.height - FOOTER + 4, 60, 20).build());
 	}
 
@@ -522,9 +529,24 @@ public final class ExportScreen extends Screen {
 			if (mouseX >= 6 && mouseX < SIDEBAR - 6 && mouseY >= y - 1 && mouseY < y + 10) {
 				graphics.setTooltipForNextFrame(this.font, this.font.split(Component.translatable("diorama.export.corners_tip", this.groundY()), 190), mouseX, mouseY);
 			}
-			// Beside the buttons, not over what's being saved.
-			String help = this.font.plainSubstrByWidth(Component.translatable("diorama.export.help").getString(), Math.max(0, this.width - 164));
-			graphics.text(this.font, help, 158, ph + 10, MUTED, false);
+		}
+		// Beside the buttons, not over what's being saved: how a save is going, how the last one went,
+		// or else how to move the box.
+		MapExport running = MapExport.running();
+		Component footer = null;
+		int footerColour = MUTED;
+		if (running != null) {
+			footer = Component.translatable("diorama.export.saving", Math.round(running.progress() * 100));
+			footerColour = 0xFFFFFFFF;
+		} else if (this.saved != null && this.saved.outcome() != null) {
+			footer = this.saved.outcome();
+			footerColour = this.saved.failed() ? 0xFFFF5555 : 0xFFFFFFFF;
+		} else if (!this.whole) {
+			footer = Component.translatable("diorama.export.help");
+		}
+		if (footer != null) {
+			String text = this.font.plainSubstrByWidth(footer.getString(), Math.max(0, this.width - 164));
+			graphics.text(this.font, text, 158, ph + 10, footerColour, false);
 		}
 
 		super.extractRenderState(graphics, mouseX, mouseY, a);
@@ -719,10 +741,14 @@ public final class ExportScreen extends Screen {
 		ImageExport.Area area = this.area(box);
 		List<Drawing> drawings = this.withDrawings ? this.drawings() : List.of();
 		float night = this.atNight && this.hasNight() ? 1 : 0;
-		boolean started = this.caves() ? MapExport.startCave(session.map(), this.layer, area, drawings)
+		MapExport started = this.caves() ? MapExport.startCave(session.map(), this.layer, area, drawings)
 			: MapExport.start(store, area, session.map().roofless(), night, drawings);
-		if (started) {
-			this.onClose();
+		if (started != null) {
+			// Staying open with the box and choices as they are, to save again or change one thing.
+			this.saved = started;
+			if (this.close != null) {
+				this.close.setMessage(CommonComponents.GUI_DONE);
+			}
 		}
 	}
 
@@ -950,5 +976,10 @@ public final class ExportScreen extends Screen {
 
 	public @Nullable Button saveButton() {
 		return this.save;
+	}
+
+	/** For tests: Cancel, or Done once something was saved. */
+	public @Nullable Button closeButton() {
+		return this.close;
 	}
 }
