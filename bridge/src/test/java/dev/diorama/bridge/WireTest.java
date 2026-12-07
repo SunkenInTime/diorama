@@ -32,8 +32,9 @@ class WireTest {
 			9, 0, 0,                 // kind, empty utf
 			0, 1,                    // version 1
 			0, 1,                    // one feature
-			0, 13, 'r', 'a', 'd', 'a', 'r', '_', 'r', 'e', 'q', 'u', 'e', 's', 't'
-		), Wire.hello(List.of("radar_request")));
+			0, 13, 'r', 'a', 'd', 'a', 'r', '_', 'r', 'e', 'q', 'u', 'e', 's', 't',
+			0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF   // this start of the bridge
+		), Wire.hello(List.of("radar_request"), 0x0123456789ABCDEFL));
 	}
 
 	@Test

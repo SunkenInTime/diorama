@@ -95,7 +95,10 @@ utf  ""
 u16  version          1
 u16  count
 utf  feature × count  what the server takes from clients: "radar_request"
+long instance         optional: a number new each time the plugin starts
 ```
+
+A client that heard a hello with another `instance` before, on the same connection, forgets everything the plugin sent it: a plugin being disabled or reloaded can't send anything as it goes, so its next start's hello takes it away. Leave `instance` out if your plugin keeps state across restarts.
 
 A Diorama that has this protocol answers with the same kind:
 

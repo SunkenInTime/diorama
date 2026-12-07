@@ -48,14 +48,19 @@ final class Wire {
 	private Wire() {
 	}
 
-	/** The server's hello: version 1 and the features it takes from clients. */
-	static byte[] hello(List<String> features) {
+	/**
+	 * The server's hello: version 1, the features it takes from clients, and {@code instance}, a
+	 * number new each time the bridge starts, so a client that heard another one before forgets
+	 * what that one sent, which a bridge being disabled can't take away itself.
+	 */
+	static byte[] hello(List<String> features, long instance) {
 		return message(HELLO, out -> {
 			out.writeShort(PROTOCOL_VERSION);
 			out.writeShort(features.size());
 			for (String feature : features) {
 				out.writeUTF(feature);
 			}
+			out.writeLong(instance);
 		}, "hello");
 	}
 

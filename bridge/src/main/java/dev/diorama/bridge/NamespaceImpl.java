@@ -21,7 +21,8 @@ final class NamespaceImpl implements Namespace {
 	private final Plugin owner;
 	private final String name;
 	private final AtomicReferenceArray<byte[]> everyone = new AtomicReferenceArray<>(Kind.ALL.length);
-	private final ConcurrentHashMap<UUID, AtomicReferenceArray<byte[]>> players = new ConcurrentHashMap<>();
+	/** Each player's own state, for the visit it was set in: a new visit is a new {@link Player}. */
+	private final ConcurrentHashMap<UUID, Visit> players = new ConcurrentHashMap<>();
 	private final NamespaceView everyoneView = new View(null);
 	private volatile boolean released;
 
@@ -51,11 +52,15 @@ final class NamespaceImpl implements Namespace {
 		return everyoneView;
 	}
 
+	/** One visit's own state: who it's for, and a message of each kind or null. */
+	private record Visit(Player player, AtomicReferenceArray<byte[]> messages) {
+	}
+
 	/** The message a player should have of a kind: their own, else everyone's, else null for none. */
 	byte[] effective(UUID player, Kind kind) {
-		AtomicReferenceArray<byte[]> own = players.get(player);
+		Visit own = players.get(player);
 		if (own != null) {
-			byte[] message = own.get(kind.ordinal());
+			byte[] message = own.messages().get(kind.ordinal());
 			if (message != null) {
 				return message;
 			}
@@ -65,8 +70,8 @@ final class NamespaceImpl implements Namespace {
 
 	/** Whether a player has state of their own of a kind, which an everyone change leaves alone. */
 	boolean hasOwn(UUID player, Kind kind) {
-		AtomicReferenceArray<byte[]> own = players.get(player);
-		return own != null && own.get(kind.ordinal()) != null;
+		Visit own = players.get(player);
+		return own != null && own.messages().get(kind.ordinal()) != null;
 	}
 
 	void forget(UUID player) {
@@ -117,10 +122,13 @@ final class NamespaceImpl implements Namespace {
 				for (Kind kind : Kind.ALL) {
 					everyone.set(kind.ordinal(), null);
 				}
-			} else if (gone()) {
-				return;
 			} else {
-				players.remove(player.getUniqueId());
+				// Only this visit's: a callback from before the player rejoined leaves the new visit alone.
+				Visit visit = players.get(player.getUniqueId());
+				if (visit == null || visit.player() != player) {
+					return;
+				}
+				players.remove(player.getUniqueId(), visit);
 			}
 			// Not forced: what the player sees now differs from what they had, or needn't be sent
 			// again (an everyone marker they had timed out stays timed out).
@@ -137,13 +145,23 @@ final class NamespaceImpl implements Namespace {
 			checkLive();
 			if (player == null) {
 				everyone.set(kind.ordinal(), message);
-			} else if (gone()) {
-				return;
 			} else {
-				players.computeIfAbsent(player.getUniqueId(), p -> new AtomicReferenceArray<>(Kind.ALL.length)).set(kind.ordinal(), message);
+				if (gone()) {
+					return;
+				}
+				// A visit before this one is replaced; a newer one is left alone.
+				Visit visit = players.compute(player.getUniqueId(), (uuid, old) -> old != null && old.player() == player || gone() ? old
+					: new Visit(player, new AtomicReferenceArray<>(Kind.ALL.length)));
+				if (visit == null) {
+					return;
+				}
+				if (visit.player() != player) {
+					return;
+				}
+				visit.messages().set(kind.ordinal(), message);
 				// Quit while this was being set: what was set goes with the rest of their visit.
 				if (gone()) {
-					players.remove(player.getUniqueId());
+					players.remove(player.getUniqueId(), visit);
 					return;
 				}
 			}

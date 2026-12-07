@@ -124,6 +124,17 @@ final class ServerPluginTest {
 			}
 			radar(context, server, me, kind);
 
+			if (!folia) {
+				// The plugins reloaded (Paper's /reload; Folia has none): a disabled bridge can't send
+				// anything as it goes, and the new one's hello takes away what the old one showed.
+				server.command("dioramaexample radar " + me + " none");
+				waitFor(context, mc -> ServerRadar.any() && ServerMarkers.count() > 0 && !ServerOverlays.get().isEmpty(), 400, "state before the reload", server);
+				server.commandAndWait("reload confirm", "Reload complete", 120);
+				waitFor(context, mc -> ServerMarkers.count() == 0 && ServerOverlays.get().isEmpty() && !ServerRadar.any(), 600,
+					"what the plugins showed before /reload to go", server);
+				waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 400, "the hello after the reload", server);
+			}
+
 			// Something for everyone, which the plugin keeps across a player's leaving; the player's
 			// own state goes back to it, and then gets every kind of their own again, so leaving has
 			// all of them to forget.

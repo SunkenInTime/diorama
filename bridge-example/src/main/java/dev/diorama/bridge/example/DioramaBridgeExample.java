@@ -15,6 +15,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import dev.diorama.bridge.DioramaBridge;
@@ -60,6 +61,19 @@ public final class DioramaBridgeExample extends JavaPlugin implements Listener {
 	public void onEnable() {
 		namespace = DioramaBridge.get().namespace(this, "example");
 		getServer().getPluginManager().registerEvents(this, this);
+	}
+
+	/**
+	 * Forgets what this plugin showed a player who left, as the bridge does: their next visit
+	 * starts with only what everyone sees.
+	 *
+	 * @param event the event
+	 */
+	@EventHandler
+	public void onQuit(PlayerQuitEvent event) {
+		String key = event.getPlayer().getUniqueId().toString();
+		overlays.remove(key);
+		markers.remove(key);
 	}
 
 	/**
@@ -183,7 +197,7 @@ public final class DioramaBridgeExample extends JavaPlugin implements Listener {
 			if (args[2].equals("clear")) {
 				shown.clear();
 			} else {
-				need(args, 9, "marker <player|*> <id> <x> <y> <z> <icon|-> <rgb> [ttlSeconds] [text...]");
+				need(args, 8, "marker <player|*> <id> <x> <y> <z> <icon|-> <rgb> [ttlSeconds] [text...]");
 				Marker.Builder builder = Marker.at(args[2], target.world(), integer(args[3]), integer(args[4]), integer(args[5]))
 					.icon(args[6].equals("-") ? "" : args[6]).color(hex(args[7]));
 				int textFrom = 8;

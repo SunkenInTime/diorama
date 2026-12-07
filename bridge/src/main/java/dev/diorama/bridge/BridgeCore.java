@@ -55,7 +55,8 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 	private final Plugin plugin;
 	private final Logger log;
 	private final ScheduledThreadPoolExecutor thread;
-	private final byte[] hello = Wire.hello(List.of(Wire.RADAR_REQUEST_FEATURE));
+	/** New each start: a client that heard another start's hello forgets what that one sent. */
+	private final byte[] hello = Wire.hello(List.of(Wire.RADAR_REQUEST_FEATURE), java.util.concurrent.ThreadLocalRandom.current().nextLong());
 	private final ConcurrentHashMap<String, NamespaceImpl> namespaces = new ConcurrentHashMap<>();
 	private final ConcurrentHashMap<UUID, Session> sessions = new ConcurrentHashMap<>();
 	private final Set<Dirty> dirty = ConcurrentHashMap.newKeySet();

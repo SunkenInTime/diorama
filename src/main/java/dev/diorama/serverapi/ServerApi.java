@@ -40,6 +40,8 @@ public final class ServerApi {
 	private static Set<String> serverTakes = Set.of();
 	/** Whether the server has said hello since the player joined it. */
 	private static boolean heard;
+	/** Which start of the plugin said the last hello, or null if it didn't say. */
+	private static @org.jspecify.annotations.Nullable Long lastInstance;
 
 	private ServerApi() {
 	}
@@ -68,9 +70,23 @@ public final class ServerApi {
 		int version = in.readUnsignedShort();
 		int count = in.readUnsignedShort();
 		Set<String> takes = new HashSet<>();
-		for (int i = 0; i < Math.min(count, 64); i++) {
-			takes.add(in.readUTF());
+		for (int i = 0; i < count; i++) {
+			String feature = in.readUTF();
+			if (takes.size() < 64) {
+				takes.add(feature);
+			}
 		}
+		// Which start of the plugin this is, if it says: a plugin that was disabled or reloaded
+		// couldn't take away what it sent, so a new start's hello does.
+		Long instance = in.available() >= 8 ? in.readLong() : null;
+		if (heard && instance != null && !instance.equals(lastInstance)) {
+			Diorama.LOGGER.info("The server's plugin started again; forgetting what it sent before");
+			ServerOverlays.clear();
+			ServerFilters.clear();
+			ServerMarkers.clear();
+			ServerRadar.clear();
+		}
+		lastInstance = instance;
 		boolean first = !heard;
 		heard = true;
 		serverTakes = Set.copyOf(takes);
@@ -144,6 +160,7 @@ public final class ServerApi {
 	private static void clearNow() {
 		serverTakes = Set.of();
 		heard = false;
+		lastInstance = null;
 		ServerOverlays.clear();
 		ServerFilters.clear();
 		ServerMarkers.clear();
