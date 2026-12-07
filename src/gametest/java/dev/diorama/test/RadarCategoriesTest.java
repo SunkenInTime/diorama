@@ -145,7 +145,7 @@ final class RadarCategoriesTest {
 		context.waitTicks(5);
 		context.takeScreenshot("radar-categories-08b-round-minimap");
 		context.runOnClient(mc -> Settings.get().minimapShape = Settings.Shape.SQUARE);
-		// Held, the player list key names the husk too, whose category has names off.
+		// Held, the player list key names the husk too, whose names are at Player list.
 		context.waitTicks(5);
 		int set = nameInk(context, context.takeScreenshot("radar-categories-08c-minimap-names-as-set"));
 		KeyMapping playerList = context.computeOnClient(mc -> mc.options.keyPlayerList);
@@ -159,6 +159,52 @@ final class RadarCategoriesTest {
 			throw new AssertionError("Holding the player list key should name every mob on the minimap, and only while held: the names have "
 				+ set + " white pixels before, " + held + " held and " + released + " after");
 		}
+		// The hostile mobs' names, changed on their screen as a player would. Fullscreen map names them
+		// on Tab as Player list does.
+		context.setScreen(() -> new RadarCategoryScreen(null, RadarCategories.kind(Radar.Kind.HOSTILE)));
+		context.waitTicks(3);
+		DioramaClientTest.click(context, "Names: ");
+		Settings.NameTags fullscreenNames = context.computeOnClient(mc -> RadarCategories.kind(Radar.Kind.HOSTILE).names());
+		if (fullscreenNames != Settings.NameTags.FULLSCREEN) {
+			throw new AssertionError("A click on Names from Player list left the hostile mobs' names at " + fullscreenNames);
+		}
+		context.setScreen(() -> null);
+		context.waitTicks(5);
+		context.getInput().holdKey(playerList);
+		context.waitTicks(5);
+		int heldFullscreen = nameInk(context, context.takeScreenshot("radar-categories-08e2-minimap-fullscreen-key-held"));
+		context.getInput().releaseKey(playerList);
+		context.waitTicks(5);
+		if (heldFullscreen < set + 20) {
+			throw new AssertionError("With the husk's names at Fullscreen map, holding the player list key didn't name it: the names have "
+				+ set + " white pixels before and " + heldFullscreen + " held");
+		}
+		// Never stays off with the key held too (#515): on from Fullscreen map, Always, then Never.
+		context.setScreen(() -> new RadarCategoryScreen(null, RadarCategories.kind(Radar.Kind.HOSTILE)));
+		context.waitTicks(3);
+		DioramaClientTest.click(context, "Names: ");
+		DioramaClientTest.click(context, "Names: ");
+		context.getInput().setCursorPos(0, 0);
+		context.waitTicks(3);
+		context.takeScreenshot("radar-categories-08f-hostile-names-never");
+		Settings.NameTags hostileNames = context.computeOnClient(mc -> RadarCategories.kind(Radar.Kind.HOSTILE).names());
+		if (hostileNames != Settings.NameTags.NEVER) {
+			throw new AssertionError("Two clicks on Names from Fullscreen map left the hostile mobs' names at " + hostileNames);
+		}
+		context.setScreen(() -> null);
+		context.waitTicks(5);
+		context.getInput().holdKey(playerList);
+		context.waitTicks(5);
+		int heldNever = nameInk(context, context.takeScreenshot("radar-categories-08g-minimap-never-key-held"));
+		context.getInput().releaseKey(playerList);
+		context.waitTicks(5);
+		// No name more than before; a dropped item turned picture with the key held can take a few white pixels away.
+		if (heldNever >= set + 20) {
+			throw new AssertionError("With the husk's names set to Never, holding the player list key still named it: the names have "
+				+ set + " white pixels before and " + heldNever + " held");
+		}
+		// Back to Player list, which names nothing on the fullscreen map: the husk there is unnamed.
+		context.runOnClient(mc -> RadarCategories.kind(Radar.Kind.HOSTILE).names(Settings.NameTags.PLAYER_LIST));
 		context.setScreen(MapScreen::new);
 		context.runOnClient(mc -> {
 			if (mc.gui.screen() instanceof MapScreen screen) {
@@ -260,7 +306,27 @@ final class RadarCategoriesTest {
 				&& !RadarCategories.kind(Radar.Kind.PASSIVE).shown() && RadarCategories.kind(Radar.Kind.HOSTILE).shown()
 				&& RadarCategories.kind(Radar.Kind.PLAYER).names() == Settings.NameTags.ALWAYS
 				&& RadarCategories.kind(Radar.Kind.PASSIVE).iconScale() == RadarCategories.SAME_SIZE;
+			// Names at Never still showed with Tab held before Player list was a choice (#515): a file from
+			// then has its players', kinds' and own categories' Nevers turned to Player list, once. Never
+			// in a file saved since stays Never.
+			String nevers = "\"playerNames\": \"NEVER\", \"radarKinds\": {\"HOSTILE\": {\"names\": \"NEVER\"}}, "
+				+ "\"radarCategories\": [{\"name\": \"Old\", \"mobs\": [\"minecraft:cow\"], \"names\": \"NEVER\"}]";
+			java.util.function.Predicate<Settings.NameTags> all = names -> {
+				Settings loaded = Settings.get();
+				return loaded.playerNames == names && RadarCategories.kind(Radar.Kind.HOSTILE).names() == names
+					&& loaded.radarCategories.stream().anyMatch(category -> "Old".equals(category.name) && category.names == names);
+			};
+			boolean listed;
+			boolean marked;
+			boolean never;
 			try {
+				java.nio.file.Files.writeString(file, "{" + nevers + ", \"defaultsMoved\": 1}");
+				Settings.reload();
+				listed = all.test(Settings.NameTags.PLAYER_LIST);
+				marked = java.nio.file.Files.readString(file).contains("\"defaultsMoved\": 2");
+				java.nio.file.Files.writeString(file, "{" + nevers + ", \"defaultsMoved\": 2}");
+				Settings.reload();
+				never = all.test(Settings.NameTags.NEVER);
 				java.nio.file.Files.writeString(file, before);
 			} catch (java.io.IOException e) {
 				throw new AssertionError(e);
@@ -268,6 +334,12 @@ final class RadarCategoriesTest {
 			Settings restored = Settings.reload();
 			if (!kept) {
 				throw new AssertionError("An old settings file's radar settings didn't carry over");
+			}
+			if (!listed || !marked) {
+				throw new AssertionError("An older file's Never names didn't become Player list once: turned " + listed + ", saved " + marked);
+			}
+			if (!never) {
+				throw new AssertionError("Names set to Never in a file saved since Player list came back as something else");
 			}
 			// What the screens saved came back from the file.
 			if (restored.radarCategories.size() != 1 || !"Farm".equals(restored.radarCategories.get(0).name)) {

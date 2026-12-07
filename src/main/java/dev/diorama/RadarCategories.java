@@ -89,7 +89,7 @@ public final class RadarCategories {
 		public List<String> mobs = new ArrayList<>();
 		public boolean shown = true;
 		public int iconScale = SAME_SIZE;
-		public Settings.NameTags names = Settings.NameTags.NEVER;
+		public Settings.NameTags names = Settings.NameTags.PLAYER_LIST;
 		public int range = SAME_RANGE;
 
 		@Override
@@ -163,7 +163,7 @@ public final class RadarCategories {
 	/** What a kind's category adds to its on/off, as saved under the kind's name. */
 	public static final class KindLook {
 		public int iconScale = SAME_SIZE;
-		public Settings.NameTags names = Settings.NameTags.NEVER;
+		public Settings.NameTags names = Settings.NameTags.PLAYER_LIST;
 		/** Null until the player picks one: the kind's own ({@link Entry#usualRange}). */
 		public @Nullable Integer range;
 	}
@@ -238,7 +238,7 @@ public final class RadarCategories {
 				return Settings.get().playerNames;
 			}
 			KindLook look = this.look();
-			return look == null ? Settings.NameTags.NEVER : look.names;
+			return look == null ? Settings.NameTags.PLAYER_LIST : look.names;
 		}
 
 		@Override
@@ -402,7 +402,7 @@ public final class RadarCategories {
 				category.mobs = mobs;
 				category.iconScale = category.iconScale <= 0 ? SAME_SIZE : Settings.snapScale(category.iconScale);
 				if (category.names == null) {
-					category.names = Settings.NameTags.NEVER;
+					category.names = Settings.NameTags.PLAYER_LIST;
 				}
 				category.range = snapRange(category.range);
 				categories.add(category);
@@ -416,7 +416,7 @@ public final class RadarCategories {
 				if (look != null) {
 					look.iconScale = look.iconScale <= 0 ? SAME_SIZE : Settings.snapScale(look.iconScale);
 					if (look.names == null) {
-						look.names = Settings.NameTags.NEVER;
+						look.names = Settings.NameTags.PLAYER_LIST;
 					}
 					if (look.range != null) {
 						look.range = snapRange(look.range);
