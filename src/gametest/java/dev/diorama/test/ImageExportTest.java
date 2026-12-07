@@ -25,13 +25,15 @@ import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
  * Exporting the map as an image, through the screen as a player does: the Export button, the
  * Area box dragged bigger, panning beside it, a detail button, Save image, then Whole map, the
  * same from the cave view, and the box's corners typed. Each saved PNG is opened and checked
- * against what the screen said it would be.
+ * against what the screen said it would be. Saving leaves the screen open as it was (#516), and
+ * the typed corners save the same image twice.
  */
 final class ImageExportTest {
 	private ImageExportTest() {
@@ -105,7 +107,7 @@ final class ImageExportTest {
 			throw new AssertionError("The 1 px per block button didn't choose that detail: " + area);
 		}
 		context.takeScreenshot("image-export-02-area-resized");
-		Path areaFile = save(context);
+		Path areaFile = save(context, null);
 		checkImage(areaFile, area);
 		// The drawings are in, ticked by default: the line through the player, the note's text under it.
 		if (!lineAt(areaFile, area, drawn)) {
@@ -123,6 +125,7 @@ final class ImageExportTest {
 		}
 
 		// Whole map: everything explored, boxed with fog round it.
+		done(context);
 		click(context, mc -> centre(((MapScreen) mc.gui.screen()).exportButton()), false);
 		context.waitTicks(3);
 		click(context, mc -> {
@@ -136,7 +139,7 @@ final class ImageExportTest {
 		context.takeScreenshot("image-export-03-whole");
 		ImageExport.Area whole = context.computeOnClient(mc -> ((ExportScreen) mc.gui.screen()).plannedArea());
 		coversMappedChunks(context, world, whole);
-		Path wholeFile = save(context);
+		Path wholeFile = save(context, "image-export-03-whole-saving");
 		checkImage(wholeFile, whole);
 		matchesTiles(context, wholeFile, whole);
 		if (lineAt(wholeFile, whole, drawn)) {
@@ -253,7 +256,7 @@ final class ImageExportTest {
 		if (!expected.equals(area)) {
 			throw new AssertionError("Typed corners " + x1 + " " + z1 + " to " + x2 + " " + z2 + " plan " + area + ", not " + expected);
 		}
-		Path file = save(context);
+		Path file = save(context, null);
 		BufferedImage image = read(file);
 		if (image == null || image.getWidth() != area.width() || image.getHeight() != area.height()) {
 			throw new AssertionError(file.getFileName() + " isn't the " + area.width() + "x" + area.height() + " the screen said");
@@ -293,6 +296,30 @@ final class ImageExportTest {
 			if (!((last & 0xFF) > (last >> 8 & 0xFF) * 1.5 && (last & 0xFF) > (last >> 16 & 0xFF) * 1.5)) {
 				throw new AssertionError(file.getFileName() + " doesn't end on the blue block at the second typed corner: " + Integer.toHexString(last));
 			}
+		}
+
+		// Still open with the corners as typed (#516): Save image again makes the same image.
+		context.getInput().setCursorPos(0, 0);
+		context.waitTicks(2);
+		context.takeScreenshot("image-export-11-saved");
+		int[] after = typedCorners(context);
+		if (!java.util.Arrays.equals(after, new int[] {x1, z1, x2, z2})) {
+			throw new AssertionError("The corner fields read " + java.util.Arrays.toString(after) + " after saving, not the typed " + java.util.Arrays.toString(new int[] {x1, z1, x2, z2}));
+		}
+		Path again = save(context, null);
+		BufferedImage second = read(again);
+		if (second == null || second.getWidth() != image.getWidth() || second.getHeight() != image.getHeight()) {
+			throw new AssertionError(again.getFileName() + " isn't the " + image.getWidth() + "x" + image.getHeight() + " of the first save from the same corners");
+		}
+		int differ = 0;
+		for (int y = 0; y < image.getHeight(); y++) {
+			for (int x = 0; x < image.getWidth(); x++) {
+				differ += image.getRGB(x, y) != second.getRGB(x, y) ? 1 : 0;
+			}
+		}
+		System.out.println("IMAGE-EXPORT saved again " + again.getFileName() + ", " + differ + " pixels differ from " + file.getFileName());
+		if (differ > image.getWidth() * image.getHeight() / 100) {
+			throw new AssertionError(again.getFileName() + " differs from " + file.getFileName() + " in " + differ + " pixels, saved from the same corners");
 		}
 
 		context.runOnClient(mc -> DrawingStore.get().remove(far));
@@ -352,7 +379,7 @@ final class ImageExportTest {
 			throw new AssertionError("The cave export didn't start at 4 px per block: " + area);
 		}
 		long started = System.nanoTime();
-		Path areaFile = save(context);
+		Path areaFile = save(context, null);
 		System.out.println("IMAGE-EXPORT cave area " + area + " took " + (System.nanoTime() - started) / 1_000_000 + " ms");
 		BufferedImage image = checkCave(areaFile, area);
 		// Left of the player's arrow, clear of the bars and buttons: the image against the map on screen.
@@ -385,6 +412,7 @@ final class ImageExportTest {
 		}
 
 		// Whole map: as much of the slice as the map's chunks cover, at 1 px per block.
+		done(context);
 		click(context, mc -> centre(((MapScreen) mc.gui.screen()).exportButton()), false);
 		context.waitTicks(3);
 		click(context, mc -> {
@@ -401,7 +429,7 @@ final class ImageExportTest {
 			throw new AssertionError("Whole map of the cave slice is " + whole + ", not the chunks around the player at 1 px per block");
 		}
 		started = System.nanoTime();
-		Path wholeFile = save(context);
+		Path wholeFile = save(context, null);
 		System.out.println("IMAGE-EXPORT cave whole " + whole + " took " + (System.nanoTime() - started) / 1_000_000 + " ms");
 		checkCave(wholeFile, whole);
 
@@ -473,7 +501,7 @@ final class ImageExportTest {
 
 		Set<Path> old = new HashSet<>(exports(context));
 		ImageExport.Area area = ImageExport.Area.ofUnits(2, u - 80, v - 30, u + 80, v + 30);
-		boolean started = context.computeOnClient(mc -> MapExport.start(MapSession.get().map().savedMap(), area, false, List.of(note)));
+		boolean started = context.computeOnClient(mc -> MapExport.start(MapSession.get().map().savedMap(), area, false, List.of(note)) != null);
 		if (!started) {
 			throw new AssertionError("Another export was still running");
 		}
@@ -542,21 +570,57 @@ final class ImageExportTest {
 		return mask.length == 0 ? "missing" : mask[0].length + "x" + mask.length;
 	}
 
-	/** Presses Save image, waits for the file, and returns it. */
-	private static Path save(ClientGameTestContext context) {
+	/**
+	 * Presses Save image, waits for the file, and returns it, with a screenshot named
+	 * {@code whileSaving} just after the press if one's given. The screen stays open as it was
+	 * (#516): the same box, Save image on again once it's done, and Cancel now Done.
+	 */
+	private static Path save(ClientGameTestContext context, @org.jspecify.annotations.Nullable String whileSaving) {
 		Set<Path> old = new HashSet<>(exports(context));
+		ImageExport.Area planned = context.computeOnClient(mc -> ((ExportScreen) mc.gui.screen()).plannedArea());
 		click(context, mc -> centre(((ExportScreen) mc.gui.screen()).saveButton()), false);
-		context.waitTicks(2);
-		if (!context.computeOnClient(mc -> mc.gui.screen() instanceof MapScreen)) {
-			throw new AssertionError("Save image didn't go back to the map");
+		if (whileSaving != null) {
+			context.takeScreenshot(whileSaving);
+		}
+		if (!context.computeOnClient(mc -> mc.gui.screen() instanceof ExportScreen)) {
+			throw new AssertionError("Save image closed the export screen");
+		}
+		// Pressed again while it's saving, it would do nothing, so it's off until then.
+		if (context.computeOnClient(mc -> MapExport.running() != null && ((ExportScreen) mc.gui.screen()).saveButton().active)) {
+			throw new AssertionError("Save image is on while the image is being saved");
 		}
 		// A cave slice is drawn for its export, which takes a while without a graphics card.
 		context.waitFor(mc -> MapExport.running() == null, 12000);
+		context.waitTicks(2);
+		String state = context.computeOnClient(mc -> {
+			if (!(mc.gui.screen() instanceof ExportScreen screen)) {
+				return "the export screen closed while saving";
+			}
+			if (!planned.equals(screen.plannedArea())) {
+				return "it plans " + screen.plannedArea() + " after saving " + planned;
+			}
+			if (!screen.saveButton().active) {
+				return "Save image stayed off";
+			}
+			return screen.closeButton().getMessage().equals(CommonComponents.GUI_DONE) ? null : "Cancel didn't become Done";
+		});
+		if (state != null) {
+			throw new AssertionError("After Save image, " + state);
+		}
 		List<Path> made = exports(context).stream().filter(p -> !old.contains(p)).toList();
 		if (made.size() != 1) {
 			throw new AssertionError("Expected one new export, found " + made);
 		}
 		return made.get(0);
+	}
+
+	/** Presses Done, which goes back to the map. */
+	private static void done(ClientGameTestContext context) {
+		click(context, mc -> centre(((ExportScreen) mc.gui.screen()).closeButton()), false);
+		context.waitTicks(2);
+		if (!context.computeOnClient(mc -> mc.gui.screen() instanceof MapScreen)) {
+			throw new AssertionError("Done didn't go back to the map");
+		}
 	}
 
 	private static List<Path> exports(ClientGameTestContext context) {
