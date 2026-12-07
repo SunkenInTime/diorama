@@ -42,5 +42,6 @@ stonecutter {
 rootProject.name = "diorama"
 
 // The API other mods compile against, built once and copied into every version's jar (api/), and
-// the addons the game tests install to try it (testaddon/).
-include("api", "testaddon")
+// the addons the game tests install to try it (testaddon/). The Spigot/Paper/Folia plugin that lets
+// server plugins drive Diorama clients (bridge/), and an example plugin that uses it (bridge-example/).
+include("api", "testaddon", "bridge", "bridge-example")

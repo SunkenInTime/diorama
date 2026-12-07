@@ -68,6 +68,7 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
+import dev.diorama.serverapi.ServerFilters;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -141,6 +142,14 @@ public final class BlockLooks extends Looks {
 		this.atlas = atlas;
 	}
 
+	/** The blocks a server plugin asked the map to leave out as the table was made ({@link ServerFilters}): those are air here. */
+	private final ServerFilters.Blocks hiding = ServerFilters.blocks();
+
+	@Override
+	protected boolean hidden(BlockState state) {
+		return this.hiding.any() && this.hiding.hides(state);
+	}
+
 	public static BlockLooks get() {
 		return current;
 	}
@@ -171,6 +180,10 @@ public final class BlockLooks extends Looks {
 			return false;
 		}
 		if (looks.provisional) {
+			return true;
+		}
+		// A server plugin changed which blocks the map leaves out: the tiles are drawn again without them.
+		if (looks.hiding != ServerFilters.blocks()) {
 			return true;
 		}
 		//? if >=26.1 {

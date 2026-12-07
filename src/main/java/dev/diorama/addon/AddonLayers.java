@@ -21,6 +21,8 @@ import org.jspecify.annotations.Nullable;
  * an addon showed in one world never shows in another.
  */
 public final class AddonLayers {
+	/** What owns a server plugin's layers ({@link #serverLayer}): never in the list of addons. */
+	private static final Addon SERVER = new Addon("server", "Server", true);
 	/** Every open layer, of every addon, oldest first. */
 	private static final List<Layer> OPEN = new ArrayList<>();
 	/** Moves whenever a layer opens, closes or is given new content, or an addon is switched on or off. */
@@ -82,9 +84,29 @@ public final class AddonLayers {
 			return;
 		}
 		for (Layer layer : OPEN) {
-			layer.content = LayerContent.EMPTY;
+			// A server's layers are the server's: they go when it says, or when the player leaves it.
+			if (layer.owner != SERVER) {
+				layer.content = LayerContent.EMPTY;
+			}
 		}
 		changed();
+	}
+
+	/**
+	 * A layer of a server plugin's markers ({@link dev.diorama.serverapi.ServerMarkers}), drawn
+	 * with the addons' and the same way. It isn't any addon's, so no setting switches it off, and
+	 * a change of world key doesn't empty it: the server's markers arrive as the player joins,
+	 * often before the world is named, and are taken away when they leave. Close it when done.
+	 */
+	public static Layer serverLayer(String name) {
+		return Layer.opened(SERVER, name);
+	}
+
+	/** Closes a {@link #serverLayer}, from whichever thread the player's leaving is heard on. */
+	public static void closeServerLayer(Layer layer) {
+		if (layer.owner == SERVER) {
+			layer.release();
+		}
 	}
 
 	/** The first layer to open takes the world open now as the one its content is for. */

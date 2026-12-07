@@ -251,7 +251,7 @@ public final class MinimapHud implements HudElement {
 		if (fadeIn < 1) {
 			// So the two layers together stay as opaque as the minimap is set.
 			this.fading.opacity(opacity * (1 - fadeIn) / (1 - opacity * fadeIn));
-			this.fading.draw(graphics, session.map(), new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), this.fadingLayer), this.fadingLayer, round, true, turn), 0, false, null);
+			this.fading.draw(graphics, session.map(), new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), this.fadingLayer), this.fadingLayer, round, true, turn), 0, false, false, null);
 		} else {
 			this.fadeStart = -1;
 		}
@@ -261,7 +261,7 @@ public final class MinimapHud implements HudElement {
 		MapViewport.View view = new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), layer), layer, round, true, turn);
 		// What lies on the ground is drawn over all the ground a turned minimap can show, and cut to the minimap.
 		MapViewport.View ground = view.ground();
-		this.viewport.draw(graphics, session.map(), view, 0, Settings.get().claims == Settings.ClaimsShown.ALWAYS,
+		this.viewport.draw(graphics, session.map(), view, 0, Settings.get().claims == Settings.ClaimsShown.ALWAYS, true,
 			() -> session.lights().draw(graphics, ground, partialTick, shownOpacity, ServerRules.radarAllowed() && settings.radarOnMinimap));
 		graphics.enableScissor(x, y, x + size, y + size);
 		session.crafts().draw(graphics, ground, partialTick, opacity);

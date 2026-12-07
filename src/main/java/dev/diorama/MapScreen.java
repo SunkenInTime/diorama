@@ -625,7 +625,7 @@ public final class MapScreen extends Screen {
 			this.draw.follow(view, this.font, this.dimension(), mouseX, mouseY);
 		}
 		// Held lights belong to this dimension's map, not one shown from elsewhere.
-		this.viewport.draw(graphics, shown, view, elsewhere ? 0 : overlayBits(session), !elsewhere && Settings.get().claims != Settings.ClaimsShown.OFF,
+		this.viewport.draw(graphics, shown, view, elsewhere ? 0 : overlayBits(session), !elsewhere && Settings.get().claims != Settings.ClaimsShown.OFF, !elsewhere,
 			elsewhere ? null : () -> session.lights().draw(graphics, view, a, 1, ServerRules.radarAllowed() && Settings.get().radarOnMap));
 		if (!elsewhere) {
 			session.crafts().draw(graphics, view, a, 1);
@@ -2143,12 +2143,21 @@ public final class MapScreen extends Screen {
 
 	private static List<FormattedCharSequence> withClaim(List<FormattedCharSequence> lines, int x, int z) {
 		Claims.Claim claim = Settings.get().claims == Settings.ClaimsShown.OFF ? null : Claims.get().at(x >> 4, z >> 4);
-		if (claim == null) {
+		// A server plugin's overlay with a label names the land the same way, under the claim.
+		dev.diorama.serverapi.ServerOverlays.Overlay overlay = dev.diorama.serverapi.ServerOverlays.get().at(x, z);
+		boolean labelled = overlay != null && !overlay.label().isEmpty();
+		if (claim == null && !labelled) {
 			return lines;
 		}
-		List<FormattedCharSequence> both = new ArrayList<>(lines);
-		both.add(claimLine(claim).getVisualOrderText());
-		return both;
+		List<FormattedCharSequence> all = new ArrayList<>(lines);
+		if (claim != null) {
+			all.add(claimLine(claim).getVisualOrderText());
+		}
+		if (labelled) {
+			all.add(Component.literal("■ ").withStyle(s -> s.withColor(((overlay.fill() >>> 24) == 0 ? overlay.outline() : overlay.fill()) & 0xFFFFFF))
+				.append(Component.literal(overlay.label()).withStyle(ChatFormatting.GRAY)).getVisualOrderText());
+		}
+		return all;
 	}
 
 	/** The text of the tooltip the map itself showed at the mouse last frame, a line each; empty with none. Public for tests. */

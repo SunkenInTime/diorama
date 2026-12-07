@@ -155,10 +155,16 @@ public final class Radar {
 	 * Whether the radar leaves {@code entity} off for {@code self}: invisible to them, or sneaking,
 	 * as Xaero's Minimap and JourneyMap do by default, so crouching keeps a player off other players'
 	 * maps. A sneaking player on the same scoreboard team still shows, as on Xaero's, and so does one
-	 * the server reports wherever they are (a teammate), as Xaero's draws its party members.
+	 * the server reports wherever they are (a teammate), as Xaero's draws its party members. A
+	 * server plugin can leave out more ({@link dev.diorama.serverapi.ServerFilters},
+	 * {@link dev.diorama.serverapi.ServerRadar}).
 	 */
 	public static boolean hidden(Entity entity, Player self) {
 		if (entity.isInvisibleTo(self)) {
+			return true;
+		}
+		// A server plugin's filters and radar rules, which no setting of the player's shows again.
+		if (dev.diorama.serverapi.ServerFilters.hides(entity) || entity instanceof Player && dev.diorama.serverapi.ServerRadar.hides(entity.getUUID())) {
 			return true;
 		}
 		if (!entity.isShiftKeyDown()) {

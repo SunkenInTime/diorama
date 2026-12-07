@@ -83,7 +83,7 @@ final class WaypointSnapshots {
 
 	/** Whether something changed since the list was made that may change it. */
 	boolean pending() {
-		return this.revision != this.store.revision() || this.outsideChanges != WaypointStore.outsideChanges() || this.portalPins != Settings.get().portalMarkers;
+		return this.revision != this.store.revision() || this.outsideChanges != WaypointStore.outsideChanges() || this.portalPins != WaypointStore.portalPinsShown();
 	}
 
 	/** Makes the list again if it's out of date. */
@@ -100,7 +100,7 @@ final class WaypointSnapshots {
 	 */
 	private void rebuild() {
 		this.revision = this.store.revision();
-		this.portalPins = Settings.get().portalMarkers;
+		this.portalPins = WaypointStore.portalPinsShown();
 		List<Waypoint> listed = this.store.listed();
 		// After listing, which can count a change itself (Waystones' own list checked).
 		this.outsideChanges = WaypointStore.outsideChanges();

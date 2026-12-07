@@ -390,7 +390,8 @@ public final class GpuBakeCheck {
 		}
 	}
 
-	private static String modVersion() {
+	/** Diorama's own version, as its loader read it from the jar. */
+	public static String modVersion() {
 		//? if fabric {
 		return FabricLoader.getInstance().getModContainer(Diorama.MOD_ID).map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("");
 		//?} else {

@@ -82,6 +82,23 @@ public final class ShareProtocol {
 	 * shared map's messages name a dimension, and not tied to {@link #VERSION}.
 	 */
 	public static final int DRAWINGS = 8;
+	/**
+	 * Both ways, with a server plugin rather than Diorama's own server half: which of the plugin
+	 * protocol's messages each side takes ({@link dev.diorama.serverapi.ServerApi}). The server
+	 * says it first; the client answers. This and the kinds after it are what docs/server-api.md
+	 * describes, start as {@link #FAR_PLAYERS}' body does, and aren't tied to {@link #VERSION}.
+	 */
+	public static final int HELLO = 9;
+	/** Server to client: a plugin's rectangles and polygons painted on the ground ({@link dev.diorama.serverapi.ServerOverlays}). */
+	public static final int OVERLAYS = 10;
+	/** Server to client: blocks the map leaves out and entities the radar leaves out ({@link dev.diorama.serverapi.ServerFilters}). */
+	public static final int FILTERS = 11;
+	/** Server to client: a plugin's own markers ({@link dev.diorama.serverapi.ServerMarkers}). */
+	public static final int MARKERS = 12;
+	/** Server to client: which players the radar shows ({@link dev.diorama.serverapi.ServerRadar}). */
+	public static final int RADAR = 13;
+	/** Client to server: the player asks to see other players on the radar. */
+	public static final int RADAR_REQUEST = 14;
 	/** The most chunks one ask names, so it fits in a message to the server. */
 	public static final int MAX_ASK = 3000;
 	/** The biggest packed chunk sent; one past it is said not to be shared. */

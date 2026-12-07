@@ -106,6 +106,7 @@ public final class DioramaClient {
 		Waypoints.watchSleep(mc);
 		Waypoints.watchDeaths(mc);
 		Claims.tick(mc);
+		dev.diorama.serverapi.ServerApi.tick();
 		XaeroNotice.tick(mc);
 		dev.diorama.web.ClientWebMap.tick(mc);
 		while (OPEN_MAP.consumeClick()) {

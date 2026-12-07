@@ -116,7 +116,10 @@ final class DioramaForgeClient {
 		// Servers set their rules with codes in system messages; read them before any other mod can
 		// change or hide the line.
 		MinecraftForge.EVENT_BUS.addListener(EventPriority.HIGHEST, true, ClientChatReceivedEvent.System.class, event -> ServerRules.onServerMessage(event.getMessage()));
-		MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, RegisterClientCommandsEvent.class, event -> WaypointShare.register(event.getDispatcher()));
+		MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, RegisterClientCommandsEvent.class, event -> {
+			WaypointShare.register(event.getDispatcher());
+			dev.diorama.serverapi.RadarCommand.register(event.getDispatcher());
+		});
 		MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ClientPlayerNetworkEvent.LoggingOut.class, event -> joinedOrLeft());
 		// A network moving the player to another of its servers joins again without leaving.
 		MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ClientPlayerNetworkEvent.LoggingIn.class, event -> {

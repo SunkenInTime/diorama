@@ -321,10 +321,16 @@ public final class WaypointStore {
 
 	/**
 	 * Whether this is a portal pin kept out of the player's sight: they deleted it, or portal pins
-	 * are turned off. Those stay in the file ({@link Portals}), and nothing lists them.
+	 * are turned off, by them or by a server plugin. Those stay in the file ({@link Portals}), and
+	 * nothing lists them.
 	 */
 	private static boolean hidden(Waypoint waypoint) {
-		return waypoint.kind.isPortal() && (waypoint.deleted || !Settings.get().portalMarkers);
+		return waypoint.kind.isPortal() && (waypoint.deleted || !portalPinsShown());
+	}
+
+	/** Whether portal pins show: the player turned them on, and the server's plugin didn't ask for no portals. */
+	public static boolean portalPinsShown() {
+		return Settings.get().portalMarkers && !dev.diorama.serverapi.ServerFilters.hidePortals();
 	}
 
 	public List<Waypoint> all() {

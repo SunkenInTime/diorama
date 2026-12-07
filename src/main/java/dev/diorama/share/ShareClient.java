@@ -39,6 +39,8 @@ public final class ShareClient {
 			}
 		} else if (data[0] == ShareProtocol.DRAWINGS) {
 			dev.diorama.drawing.ServerDrawings.receive(data);
+		} else if (data[0] >= ShareProtocol.HELLO && data[0] <= ShareProtocol.RADAR) {
+			dev.diorama.serverapi.ServerApi.receive(data);
 		} else if (data[0] != ShareProtocol.SETTINGS) {
 			try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(data))) {
 				SharedChunks.receive(in.readUnsignedByte(), in);
@@ -72,5 +74,6 @@ public final class ShareClient {
 		SharedChunks.closeCurrent();
 		dev.diorama.waypoint.ServerWaypoints.clear();
 		dev.diorama.drawing.ServerDrawings.clear();
+		dev.diorama.serverapi.ServerApi.clear();
 	}
 }

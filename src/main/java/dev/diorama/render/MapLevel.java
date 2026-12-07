@@ -21,6 +21,7 @@ import dev.diorama.data.SeenBlocks;
 import dev.diorama.data.TileLabel;
 import dev.diorama.data.TileStore;
 import dev.diorama.data.WorldSavePick;
+import dev.diorama.serverapi.ServerOverlays;
 import dev.diorama.render.gpu.MapTexture;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -211,17 +212,47 @@ public final class MapLevel implements ChunkSource {
 	private int playerChunkZ;
 	private long frame;
 	private volatile boolean closed;
-	/** Tiles whose claims are being painted. */
-	private final Set<TileKey> claimsInFlight = new HashSet<>();
-	private final ConcurrentLinkedQueue<PaintedClaims> paintedClaims = new ConcurrentLinkedQueue<>();
+	/** Tiles whose claims or a server's overlays are being painted. */
+	private final Map<Ground, Set<TileKey>> paintsInFlight = new java.util.EnumMap<>(Ground.class);
+	private final ConcurrentLinkedQueue<Painted> painted = new ConcurrentLinkedQueue<>();
 
-	/** Claims painted for a tile, on its pixels as they were at {@code revision}. */
-	private record PaintedClaims(TileKey key, MapTile tile, Claims.Snapshot claims, int revision, int @Nullable [] pixels) {
+	/**
+	 * What's painted over a tile's ground from what's known of the land: land claims
+	 * ({@link Claims}), and a server plugin's overlays ({@link ServerOverlays}). Each is a
+	 * snapshot any thread can read, painted on a tile's own texture.
+	 */
+	private enum Ground {
+		CLAIMS,
+		SERVER_OVERLAYS;
+
+		MapTile.GroundPaint of(MapTile tile) {
+			return this == CLAIMS ? tile.claims : tile.serverOverlays;
+		}
+
+		Object now() {
+			return this == CLAIMS ? Claims.get() : ServerOverlays.get();
+		}
+
+		boolean mayHaveAny(Object now, int chunkX0, int chunkZ0, int chunkX1, int chunkZ1) {
+			return now instanceof Claims.Snapshot claims ? claims.mayHaveAny(chunkX0, chunkZ0, chunkX1, chunkZ1)
+				: ((ServerOverlays.Snapshot) now).mayHaveAny(chunkX0, chunkZ0, chunkX1, chunkZ1);
+		}
+
+		boolean differsIn(Object now, Object painted, int chunkX0, int chunkZ0, int chunkX1, int chunkZ1) {
+			if (now instanceof Claims.Snapshot claims) {
+				return !(painted instanceof Claims.Snapshot before) || claims.differsIn(before, chunkX0, chunkZ0, chunkX1, chunkZ1);
+			}
+			return !(painted instanceof ServerOverlays.Snapshot before) || ((ServerOverlays.Snapshot) now).differsIn(before, chunkX0, chunkZ0, chunkX1, chunkZ1);
+		}
 	}
 
-	/** At most this many tiles' claims are painted at once, beside the bakes. */
+	/** Claims or overlays painted for a tile, on its pixels as they were at {@code revision}. */
+	private record Painted(TileKey key, MapTile tile, Ground ground, Object from, int revision, int @Nullable [] pixels) {
+	}
+
+	/** At most this many tiles' claims, and as many tiles' overlays, are painted at once, beside the bakes. */
 	private static final int CLAIM_PAINTS = 2;
-	/** A tile whose pixels changed has its claims painted again at most this often. */
+	/** A tile whose pixels changed has its claims and overlays painted again at most this often. */
 	private static final long CLAIM_REPAINT_MS = 2000;
 
 	/** See {@link ChunkSource#roof()}. */
@@ -1022,12 +1053,12 @@ public final class MapLevel implements ChunkSource {
 		while ((savedTile = this.fromSave.poll()) != null) {
 			savedTile.taken().complete(this.tileFromSave(savedTile.image(), savedTile.store(), savedTile.asSaved(), savedTile.spotsMoved()));
 		}
-		PaintedClaims painted;
-		while ((painted = this.paintedClaims.poll()) != null) {
-			this.claimsInFlight.remove(painted.key());
+		Painted painted;
+		while ((painted = this.painted.poll()) != null) {
+			this.paintsInFlight.computeIfAbsent(painted.ground(), g -> new HashSet<>()).remove(painted.key());
 			// Not for a tile evicted meanwhile, nor one put in its place.
 			if (this.tiles.get(painted.key()) == painted.tile() && !this.closed) {
-				painted.tile().paintClaims(painted.pixels(), painted.claims(), painted.revision());
+				painted.ground().of(painted.tile()).paint(painted.pixels(), painted.from(), painted.revision());
 			}
 		}
 		if (this.trimStuck && System.currentTimeMillis() - this.lastTrimMs >= TRIM_RETRY_MS) {
@@ -1510,15 +1541,25 @@ public final class MapLevel implements ChunkSource {
 	 * meanwhile. Only the saved sky view knows which chunk each pixel shows.
 	 */
 	public @Nullable MapTexture claims(TileKey key, MapTile tile) {
+		return this.ground(key, tile, Ground.CLAIMS);
+	}
+
+	/** A server plugin's overlays to draw over a tile, or null for none; painted as {@link #claims} are. */
+	public @Nullable MapTexture serverOverlays(TileKey key, MapTile tile) {
+		return this.ground(key, tile, Ground.SERVER_OVERLAYS);
+	}
+
+	private @Nullable MapTexture ground(TileKey key, MapTile tile, Ground ground) {
 		TileStore store = this.store;
 		if (store == null || key.isCave()) {
 			return null;
 		}
-		Claims.Snapshot claims = Claims.get();
-		Claims.Snapshot painted = tile.claimsPainted;
-		boolean moved = tile.claimsRevision != tile.pixelsRevision;
-		if (painted == claims && !moved) {
-			return tile.claims();
+		MapTile.GroundPaint paint = ground.of(tile);
+		Object now = ground.now();
+		Object painted = paint.painted;
+		boolean moved = paint.revision != tile.pixelsRevision;
+		if (painted == now && !moved) {
+			return tile.painted(paint);
 		}
 		// The chunks the tile could show, and the columns past its sides that its edges look at:
 		// its columns, and the rows' ground anywhere from the bottom of the world to the top.
@@ -1531,36 +1572,37 @@ public final class MapLevel implements ChunkSource {
 		int cx1 = Math.max(facing.worldBlockX(tx0, tz0), facing.worldBlockX(tx1, tz1));
 		int cz0 = Math.min(facing.worldBlockZ(tx0, tz0), facing.worldBlockZ(tx1, tz1));
 		int cz1 = Math.max(facing.worldBlockZ(tx0, tz0), facing.worldBlockZ(tx1, tz1));
-		boolean near = claims.mayHaveAny(cx0, cz0, cx1, cz1);
-		boolean changed = painted == null ? near : claims.differsIn(painted, cx0, cz0, cx1, cz1);
+		boolean near = ground.mayHaveAny(now, cx0, cz0, cx1, cz1);
+		boolean changed = painted == null ? near : ground.differsIn(now, painted, cx0, cz0, cx1, cz1);
 		if (!changed && !(moved && near)) {
-			// Nothing claimed under this tile changed, and its pixels didn't, or nothing is claimed near it.
+			// Nothing painted under this tile changed, and its pixels didn't, or nothing is near it.
 			if (painted == null) {
-				tile.paintClaims(null, claims, tile.pixelsRevision);
+				paint.paint(null, now, tile.pixelsRevision);
 			} else {
-				tile.claimsPainted = claims;
+				paint.painted = now;
 				if (!near) {
-					tile.claimsRevision = tile.pixelsRevision;
+					paint.revision = tile.pixelsRevision;
 				}
 			}
-			return tile.claims();
+			return tile.painted(paint);
 		}
 		// New claims at once; moved pixels after a pause, as a tile in view can change every few ticks.
-		boolean due = changed || System.currentTimeMillis() - tile.pixelsChanged > CLAIM_REPAINT_MS;
-		if (due && !this.claimsInFlight.contains(key) && this.claimsInFlight.size() < CLAIM_PAINTS) {
-			this.claimsInFlight.add(key);
+		boolean due = changed || System.currentTimeMillis() - paint.pixelsChanged > CLAIM_REPAINT_MS;
+		Set<TileKey> inFlight = this.paintsInFlight.computeIfAbsent(ground, g -> new HashSet<>());
+		if (due && !inFlight.contains(key) && inFlight.size() < CLAIM_PAINTS) {
+			inFlight.add(key);
 			int revision = tile.pixelsRevision;
 			BAKERS.execute(() -> {
 				int[] pixels = null;
 				try {
-					pixels = this.paintClaims(store, key, claims);
+					pixels = ground == Ground.CLAIMS ? this.paintClaims(store, key, (Claims.Snapshot) now) : this.paintServerOverlays(store, key, (ServerOverlays.Snapshot) now);
 				} catch (Throwable t) {
-					Diorama.LOGGER.error("Failed to paint the claims on tile {}", key, t);
+					Diorama.LOGGER.error("Failed to paint the {} on tile {}", ground == Ground.CLAIMS ? "claims" : "server overlays", key, t);
 				}
-				this.paintedClaims.add(new PaintedClaims(key, tile, claims, revision, pixels));
+				this.painted.add(new Painted(key, tile, ground, now, revision, pixels));
 			});
 		}
-		return tile.claims();
+		return tile.painted(paint);
 	}
 
 	/**
@@ -1574,8 +1616,11 @@ public final class MapLevel implements ChunkSource {
 			if (tile != null) {
 				// The repaint waits from the first change it hasn't painted, so a tile changing all
 				// the time still gets one.
-				if (tile.claimsRevision == tile.pixelsRevision) {
-					tile.pixelsChanged = now;
+				for (Ground ground : Ground.values()) {
+					MapTile.GroundPaint paint = ground.of(tile);
+					if (paint.revision == tile.pixelsRevision) {
+						paint.pixelsChanged = now;
+					}
 				}
 				tile.pixelsRevision++;
 			}
@@ -1631,6 +1676,32 @@ public final class MapLevel implements ChunkSource {
 		TileKey north = new TileKey(key.layer(), key.tileU(), key.tileV() - 1, key.lod());
 		TileKey south = new TileKey(key.layer(), key.tileU(), key.tileV() + 1, key.lod());
 		return ClaimPaint.paint(key, chunks, store.chunks(north), store.chunks(south), claims);
+	}
+
+	/** A tile's server overlays, with its edge rows told apart from the tiles above and below it. Not on the render thread. */
+	private int @Nullable [] paintServerOverlays(TileStore store, TileKey key, ServerOverlays.Snapshot overlays) {
+		if (overlays.isEmpty()) {
+			return null;
+		}
+		OverlayPaint.Ground tile = groundOf(store, key);
+		if (tile.isEmpty()) {
+			return null;
+		}
+		OverlayPaint.Ground north = groundOf(store, new TileKey(key.layer(), key.tileU(), key.tileV() - 1, key.lod()));
+		OverlayPaint.Ground south = groundOf(store, new TileKey(key.layer(), key.tileU(), key.tileV() + 1, key.lod()));
+		return OverlayPaint.paint(tile, north, south, overlays, this.minY, this.maxY);
+	}
+
+	/** Where a saved tile's pixels meet the ground: its spots if it's a detailed tile, else its chunks. */
+	private static OverlayPaint.Ground groundOf(TileStore store, TileKey key) {
+		int[] spots = key.lod() == 0 ? store.spots(key) : null;
+		return new OverlayPaint.Ground(key, spots, spots == null ? store.chunks(key) : null);
+	}
+
+	/** For tests: the server overlays a tile shows by the current overlays, painted on this thread; null for none. */
+	public int @Nullable [] serverOverlayPixels(TileKey key) {
+		TileStore store = this.store;
+		return store == null ? null : this.paintServerOverlays(store, key, ServerOverlays.get());
 	}
 
 	private void loadSaved(TileKey key, TileStore store) {
