@@ -157,13 +157,17 @@ final class ServerPluginTest {
 
 	/** Filters: a patch of spawners, pigs and a Nether portal, before and after the plugin hides them. */
 	private static void filters(ClientGameTestContext context, RealServer server, String me, int x, int z) {
-		int y = context.computeOnClient(mc -> mc.level.getHeight(Heightmap.Types.WORLD_SURFACE, x - 14, z + 4)) - 1;
+		// All at the player's own height, so the radar's height range takes in the pigs: a floor of
+		// spawners with the air cleared over it, a portal standing on it, and the pigs beside them.
+		int y = context.computeOnClient(mc -> mc.player.blockPosition().getY()) - 1;
+		server.command("fill " + (x - 18) + " " + (y + 1) + " " + z + " " + (x + 14) + " " + (y + 6) + " " + (z + 21) + " minecraft:air");
+		server.command("fill " + (x - 18) + " " + y + " " + z + " " + (x + 14) + " " + y + " " + (z + 21) + " minecraft:sandstone");
 		server.command("fill " + (x - 18) + " " + y + " " + z + " " + (x - 10) + " " + y + " " + (z + 8) + " minecraft:spawner");
 		int py = y + 1;
 		server.command("fill " + (x + 10) + " " + py + " " + (z + 20) + " " + (x + 13) + " " + (py + 4) + " " + (z + 20) + " minecraft:obsidian");
 		server.command("fill " + (x + 11) + " " + (py + 1) + " " + (z + 20) + " " + (x + 12) + " " + (py + 3) + " " + (z + 20) + " minecraft:nether_portal[axis=x]");
 		for (int i = 0; i < 3; i++) {
-			server.command("summon minecraft:pig " + (x - 4 + i * 3) + " " + (py + 1) + " " + (z + 6) + " {NoAI:1b}");
+			server.command("summon minecraft:pig " + (x - 4 + i * 3) + " " + py + " " + (z + 6) + " {NoAI:1b}");
 		}
 		waitFor(context, mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()), 1200, "a pin on the portal", server);
 		waitFor(context, mc -> look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners in the block colour table", server);
@@ -229,10 +233,10 @@ final class ServerPluginTest {
 			// Fair play hides the radar whatever a plugin's list says, and the player's settings can't bring it back.
 			server.command("dioramaexample radar " + me + " only " + OTHER);
 			expectOther(context, server, true, "listed again");
-			server.command("tellraw @a \"§f§a§i§r§x§a§e§r§o\"");
+			server.command(chatCode("fairxaero"));
 			waitFor(context, mc -> !ServerRules.radarAllowed(), 200, "fair play", server);
 			expectOther(context, server, false, "listed, under fair play");
-			server.command("tellraw @a \"§r§e§s§e§t§x§a§e§r§o\"");
+			server.command(chatCode("resetxaero"));
 			waitFor(context, mc -> ServerRules.radarAllowed(), 200, "fair play to end", server);
 
 			// A request: the example plugin lets an operator see everyone.
@@ -323,6 +327,18 @@ final class ServerPluginTest {
 		} catch (AssertionError | RuntimeException e) {
 			throw new AssertionError("Waited " + ticks + " ticks for " + what + "\n" + tail(server), e);
 		}
+	}
+
+	/**
+	 * A tellraw of one of Xaero's chat codes ({@code fairxaero} is the fair-play one), each letter
+	 * after a section sign. Written with JSON's escapes: Paper's console turns away the sign itself.
+	 */
+	private static String chatCode(String letters) {
+		StringBuilder text = new StringBuilder();
+		for (char c : letters.toCharArray()) {
+			text.append("\\u00a7").append(c);
+		}
+		return "tellraw @a {\"text\":\"" + text + "\"}";
 	}
 
 	private static String hex(int argb) {
