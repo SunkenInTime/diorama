@@ -204,6 +204,8 @@ final class ServerPluginTest {
 		int py = y + 1;
 		server.command("fill " + (x + 10) + " " + py + " " + (z + 20) + " " + (x + 13) + " " + (py + 4) + " " + (z + 20) + " minecraft:obsidian");
 		server.command("fill " + (x + 11) + " " + (py + 1) + " " + (z + 20) + " " + (x + 12) + " " + (py + 3) + " " + (z + 20) + " minecraft:nether_portal[axis=x]");
+		// Only these three: pigs the world spawned would throw the count off.
+		server.command("kill @e[type=minecraft:pig]");
 		for (int i = 0; i < 3; i++) {
 			server.command("summon minecraft:pig " + (x - 4 + i * 3) + " " + py + " " + (z + 6) + " {NoAI:1b}");
 		}
