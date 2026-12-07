@@ -1,0 +1,7 @@
+name: DioramaBridge
+version: '${version}'
+main: dev.diorama.bridge.DioramaBridgePlugin
+api-version: '1.20'
+folia-supported: true
+description: Lets other plugins show overlays, markers, filters and radar rules on Diorama's map.
+website: https://github.com/SunkenInTime/diorama

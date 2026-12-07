@@ -207,14 +207,15 @@ public final class MapViewport {
 	}
 
 	public void draw(GuiGraphicsExtractor graphics, MapLevel level, View view) {
-		this.draw(graphics, level, view, 0, false, null);
+		this.draw(graphics, level, view, 0, false, false, null);
 	}
 
 	/**
 	 * Same, with these {@link dev.diorama.bake.Overlays} bits drawn over the tiles, land claims if
-	 * {@code claims}, and {@code lit} drawn over the tiles but under those and the fog.
+	 * {@code claims}, a server plugin's overlays if {@code serverOverlays}, and {@code lit} drawn
+	 * over the tiles but under those and the fog.
 	 */
-	public void draw(GuiGraphicsExtractor graphics, MapLevel level, View frame, int overlays, boolean claims, @Nullable Runnable lit) {
+	public void draw(GuiGraphicsExtractor graphics, MapLevel level, View frame, int overlays, boolean claims, boolean serverOverlays, @Nullable Runnable lit) {
 		graphics.enableScissor(frame.x(), frame.y(), frame.x() + frame.width(), frame.y() + frame.height());
 		// A turned square view shows ground from outside its own square.
 		View view = frame.ground();
@@ -241,7 +242,7 @@ public final class MapViewport {
 		if (memory != null) {
 			memory.draw(view.canvas(graphics), view, NightLook.dim(night, alpha), lodFor(level, view), tileSampling(sampling(view)));
 		}
-		this.drawTiles(graphics, level, view, frame, view.zoom() >= OVERLAY_ZOOM ? overlays : 0, claims, lit, night);
+		this.drawTiles(graphics, level, view, frame, view.zoom() >= OVERLAY_ZOOM ? overlays : 0, claims, serverOverlays, lit, night);
 		this.drawFog(graphics, level, view, frame, night);
 		graphics.disableScissor();
 	}
@@ -349,7 +350,7 @@ public final class MapViewport {
 		return Math.sqrt(du * du + dv * dv);
 	}
 
-	private void drawTiles(GuiGraphicsExtractor graphics, MapLevel level, View view, View frame, int overlays, boolean claims, @Nullable Runnable lit, float night) {
+	private void drawTiles(GuiGraphicsExtractor graphics, MapLevel level, View view, View frame, int overlays, boolean claims, boolean serverOverlays, @Nullable Runnable lit, float night) {
 		int lod = lodFor(level, view);
 		double units = (double) Projection.TILE_UNITS * (1 << lod);
 		double u0 = view.minU();
@@ -400,12 +401,16 @@ public final class MapViewport {
 				}
 				MapTexture overlay = overlays == 0 || lod > 0 ? null : tile.overlay(overlays);
 				MapTexture claimed = claims ? level.claims(key, tile) : null;
+				MapTexture served = serverOverlays ? level.serverOverlays(key, tile) : null;
 				if (circle != null) {
 					Circle.Quads inside = circle.clip(sx, sy, sx + size, sy + size, 0, 0, 1, 1);
 					if (inside != null) {
 						drawTile(canvas, tile, tiles, inside.corners(), inside.uvs(), tint, night);
 						if (claimed != null) {
 							above.add(() -> canvas.quad(claimed, sampling, inside.corners(), inside.uvs(), tint));
+						}
+						if (served != null) {
+							above.add(() -> canvas.quad(served, sampling, inside.corners(), inside.uvs(), tint));
 						}
 						if (overlay != null) {
 							above.add(() -> canvas.quad(overlay, sampling, inside.corners(), inside.uvs(), tint));
@@ -416,6 +421,9 @@ public final class MapViewport {
 				drawTile(canvas, tile, tiles, sx, sy, size, 0, 0, 1, 1, tint, night);
 				if (claimed != null) {
 					above.add(() -> canvas.rect(claimed, sampling, sx, sy, sx + size, sy + size, 0, 0, 1, 1, tint));
+				}
+				if (served != null) {
+					above.add(() -> canvas.rect(served, sampling, sx, sy, sx + size, sy + size, 0, 0, 1, 1, tint));
 				}
 				if (overlay != null) {
 					above.add(() -> canvas.rect(overlay, sampling, sx, sy, sx + size, sy + size, 0, 0, 1, 1, tint));

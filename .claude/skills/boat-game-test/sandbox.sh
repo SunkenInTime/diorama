@@ -59,7 +59,10 @@ if [ -n "${DIORAMA_REAL_SERVER:-}" ]; then
 	mark "building the release jar for the real server"
 	# Only this build's jar is left for real_server.sh to find.
 	rm -f "versions/$node/build/libs/"diorama-*.jar
-	bash ./gradlew --no-daemon --console=plain --configuration-cache --configuration-cache-problems=warn ":$node:assemble" 2>&1 | stamp > ~/assemble.log
+	extra=()
+	# The Diorama Bridge plugin and its example, for a Paper or Folia server (real_server.sh).
+	[ "${REAL_SERVER_BRIDGE:-}" = 1 ] && extra=(:bridge:jar :bridge-example:jar)
+	bash ./gradlew --no-daemon --console=plain --configuration-cache --configuration-cache-problems=warn ":$node:assemble" "${extra[@]}" 2>&1 | stamp > ~/assemble.log
 	if [ "${PIPESTATUS[0]}" != 0 ]; then
 		tail -60 ~/assemble.log
 		exit 1

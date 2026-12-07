@@ -14,8 +14,10 @@
 # REAL_SERVER_JAR: a Diorama jar to start "with" instead of the checkout's, such as an older release.
 # REAL_SERVER_DIORAMA_PROPERTIES: written to the server's config/diorama-server.properties on start.
 # REAL_SERVER_KIND=paper: a Paper server of the node's Minecraft version instead of the loader's, for
-# what a server plugin does to a Diorama client. Only "without": Paper loads no mods.
+# what a server plugin does to a Diorama client. Only "without": Paper loads no mods. =folia: Folia,
+# Paper's fork that ticks each region of the world on its own thread.
 # REAL_SERVER_PLUGINS: download addresses of plugin jars for its plugins folder, with spaces between.
+# REAL_SERVER_BRIDGE=1: the checkout's Diorama Bridge and its example plugin too (sandbox.sh builds them).
 # REAL_SERVER_MODS: a folder of other mods' release jars for its mods folder, beside Diorama (or
 # alone, "without"); sandbox.sh passes the run's --mods jars here.
 set -u
@@ -40,7 +42,10 @@ case $node in
 	*-forge) loader=forge ;;
 	*) loader=fabric ;;
 esac
-[ "${REAL_SERVER_KIND:-}" = paper ] && loader=paper
+case ${REAL_SERVER_KIND:-} in
+	paper) loader=paper ;;
+	folia) loader=folia ;;
+esac
 
 # The Java its Minecraft version was made for: Forge 1.20.1 won't start on a newer one.
 java_home() {
@@ -95,10 +100,10 @@ install() {
 			curl -sSfL "https://maven.neoforged.net/releases/net/neoforged/neoforge/$v/neoforge-$v-installer.jar" -o "$root/installer.jar" || return 1
 			(cd "$root" && "$java" -jar installer.jar --install-server "$root" > install.log 2>&1) || return 1
 			;;
-		paper)
+		paper | folia)
 			local build
 			# Paper's download service turns away clients that don't name themselves.
-			build=$(curl -sSfL -A 'game-test-server-install' "https://fill.papermc.io/v3/projects/paper/versions/$mc/builds/latest" 				| python3 -c 'import json, sys; print(json.load(sys.stdin)["downloads"]["server:default"]["url"])') || return 1
+			build=$(curl -sSfL -A 'game-test-server-install' "https://fill.papermc.io/v3/projects/$loader/versions/$mc/builds/latest" 				| python3 -c 'import json, sys; print(json.load(sys.stdin)["downloads"]["server:default"]["url"])') || return 1
 			curl -sSfL -A 'game-test-server-install' "$build" -o "$root/server.jar" || return 1
 			;;
 		forge)
@@ -126,7 +131,9 @@ start() {
 	if [ "$loader" = fabric ]; then
 		cp "$root/libs/fabric-api.jar" "$root/mods/"
 	fi
-	if [ -n "${REAL_SERVER_MODS:-}" ] && [ "$loader" != paper ]; then
+	local plugins=false
+	case $loader in paper | folia) plugins=true ;; esac
+	if [ -n "${REAL_SERVER_MODS:-}" ] && [ "$plugins" = false ]; then
 		# Fabric API is the server's own already.
 		for jar in "$REAL_SERVER_MODS"/*.jar; do
 			[ -e "$jar" ] || continue
@@ -134,8 +141,8 @@ start() {
 			cp "$jar" "$root/mods/" || exit 1
 		done
 	fi
-	if [ "$loader" = paper ]; then
-		[ "$with" = without ] || { echo "a Paper server loads no mods: start it without" >&2; exit 1; }
+	if [ "$plugins" = true ]; then
+		[ "$with" = without ] || { echo "a $loader server loads no mods: start it without" >&2; exit 1; }
 		# Emptied with its plugins' own folders, so each run starts from the plugins' defaults.
 		rm -rf "$root/plugins"
 		mkdir -p "$root/plugins" "$root/plugin-jars"
@@ -145,6 +152,14 @@ start() {
 			[ -s "$file" ] || curl -sSfL -A 'game-test-server-install' "$address" -o "$file" || { rm -f "$file"; echo "downloading $address failed" >&2; exit 1; }
 			cp "$file" "$root/plugins/"
 		done
+		if [ "${REAL_SERVER_BRIDGE:-}" = 1 ]; then
+			local bridge
+			for bridge in "$repo"/bridge/build/libs/diorama-bridge-*.jar "$repo"/bridge-example/build/libs/diorama-bridge-example-*.jar; do
+				case $bridge in *-sources.jar | *-javadoc.jar) continue ;; esac
+				[ -f "$bridge" ] || { echo "no $bridge: build it with :bridge:jar :bridge-example:jar" >&2; exit 1; }
+				cp "$bridge" "$root/plugins/"
+			done
+		fi
 	fi
 	if [ "$with" = with ]; then
 		local jar=${REAL_SERVER_JAR:-}
@@ -184,7 +199,7 @@ start() {
 	(
 		cd "$root" || exit 1
 		case $loader in
-			fabric | paper) exec "$java" -Xmx1536M -jar server.jar nogui ;;
+			fabric | paper | folia) exec "$java" -Xmx1536M -jar server.jar nogui ;;
 			neoforge) exec "$java" -Xmx1536M @libraries/net/neoforged/neoforge/$(prop neoforge_version)/unix_args.txt nogui ;;
 			forge) exec "$java" -Xmx1536M @libraries/net/minecraftforge/forge/$mc-$(prop forge_version)/unix_args.txt nogui ;;
 		esac

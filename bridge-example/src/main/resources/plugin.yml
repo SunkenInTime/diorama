@@ -1,0 +1,19 @@
+name: DioramaBridgeExample
+version: '${version}'
+main: dev.diorama.bridge.example.DioramaBridgeExample
+api-version: '1.20'
+folia-supported: true
+depend: [DioramaBridge]
+description: Drives every Diorama Bridge feature from /dioramaexample.
+commands:
+  dioramaexample:
+    description: Show overlays, markers, filters and radar rules on Diorama's map.
+    usage: /dioramaexample <overlay|marker|filter|radar|status> ...
+    permission: dioramaexample.command
+permissions:
+  dioramaexample.command:
+    description: Use /dioramaexample.
+    default: op
+  dioramaexample.radar:
+    description: A radar request from this player is granted.
+    default: op

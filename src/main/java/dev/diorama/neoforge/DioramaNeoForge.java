@@ -131,7 +131,10 @@ public final class DioramaNeoForge {
 		// change or hide the line. Unlike Fabric's event, this one doesn't fire for a line vanilla
 		// drops because it names a player you blocked (with "Hide Matched Names" on).
 		NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, true, ClientChatReceivedEvent.System.class, event -> ServerRules.onServerMessage(event.getMessage()));
-		NeoForge.EVENT_BUS.addListener(RegisterClientCommandsEvent.class, event -> WaypointShare.register(event.getDispatcher()));
+		NeoForge.EVENT_BUS.addListener(RegisterClientCommandsEvent.class, event -> {
+			WaypointShare.register(event.getDispatcher());
+			dev.diorama.serverapi.RadarCommand.register(event.getDispatcher());
+		});
 		NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> {
 			ServerRules.onDisconnect();
 			WaypointStore.onLeave();

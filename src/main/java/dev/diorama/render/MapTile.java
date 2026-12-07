@@ -27,16 +27,12 @@ public final class MapTile {
 	private int overlayShown = -1;
 	private boolean empty = true;
 	long lastDrawn;
-	/** Land claims drawn over the tile, or null where it shows none. */
-	private @Nullable MapTexture claims;
-	/** The claims {@link #claims} shows, or null before they're first painted. */
-	Claims.@Nullable Snapshot claimsPainted;
-	/** Goes up whenever the tile's pixels change, as the ground the claims are painted on may move. */
+	/** Land claims drawn over the tile. */
+	final GroundPaint claims = new GroundPaint("diorama claims");
+	/** A server plugin's overlays drawn over the tile ({@link dev.diorama.serverapi.ServerOverlays}). */
+	final GroundPaint serverOverlays = new GroundPaint("diorama server overlays");
+	/** Goes up whenever the tile's pixels change, as the ground claims and overlays are painted on may move. */
 	int pixelsRevision;
-	/** When {@link #pixelsRevision} last went up. */
-	long pixelsChanged;
-	/** The {@link #pixelsRevision} {@link #claims} was painted for. */
-	int claimsRevision;
 	/** The ground under the tile's pixels, for lights and crafts; see {@link MapLevel#surface}. */
 	@Nullable TileSurface surface;
 	@Nullable CompletableFuture<@Nullable TileSurface> surfacePending;
@@ -247,25 +243,60 @@ public final class MapTile {
 		return 0;
 	}
 
-	/** Shows freshly painted claims, or none: {@code painted} drawn on the pixels of {@code revision}. */
-	void paintClaims(int @Nullable [] pixels, Claims.Snapshot painted, int revision) {
-		this.claimsPainted = painted;
-		this.claimsRevision = revision;
-		if (pixels == null) {
-			if (this.claims != null) {
-				this.claims.close();
-				this.claims = null;
+	/**
+	 * Something painted over the tile's ground from what's known of the land, off the render
+	 * thread: land claims, or a server plugin's overlays. Kept with what it was painted from, so
+	 * it's painted again only when that, or the tile's pixels, change.
+	 */
+	static final class GroundPaint {
+		private final String name;
+		private @Nullable MapTexture texture;
+		/** What {@link #texture} shows (a {@link Claims.Snapshot} or a server overlays' snapshot), or null before it's first painted. */
+		@Nullable Object painted;
+		/** The {@link #pixelsRevision} it was painted for. */
+		int revision;
+		/** When the tile's pixels first changed after it was painted. */
+		long pixelsChanged;
+
+		GroundPaint(String name) {
+			this.name = name;
+		}
+
+		/** Shows a fresh painting, or none: {@code painted} drawn on the pixels of {@code revision}. */
+		void paint(int @Nullable [] pixels, Object painted, int revision) {
+			this.painted = painted;
+			this.revision = revision;
+			if (pixels == null) {
+				this.close();
+				return;
 			}
-			return;
+			if (this.texture == null) {
+				this.texture = MapTexture.create(this.name, Projection.TILE_PIXELS, 1);
+			}
+			this.texture.write(0, 0, 0, Projection.TILE_PIXELS, pixels);
 		}
-		if (this.claims == null) {
-			this.claims = MapTexture.create("diorama claims", Projection.TILE_PIXELS, 1);
+
+		void close() {
+			if (this.texture != null) {
+				this.texture.close();
+				this.texture = null;
+			}
 		}
-		this.claims.write(0, 0, 0, Projection.TILE_PIXELS, pixels);
 	}
 
+	/** The land claims drawn over the tile, or null for none. */
 	public @Nullable MapTexture claims() {
-		return this.texture == null ? null : this.claims;
+		return this.painted(this.claims);
+	}
+
+	/** A server plugin's overlays drawn over the tile, or null for none. */
+	public @Nullable MapTexture serverOverlays() {
+		return this.painted(this.serverOverlays);
+	}
+
+	/** What a {@link GroundPaint} of this tile shows, or null for nothing. */
+	public @Nullable MapTexture painted(GroundPaint paint) {
+		return this.texture == null ? null : paint.texture;
 	}
 
 	/** Creates the GPU texture if needed; true if it was just created. */
@@ -313,11 +344,10 @@ public final class MapTile {
 			this.surfacePending.cancel(false);
 			this.surfacePending = null;
 		}
-		if (this.claims != null) {
-			this.claims.close();
-			this.claims = null;
-		}
-		this.claimsPainted = null;
+		this.claims.close();
+		this.claims.painted = null;
+		this.serverOverlays.close();
+		this.serverOverlays.painted = null;
 		if (this.overlay != null) {
 			this.overlay.close();
 			this.overlay = null;

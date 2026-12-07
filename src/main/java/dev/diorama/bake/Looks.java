@@ -148,6 +148,11 @@ public abstract class Looks {
 	 */
 	protected abstract void make(int id);
 
+	/** Whether the map leaves this block out, as air: a server plugin can ask for that. */
+	protected boolean hidden(BlockState state) {
+		return false;
+	}
+
 	/**
 	 * Fills in the state's colours and tint for a look whose kind the game's rules make
 	 * {@code kind}, and returns its kind, which the colours can change ({@link #GLASS} for a
@@ -195,6 +200,9 @@ public abstract class Looks {
 	 * colours from {@link #colours}. Under the lock of {@link #make}.
 	 */
 	protected final byte work(int id, BlockState state) {
+		if (this.hidden(state)) {
+			return AIR;
+		}
 		this.emission[id] = (byte) state.getLightEmission();
 		this.constantTint[id] = -1;
 		// Minecraft's own spawn rules, asked of the block alone: none of them look around it.

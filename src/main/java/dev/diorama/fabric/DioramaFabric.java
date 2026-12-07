@@ -110,7 +110,10 @@ public final class DioramaFabric implements ClientModInitializer {
 		// Joining a server whose mods number block states differently renumbers them here, and leaving puts them back.
 		RegistryIdRemapCallback.event(BuiltInRegistries.BLOCK).register(state -> BlockLooks.invalidate());
 		ClientReceiveMessageEvents.GAME.register((message, overlay) -> ServerRules.onServerMessage(message));
-		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> WaypointShare.register(dispatcher));
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+			WaypointShare.register(dispatcher);
+			dev.diorama.serverapi.RadarCommand.register(dispatcher);
+		});
 		ClientPlayConnectionEvents.DISCONNECT.register((listener, mc) -> {
 			ServerRules.onDisconnect();
 			WaypointStore.onLeave();

@@ -249,7 +249,7 @@ public final class AddonView implements MapView {
 			// As the full map draws its map area: the tiles with their marks, addons' lines, the radar's
 			// mobs, addons' markers, waypoints, the radar's players and the player's arrow. No held
 			// lights: they show on cave slices, and this is the surface.
-			viewport.draw(g, session.map(), view, MapScreen.overlayBits(session), settings.claims != Settings.ClaimsShown.OFF, inside == null ? null : () -> inside.accept(g));
+			viewport.draw(g, session.map(), view, MapScreen.overlayBits(session), settings.claims != Settings.ClaimsShown.OFF, true, inside == null ? null : () -> inside.accept(g));
 			DimensionId addonDimension = AddonOverlay.any() ? addons.dimension(dimension) : null;
 			if (addonDimension != null) {
 				addons.drawLines(g, view, addonDimension, true);

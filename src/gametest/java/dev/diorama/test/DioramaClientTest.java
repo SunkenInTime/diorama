@@ -566,6 +566,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		if (tests.contains("portal-plugin")) {
 			PortalPinsTest.pluginPortals(context);
 		}
+		if (tests.contains("server-plugin")) {
+			ServerPluginTest.run(context);
+		}
 		if (tests.contains("server-locks")) {
 			ServerLocksTest.run(context);
 		}
