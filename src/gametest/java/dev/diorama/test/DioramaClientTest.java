@@ -4607,10 +4607,14 @@ public class DioramaClientTest implements FabricClientGameTest {
 			String unnamed = net.minecraft.network.chat.Component.translatable("diorama.menu.shared_location").getString();
 			java.util.Map<String, WaypointShare.Shared> others = new java.util.LinkedHashMap<>();
 			others.put("<Alex> [name:\"Base, east\", x:120, y:64, z:-340, dim:minecraft:the_nether]", new WaypointShare.Shared("Base, east", "", 120, 64, -340, null, "minecraft:the_nether"));
-			others.put("[name:'Base', x:120, z:-340]", new WaypointShare.Shared("Base", "", 120, null, -340, null, "minecraft:overworld"));
+			others.put("[name:\"Base\", x:120, z:-340]", new WaypointShare.Shared("Base", "", 120, null, -340, null, null));
+			others.put("[name:\"Portal [x:1,z:2]\", x:120, y:64, z:-340, dim:minecraft:the_nether]", new WaypointShare.Shared("Portal [x:1,z:2]", "", 120, 64, -340, null, "minecraft:the_nether"));
+			others.put("[x:120, y:64, z:-340]", new WaypointShare.Shared(unnamed, "", 120, 64, -340, null, null));
+			others.put("[name:'Twas the Mine, x:5, y:64, z:6, dim:minecraft:overworld]", new WaypointShare.Shared("'Twas the Mine", "", 5, 64, 6, null, "minecraft:overworld"));
+			others.put("Base: 120 64 -340 (icon:castle)", new WaypointShare.Shared("Base", "", 120, 64, -340, null, "minecraft:overworld"));
 			others.put("[x:1, y:2, z:3, dim:the_end]", new WaypointShare.Shared(unnamed, "", 1, 2, 3, null, "minecraft:the_end"));
 			others.put("[Server] [name:Mine: east\uFE50 2, x:5, y:-30, z:6, dim:minecraft:overworld, world:, icon:pickaxe, color:#00ff00]",
-				new WaypointShare.Shared("Mine: east\uFE50 2", "", 5, -30, 6, 0x00FF00, "minecraft:overworld"));
+				new WaypointShare.Shared("Mine: east, 2", "", 5, -30, 6, 0x00FF00, "minecraft:overworld"));
 			others.put("[name:Camp, x:5, y:64, z:6, dimensions:minecraft:the_nether#minecraft:overworld]", new WaypointShare.Shared("Camp", "", 5, 64, 6, null, "minecraft:the_nether"));
 			others.put("<Alex> Base: 120 64 -340 (nether, #d24c4c)", new WaypointShare.Shared("Base", "", 120, 64, -340, 0xD24C4C, "minecraft:the_nether"));
 			others.put("<Alex> 120 -340 (#D24C4C)", new WaypointShare.Shared(unnamed, "", 120, null, -340, 0xD24C4C, "minecraft:overworld"));
@@ -4623,7 +4627,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 			}
 			for (String bad : new String[] {
 				"[Server] restarting in 5", "[x:1, y:2]", "[x:1, x:2, z:3]", "[name:\"Base, x:1, z:2]", "[x:1, z:40000000]", "[x:one, z:2]",
-				"[x:1, z:2, dim:Bad Place]", "Base: 120 64 -340", "Base: 120 64 -340 ()", "Base: 120 64 -340 (soon)"
+				"[x:1, z:2, dim:Bad Place]", "Base: 120 64 -340", "Base: 120 64 -340 ()", "Base: 120 64 -340 (soon)", "Chunk bounds: 120 64 -340 128 (nether)"
 			}) {
 				if (WaypointShare.parse(bad).isPresent()) {
 					throw new AssertionError("Accepted " + bad);
@@ -4637,13 +4641,14 @@ public class DioramaClientTest implements FabricClientGameTest {
 		assertConnected(context, "a share with an out-of-range number");
 
 		// Other players' shares arrive, in Xaero's format and in the ones JourneyMap, VoxelMap and
-		// Charted send, each as that mod writes it: every line gets an [Add] link. JourneyMap's and
-		// VoxelMap's come as a server without signed chat passes a player's line on, Charted's as /say.
+		// Charted send, each as that mod writes it: every line gets an [Add] link. JourneyMap's comes
+		// as a server without signed chat passes a player's line on, VoxelMap's as the player says it
+		// in signed chat, Charted's as /say.
 		world.getServer().runCommand("tellraw @a \"xaero-waypoint:Old Mine:oM:120:40:-80:6:false:0:Internal-overworld-waypoints\"");
 		world.getServer().runCommand("tellraw @a {\"translate\":\"chat.type.text\",\"with\":[\"Alex\",\"[name:\\\"Nether Fort\\\", x:-56, y:70, z:212, dim:minecraft:the_nether]\"]}");
-		world.getServer().runCommand("tellraw @a {\"translate\":\"chat.type.text\",\"with\":[\"Sam\",\"[name:Witch Hut, x:812, y:64, z:-1290, dim:minecraft:overworld, icon:skull]\"]}");
-		world.getServer().runCommand("say End City: 1200 80 -640 (end, #8e4ec6)");
-		context.waitTicks(10);
+		context.runOnClient(mc -> mc.player.connection.sendChat("[name:Witch Hut, x:812, y:64, z:-1290, dim:minecraft:overworld, icon:skull]"));
+		world.getServer().runCommand("say End City: 1200 80 -640 (end, #d24c4c)");
+		context.waitTicks(20);
 		//? if >=1.21.9 {
 		context.setScreen(() -> new net.minecraft.client.gui.screens.ChatScreen("", false));
 		//?} else {
@@ -4651,10 +4656,11 @@ public class DioramaClientTest implements FabricClientGameTest {
 		*///?}
 		context.waitTicks(2);
 		context.takeScreenshot("waypoints-07-shared-in-chat");
-		addFromChat(context, "xaero-waypoint:Old Mine:", java.util.List.of("Old Mine", "oM", "120", "40", "-80"), null, "minecraft:overworld", "waypoints-08-add-shared");
+		// Xaero's gold is the palette's nearest, #FFC53D; Charted's colour is kept as it is, off the palette.
+		addFromChat(context, "xaero-waypoint:Old Mine:", java.util.List.of("Old Mine", "oM", "120", "40", "-80"), "#FFC53D", "minecraft:overworld", "waypoints-08-add-shared");
 		addFromChat(context, "[name:\"Nether Fort\"", java.util.List.of("Nether Fort", "-56", "70", "212"), null, "minecraft:the_nether", "waypoints-08a-add-journeymap");
 		addFromChat(context, "[name:Witch Hut,", java.util.List.of("Witch Hut", "812", "64", "-1290"), null, "minecraft:overworld", "waypoints-08b-add-voxelmap");
-		addFromChat(context, "End City: 1200", java.util.List.of("End City", "1200", "80", "-640"), "#8E4EC6", "minecraft:the_end", "waypoints-08c-add-charted");
+		addFromChat(context, "End City: 1200", java.util.List.of("End City", "1200", "80", "-640"), "#D24C4C", "minecraft:the_end", "waypoints-08c-add-charted");
 
 		// Teleport from an existing waypoint's editor, after changing its x in the editor: the
 		// player goes where the editor says.

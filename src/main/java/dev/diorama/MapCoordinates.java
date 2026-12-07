@@ -76,7 +76,7 @@ public final class MapCoordinates {
 			return labelled;
 		}
 		// Last, as the one shape looked for inside the text: a name in one of the others can hold anything.
-		Optional<WaypointShare.Shared> shared = WaypointShare.parse(text);
+		Optional<WaypointShare.Shared> shared = WaypointShare.parseOnly(text);
 		return shared.map(s -> new Place(s.x(), s.y(), s.z(), s.dimension())).orElse(null);
 	}
 
