@@ -311,9 +311,9 @@ final class RadarCategoriesTest {
 			String nevers = "\"playerNames\": \"NEVER\", \"radarKinds\": {\"HOSTILE\": {\"names\": \"NEVER\"}}, "
 				+ "\"radarCategories\": [{\"name\": \"Old\", \"mobs\": [\"minecraft:cow\"], \"names\": \"NEVER\"}]";
 			java.util.function.Predicate<Settings.NameTags> all = names -> {
-				Settings s = Settings.get();
-				return s.playerNames == names && RadarCategories.kind(Radar.Kind.HOSTILE).names() == names
-					&& s.radarCategories.stream().anyMatch(category -> "Old".equals(category.name) && category.names == names);
+				Settings loaded = Settings.get();
+				return loaded.playerNames == names && RadarCategories.kind(Radar.Kind.HOSTILE).names() == names
+					&& loaded.radarCategories.stream().anyMatch(category -> "Old".equals(category.name) && category.names == names);
 			};
 			boolean listed;
 			boolean marked;
