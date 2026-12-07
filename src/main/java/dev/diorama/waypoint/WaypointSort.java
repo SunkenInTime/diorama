@@ -19,7 +19,12 @@ public enum WaypointSort {
 	/** By the letters on the pin; pins showing an icon go after the lettered ones, grouped by icon. */
 	INITIALS("initials"),
 	/** Round the colour wheel from red to pink, then the greys from white to black. */
-	COLOUR("colour");
+	COLOUR("colour"),
+	/**
+	 * Newest first (#512): the one just made is the one looked for. Xaero's Minimap's None keeps the
+	 * order they were made in, oldest first, which is this one reversed.
+	 */
+	CREATED("created");
 
 	/** Where the hue wheel is cut: just on the pink side of red, so reds lead and pinks end the colours. */
 	private static final float HUE_START = 15 / 360.0F;
@@ -75,6 +80,10 @@ public enum WaypointSort {
 			case COLOUR -> {
 				Comparator<Waypoint> colour = Comparator.comparingDouble(w -> colourKey(w.color));
 				yield reversed ? colour.reversed() : colour;
+			}
+			case CREATED -> {
+				Comparator<Waypoint> newest = Comparator.<Waypoint>comparingLong(w -> w.created).reversed();
+				yield reversed ? newest.reversed() : newest;
 			}
 		};
 		return Comparator.<Waypoint, Boolean>comparing(w -> !w.visible).thenComparing(order).thenComparing(byName);

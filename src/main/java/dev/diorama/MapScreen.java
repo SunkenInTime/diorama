@@ -206,6 +206,13 @@ public final class MapScreen extends Screen {
 	private boolean goOpen;
 	/** Why the box couldn't act on what's in it, said above it; null with nothing to say. */
 	private @Nullable Component goProblem;
+	/** The waypoints the box offers for a name typed into it, listed above it. */
+	private GoSuggestions goSuggestions;
+	/**
+	 * The waypoint whose name Tab wrote into the box, while the box still says just that: Enter goes
+	 * to it even if its name reads as coordinates, or another waypoint has the same name.
+	 */
+	private @Nullable Waypoint goTabbed;
 	/** The place the box last went to, marked on the map for a while. */
 	private @Nullable GoMark goMark;
 	/**
@@ -374,7 +381,17 @@ public final class MapScreen extends Screen {
 		this.goBox.setMaxLength(GO_BOX_LENGTH);
 		this.goBox.setHint(Component.translatable("diorama.map.go_to.hint").withStyle(ChatFormatting.DARK_GRAY));
 		this.goBox.setValue(typed);
-		this.goBox.setResponder(text -> this.goProblem = null);
+		// Kept through a resize too, with what's picked and how far it's scrolled.
+		if (this.goSuggestions == null) {
+			this.goSuggestions = new GoSuggestions(this.font);
+		}
+		this.goBox.setResponder(text -> {
+			this.goProblem = null;
+			if (this.goTabbed != null && !text.equals(this.goTabbed.shownName())) {
+				this.goTabbed = null;
+			}
+			this.suggestWaypoints();
+		});
 		this.goBox.visible = this.goOpen;
 		this.placeControls();
 	}
@@ -564,6 +581,14 @@ public final class MapScreen extends Screen {
 		this.goButton.setPosition(DIMENSION_BUTTON_X, y + 26);
 		this.goBox.visible = this.goOpen;
 		this.goBox.setPosition(DIMENSION_BUTTON_X + 22, y + 26);
+		// Found again each frame, so it lists the waypoints as they are now. Clear of the buttons at the
+		// right, and of the depth gauge beside them, which it would otherwise cover on a narrow window.
+		this.suggestWaypoints();
+		int right = Math.min(this.facingButton.getX(), this.zoomIn.getX()) - 4;
+		if (caves) {
+			right = Math.min(right, this.gauge.upButtonX() - 5);
+		}
+		this.goSuggestions.place(this.goBox.getX(), this.goBox.getY(), this.goBox.getWidth(), BAR + 2, right);
 		// Keys are the box's while it's open, whichever button was clicked last.
 		if (this.goOpen && this.getFocused() != this.goBox) {
 			this.setFocused(this.goBox);
@@ -767,6 +792,20 @@ public final class MapScreen extends Screen {
 			this.caret(graphics, this.sliceUp, false);
 			this.caret(graphics, this.sliceDown, true);
 		}
+		if (this.goOpen && !this.goSuggestions.isEmpty()) {
+			// Over the pins and their names, as the menu is.
+			//? if >=1.21.6 {
+			graphics.nextStratum();
+			this.goSuggestions.draw(graphics, mouseX, mouseY);
+			//?} else {
+			/*graphics.flush();
+			var pose = graphics.pose();
+			pose.pushPose();
+			pose.translate(0, 0, 400);
+			this.goSuggestions.draw(graphics, mouseX, mouseY);
+			pose.popPose();
+			*///?}
+		}
 		if (this.menu != null) {
 			// Over everything drawn so far, text included.
 			//? if >=1.21.6 {
@@ -860,7 +899,7 @@ public final class MapScreen extends Screen {
 	@Override
 	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
 		this.draw.anyPress(event.x(), event.y());
-		return this.boundPressed(event.button(), DioramaClient.WAYPOINT_LIST.matchesMouse(event), DioramaClient.OPEN_MAP.matchesMouse(event), DioramaClient.TOGGLE_DIMENSION.matchesMouse(event), DioramaClient.TURN_MAP.matchesMouse(event))
+		return this.goListPressed(event.x(), event.y(), event.button()) || this.boundPressed(event.button(), DioramaClient.WAYPOINT_LIST.matchesMouse(event), DioramaClient.OPEN_MAP.matchesMouse(event), DioramaClient.TOGGLE_DIMENSION.matchesMouse(event), DioramaClient.TURN_MAP.matchesMouse(event))
 			|| this.menuPressed(event.x(), event.y(), event.button()) || this.clicked(super.mouseClicked(event, doubleClick), event.x(), event.y(), event.button());
 	}
 
@@ -894,7 +933,7 @@ public final class MapScreen extends Screen {
 	/*@Override
 	public boolean mouseClicked(double x, double y, int button) {
 		this.draw.anyPress(x, y);
-		return this.boundPressed(button, DioramaClient.WAYPOINT_LIST.matchesMouse(button), DioramaClient.OPEN_MAP.matchesMouse(button), DioramaClient.TOGGLE_DIMENSION.matchesMouse(button), DioramaClient.TURN_MAP.matchesMouse(button))
+		return this.goListPressed(x, y, button) || this.boundPressed(button, DioramaClient.WAYPOINT_LIST.matchesMouse(button), DioramaClient.OPEN_MAP.matchesMouse(button), DioramaClient.TOGGLE_DIMENSION.matchesMouse(button), DioramaClient.TURN_MAP.matchesMouse(button))
 			|| this.menuPressed(x, y, button) || this.clicked(super.mouseClicked(x, y, button), x, y, button);
 	}
 
@@ -957,6 +996,25 @@ public final class MapScreen extends Screen {
 		this.pressX = x;
 		this.pressY = y;
 		this.dragged = false;
+		return true;
+	}
+
+	/**
+	 * A press on the waypoints the Go to box offers, before the widgets get it: the list is drawn
+	 * over them. A left click goes to the waypoint, any other press does nothing. False off the list.
+	 */
+	private boolean goListPressed(double x, double y, int button) {
+		if (!this.goOpen || !this.goSuggestions.contains(x, y)) {
+			return false;
+		}
+		this.pressButton = button;
+		this.pressOnControl = true;
+		this.dragged = true;
+		Waypoint picked = this.goSuggestions.waypointAt(x, y);
+		if (button == InputConstants.MOUSE_BUTTON_LEFT && picked != null) {
+			this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+			this.goToWaypoint(picked);
+		}
 		return true;
 	}
 
@@ -1410,6 +1468,10 @@ public final class MapScreen extends Screen {
 	//?} else {
 	/*public boolean mouseScrolled(double x, double y, double scrollY) {
 	*///?}
+		if (this.goOpen && this.goSuggestions.contains(x, y)) {
+			this.goSuggestions.scroll(scrollY > 0 ? -1 : scrollY < 0 ? 1 : 0);
+			return true;
+		}
 		this.menu = null;
 		double before = this.zoom;
 		double after = Math.max(this.minZoom(), Math.min(MAX_ZOOM, before * Math.pow(1.25, scrollY)));
@@ -1440,10 +1502,29 @@ public final class MapScreen extends Screen {
 			return this.draw.key(key, this.dimension());
 		}
 		if (this.goOpen) {
-			// Typing coordinates: Enter goes there and Esc puts the box away. The rest are the box's, or
-			// C, Space and the player's own keys would act on the map as they type.
+			// Typing coordinates or a waypoint's name: Enter goes there and Esc puts the box away, Up and
+			// Down pick among the waypoints offered and Tab writes the one picked into the box. The rest
+			// are the box's, or C, Space and the player's own keys would act on the map as they type.
 			if (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER) {
-				this.goTo(this.goBox.getValue());
+				Waypoint picked = this.goSuggestions.selected();
+				if (picked != null) {
+					this.goToWaypoint(picked);
+				} else {
+					this.goTo(this.goBox.getValue());
+				}
+				return true;
+			}
+			if (key == InputConstants.KEY_UP || key == InputConstants.KEY_DOWN) {
+				this.goSuggestions.move(key == InputConstants.KEY_UP ? -1 : 1);
+				return true;
+			}
+			if (key == InputConstants.KEY_TAB) {
+				// Tab would otherwise take the keys to the next button.
+				Waypoint picked = this.goSuggestions.selected();
+				if (picked != null) {
+					this.goTabbed = picked;
+					this.goBox.setValue(picked.shownName());
+				}
 				return true;
 			}
 			if (key == InputConstants.KEY_ESCAPE) {
@@ -1534,6 +1615,7 @@ public final class MapScreen extends Screen {
 		}
 		this.goOpen = true;
 		this.goProblem = null;
+		this.goTabbed = null;
 		this.goBox.setValue("");
 		this.goBox.visible = true;
 		this.setFocused(this.goBox);
@@ -1542,6 +1624,8 @@ public final class MapScreen extends Screen {
 	private void closeGo() {
 		this.goOpen = false;
 		this.goProblem = null;
+		this.goTabbed = null;
+		this.goSuggestions.clear();
 		this.goBox.visible = false;
 		if (this.getFocused() == this.goBox) {
 			// Keys go back to the map.
@@ -1562,6 +1646,33 @@ public final class MapScreen extends Screen {
 			this.goProblem = Component.translatable("diorama.map.go_to.unread");
 			return false;
 		}
+		return this.goTo(place);
+	}
+
+	/**
+	 * Moves the view to a waypoint the box offered and marks it as a typed place is marked, its
+	 * height known. It's one with a pin on the map shown, so the map stays. Public for tests.
+	 */
+	public void goToWaypoint(Waypoint waypoint) {
+		this.goTo(new MapCoordinates.Place(waypoint.x, waypoint.y, waypoint.z, null));
+	}
+
+	/**
+	 * Lists the waypoints the box's text names, unless it's coordinates: those are the place to go,
+	 * whatever a waypoint is called, unless Tab wrote that waypoint's name there. The ones with a pin
+	 * on the map shown, from {@link WaypointStore#shownIn}.
+	 */
+	private void suggestWaypoints() {
+		WaypointStore store = WaypointStore.get();
+		String text = this.goBox.getValue();
+		if (!this.goOpen || store == null || this.minecraft.level == null || this.goTabbed == null && MapCoordinates.parse(text) != null) {
+			this.goSuggestions.clear();
+			return;
+		}
+		this.goSuggestions.update(text, store.shownIn(this.dimension()), this.goTabbed);
+	}
+
+	private boolean goTo(MapCoordinates.Place place) {
 		String dimension = place.dimension();
 		if (dimension != null && !dimension.equals(this.dimension())) {
 			if (this.minecraft.level == null || !this.dimensions().contains(dimension)) {
@@ -1996,7 +2107,8 @@ public final class MapScreen extends Screen {
 		if (y < BAR || y >= this.height - BOTTOM_BAR) {
 			return true;
 		}
-		return this.onButton(x, y) || this.layer != TileKey.SURFACE && this.gauge.contains(x, y) || this.draw.onControls(x, y);
+		return this.onButton(x, y) || this.layer != TileKey.SURFACE && this.gauge.contains(x, y) || this.draw.onControls(x, y)
+			|| this.goOpen && this.goSuggestions.contains(x, y);
 	}
 
 	/** Whether a point is on a shown button, whether or not it can be pressed right now. */
@@ -2335,6 +2447,21 @@ public final class MapScreen extends Screen {
 	/** For tests: what the box last couldn't act on, as said above it. */
 	public @Nullable String goProblem() {
 		return this.goProblem == null ? null : this.goProblem.getString();
+	}
+
+	/** For tests: the waypoints the box offers, by the name each row shows, top first. */
+	public List<String> goSuggestions() {
+		return this.goOpen ? this.goSuggestions.names() : List.of();
+	}
+
+	/** For tests: how many waypoints the box found, listed or scrolled out of sight. */
+	public int goFound() {
+		return this.goOpen ? this.goSuggestions.count() : 0;
+	}
+
+	/** For tests: the middle of the {@code row}th waypoint the box offers, in GUI coordinates. */
+	public float[] goSuggestionCentre(int row) {
+		return this.goSuggestions.centreOf(row);
 	}
 
 	/** For tests: the mark's block, and 1 if its height is the place's own, 0 for a guess; null with no mark. */
