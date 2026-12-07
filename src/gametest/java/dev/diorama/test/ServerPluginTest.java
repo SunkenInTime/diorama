@@ -68,6 +68,9 @@ final class ServerPluginTest {
 			context.waitFor(mc -> MapSession.get() != null && MapSession.get().map().chunkCount() > 100, 2400);
 			server.command("op " + me);
 			server.command("time set noon");
+			// No mob under the mouse when the test reads the map's tooltip over the ground.
+			server.command("difficulty peaceful");
+			server.command("kill @e[type=!minecraft:player]");
 			BlockPos at = context.computeOnClient(mc -> mc.player.blockPosition());
 			int x = at.getX();
 			int z = at.getZ();
