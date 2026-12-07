@@ -4611,6 +4611,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 			others.put("[name:\"Portal [x:1,z:2]\", x:120, y:64, z:-340, dim:minecraft:the_nether]", new WaypointShare.Shared("Portal [x:1,z:2]", "", 120, 64, -340, null, "minecraft:the_nether"));
 			others.put("[x:120, y:64, z:-340]", new WaypointShare.Shared(unnamed, "", 120, 64, -340, null, null));
 			others.put("[name:'Twas the Mine, x:5, y:64, z:6, dim:minecraft:overworld]", new WaypointShare.Shared("'Twas the Mine", "", 5, 64, 6, null, "minecraft:overworld"));
+			others.put("[name:\"The\" Mine, x:5, y:64, z:6, dim:minecraft:overworld]", new WaypointShare.Shared("\"The\" Mine", "", 5, 64, 6, null, "minecraft:overworld"));
 			others.put("Base: 120 64 -340 (icon:castle)", new WaypointShare.Shared("Base", "", 120, 64, -340, null, "minecraft:overworld"));
 			others.put("[x:1, y:2, z:3, dim:the_end]", new WaypointShare.Shared(unnamed, "", 1, 2, 3, null, "minecraft:the_end"));
 			others.put("[Server] [name:Mine: east\uFE50 2, x:5, y:-30, z:6, dim:minecraft:overworld, world:, icon:pickaxe, color:#00ff00]",
@@ -4627,7 +4628,8 @@ public class DioramaClientTest implements FabricClientGameTest {
 			}
 			for (String bad : new String[] {
 				"[Server] restarting in 5", "[x:1, y:2]", "[x:1, x:2, z:3]", "[name:\"Base, x:1, z:2]", "[x:1, z:40000000]", "[x:one, z:2]",
-				"[x:1, z:2, dim:Bad Place]", "Base: 120 64 -340", "Base: 120 64 -340 ()", "Base: 120 64 -340 (soon)", "Chunk bounds: 120 64 -340 128 (nether)"
+				"[x:1, z:2, dim:Bad Place]", "Base: 120 64 -340", "Base: 120 64 -340 ()", "Base: 120 64 -340 (soon)", "Chunk bounds: 120 64 -340 128 (nether)",
+				"Chunk bounds: 120          64 -340 128 (nether)"
 			}) {
 				if (WaypointShare.parse(bad).isPresent()) {
 					throw new AssertionError("Accepted " + bad);

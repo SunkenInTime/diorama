@@ -59,11 +59,11 @@ public final class WaypointShare {
 	/**
 	 * Charted's line: a name and ": " if there is one, x, y if there is one, z, and in brackets the
 	 * dimension (nothing for the Overworld), the colour, and an icon, at least one of them. Its x is
-	 * no number's second half and comes after no other number, so a longer run of numbers isn't
-	 * read from the middle.
+	 * no number's second half, and no number comes just before it with only spaces and commas
+	 * between, so a longer run of numbers isn't read from the middle.
 	 */
 	private static final Pattern CHARTED = Pattern.compile(
-		"(?:([^:<>\\[\\]()\\n]{1,40}?):\\s+)?(?<![\\w.-])(?<!\\d[\\s,]{1,8})(-?\\d{1,9})\\s+(?:(-?\\d{1,5})\\s+)?(-?\\d{1,9})\\s+"
+		"(?:([^:<>\\[\\]()\\n]{1,40}?):\\s+)?(?<![\\w.-])(?<!\\d[\\s,]{1,32})(-?\\d{1,9})\\s+(?:(-?\\d{1,5})\\s+)?(-?\\d{1,9})\\s+"
 			+ "\\(((?!icon:)(?:overworld|nether|end|[a-z0-9_.-]+:[a-z0-9_./-]+))?(?:,\\s*)?(?:#([0-9a-f]{6}))?((?:,\\s*)?icon:[a-z0-9_.:/-]{1,128})?\\)",
 		Pattern.CASE_INSENSITIVE
 	);
@@ -212,7 +212,7 @@ public final class WaypointShare {
 	 * The line that opens with the bracket at {@code open}: {@code key:value} pairs split by commas,
 	 * then the closing bracket. x and z, and any of y, the name, the dimension and the colour. A name
 	 * in double quotes (JourneyMap's) can hold anything but the quote; one out of quotes
-	 * (VoxelMap's) runs to the next comma, and has VoxelMap's look-alikes for its commas and brackets
+	 * (VoxelMap's, which may start with a quote of its own) runs to the next comma, and has VoxelMap's look-alikes for its commas and brackets
 	 * put back. Keys only VoxelMap reads (its world, icon, and others) are passed over; a key twice,
 	 * or anything that isn't a pair, isn't a waypoint.
 	 */
@@ -229,11 +229,8 @@ public final class WaypointShare {
 			String name = key.group(1).toLowerCase(Locale.ROOT);
 			at = key.end();
 			String value;
-			if (name.equals("name") && at < end && text.charAt(at) == '"') {
-				int close = text.indexOf('"', at + 1);
-				if (close < 0 || close >= end) {
-					return null;
-				}
+			int close = name.equals("name") && at < end && text.charAt(at) == '"' ? quoteEnd(text, at, end) : -1;
+			if (close >= 0) {
 				value = text.substring(at + 1, close);
 				at = close + 1;
 			} else {
@@ -278,6 +275,22 @@ public final class WaypointShare {
 		Integer color = colour.matches() ? Integer.valueOf(Integer.parseInt(colour.group(1), 16)) : null;
 		Shared shared = sharedAt(values.get("name"), Integer.parseInt(x), y == null ? null : Integer.parseInt(y), Integer.parseInt(z), color, dimension);
 		return shared == null ? null : new Found(shared, open, at, false);
+	}
+
+	/**
+	 * Where the quote that opens at {@code open} closes, if it closes before {@code end} with only
+	 * spaces between it and the next comma or the closing bracket; -1 if not.
+	 */
+	private static int quoteEnd(String text, int open, int end) {
+		int close = text.indexOf('"', open + 1);
+		if (close < 0 || close >= end) {
+			return -1;
+		}
+		int after = close + 1;
+		while (after < end && Character.isWhitespace(text.charAt(after))) {
+			after++;
+		}
+		return after < end && (text.charAt(after) == ',' || text.charAt(after) == ']') ? close : -1;
 	}
 
 	/** The first of Charted's lines. */
