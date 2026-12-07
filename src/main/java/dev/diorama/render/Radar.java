@@ -187,8 +187,10 @@ public final class Radar {
 		double selfY = viewer.getPosition(partialTick).y;
 		Settings settings = Settings.get();
 		float margin = 12;
-		// Held, the player list key (Tab) names everything on the minimap, as it brings out names and
-		// icons on Xaero's: a dot or a face the player doesn't know says what it is without opening the map.
+		// Held, the player list key (Tab) names what's set to Player list on the minimap, as it brings out
+		// names and icons on Xaero's: a dot or a face the player doesn't know says what it is without
+		// opening the map. Mobs start at Player list and players at Fullscreen map, which names them on Tab
+		// too; a category set to Never isn't named (#515).
 		boolean listing = !fullscreen && mc.options.keyPlayerList.isDown();
 		for (Entity entity : Iterables.concat(level.entitiesForRendering(), TrackedPlayers.unloaded(level))) {
 			// The one the map follows is the arrow in its middle.
@@ -218,8 +220,7 @@ public final class Radar {
 				continue;
 			}
 			int percent = category.iconScale() == RadarCategories.SAME_SIZE ? settings.radarIconScale : category.iconScale();
-			Settings.NameTags names = category.hasNames() ? category.names() : Settings.NameTags.NEVER;
-			boolean named = names == Settings.NameTags.ALWAYS || names == Settings.NameTags.FULLSCREEN && fullscreen || listing && category.hasNames();
+			boolean named = category.hasNames() && category.names().shows(fullscreen, listing);
 			blips.add(new Blip(entity, kind, x, y, pos.y - selfY, size(kind, percent / 100.0F, view.zoom(), fullscreen), named));
 		}
 		blips.sort(Comparator.comparingInt(b -> b.kind().ordinal()));

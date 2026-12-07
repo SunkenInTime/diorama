@@ -4606,6 +4606,38 @@ public class DioramaClientTest implements FabricClientGameTest {
 					throw new AssertionError("Accepted " + bad);
 				}
 			}
+			// The lines other maps mods share, with what each may leave out.
+			String unnamed = net.minecraft.network.chat.Component.translatable("diorama.menu.shared_location").getString();
+			java.util.Map<String, WaypointShare.Shared> others = new java.util.LinkedHashMap<>();
+			others.put("<Alex> [name:\"Base, east\", x:120, y:64, z:-340, dim:minecraft:the_nether]", new WaypointShare.Shared("Base, east", "", 120, 64, -340, null, "minecraft:the_nether"));
+			others.put("[name:\"Base\", x:120, z:-340]", new WaypointShare.Shared("Base", "", 120, null, -340, null, null));
+			others.put("[name:\"Portal [x:1,z:2]\", x:120, y:64, z:-340, dim:minecraft:the_nether]", new WaypointShare.Shared("Portal [x:1,z:2]", "", 120, 64, -340, null, "minecraft:the_nether"));
+			others.put("[x:120, y:64, z:-340]", new WaypointShare.Shared(unnamed, "", 120, 64, -340, null, null));
+			others.put("[name:'Twas the Mine, x:5, y:64, z:6, dim:minecraft:overworld]", new WaypointShare.Shared("'Twas the Mine", "", 5, 64, 6, null, "minecraft:overworld"));
+			others.put("[name:\"The\" Mine, x:5, y:64, z:6, dim:minecraft:overworld]", new WaypointShare.Shared("\"The\" Mine", "", 5, 64, 6, null, "minecraft:overworld"));
+			others.put("Base: 120 64 -340 (icon:castle)", new WaypointShare.Shared("Base", "", 120, 64, -340, null, "minecraft:overworld"));
+			others.put("[x:1, y:2, z:3, dim:the_end]", new WaypointShare.Shared(unnamed, "", 1, 2, 3, null, "minecraft:the_end"));
+			others.put("[Server] [name:Mine: east\uFE50 2, x:5, y:-30, z:6, dim:minecraft:overworld, world:, icon:pickaxe, color:#00ff00]",
+				new WaypointShare.Shared("Mine: east, 2", "", 5, -30, 6, 0x00FF00, "minecraft:overworld"));
+			others.put("[name:Camp, x:5, y:64, z:6, dimensions:minecraft:the_nether#minecraft:overworld]", new WaypointShare.Shared("Camp", "", 5, 64, 6, null, "minecraft:the_nether"));
+			others.put("<Alex> Base: 120 64 -340 (nether, #d24c4c)", new WaypointShare.Shared("Base", "", 120, 64, -340, 0xD24C4C, "minecraft:the_nether"));
+			others.put("<Alex> 120 -340 (#D24C4C)", new WaypointShare.Shared(unnamed, "", 120, null, -340, 0xD24C4C, "minecraft:overworld"));
+			others.put("Tower: 7 8 9 (twilightforest:twilight_forest, icon:castle)", new WaypointShare.Shared("Tower", "", 7, 8, 9, null, "twilightforest:twilight_forest"));
+			for (java.util.Map.Entry<String, WaypointShare.Shared> other : others.entrySet()) {
+				WaypointShare.Shared read = WaypointShare.parse(other.getKey()).orElseThrow(() -> new AssertionError("Couldn't read " + other.getKey()));
+				if (!read.equals(other.getValue())) {
+					throw new AssertionError(other.getKey() + " was read as " + read);
+				}
+			}
+			for (String bad : new String[] {
+				"[Server] restarting in 5", "[x:1, y:2]", "[x:1, x:2, z:3]", "[name:\"Base, x:1, z:2]", "[x:1, z:40000000]", "[x:one, z:2]",
+				"[x:1, z:2, dim:Bad Place]", "Base: 120 64 -340", "Base: 120 64 -340 ()", "Base: 120 64 -340 (soon)", "Chunk bounds: 120 64 -340 128 (nether)",
+				"Chunk bounds: 120          64 -340 128 (nether)"
+			}) {
+				if (WaypointShare.parse(bad).isPresent()) {
+					throw new AssertionError("Accepted " + bad);
+				}
+			}
 		});
 
 		// A share with a number out of range arrives: nothing breaks, the player stays connected.
@@ -4613,63 +4645,27 @@ public class DioramaClientTest implements FabricClientGameTest {
 		context.waitTicks(10);
 		assertConnected(context, "a share with an out-of-range number");
 
-		// Someone else's share arrives: its line gets an [Add] link.
+		// Other players' shares arrive, in Xaero's format and in the ones JourneyMap, VoxelMap and
+		// Charted send, each as that mod writes it: every line gets an [Add] link. JourneyMap's comes
+		// as a server without signed chat passes a player's line on, VoxelMap's as the player says it
+		// in signed chat, Charted's as /say.
 		world.getServer().runCommand("tellraw @a \"xaero-waypoint:Old Mine:oM:120:40:-80:6:false:0:Internal-overworld-waypoints\"");
-		context.waitTicks(10);
-		context.takeScreenshot("waypoints-07-shared-in-chat");
-		// Take the command from the [Add] link on the line chat actually received, and run it the
-		// way a chat click does: from the open chat screen, which Minecraft puts back after
-		// running the command. The malformed share's line has no link.
+		world.getServer().runCommand("tellraw @a {\"translate\":\"chat.type.text\",\"with\":[\"Alex\",\"[name:\\\"Nether Fort\\\", x:-56, y:70, z:212, dim:minecraft:the_nether]\"]}");
+		context.runOnClient(mc -> mc.player.connection.sendChat("[name:Witch Hut, x:812, y:64, z:-1290, dim:minecraft:overworld, icon:skull]"));
+		world.getServer().runCommand("say End City: 1200 80 -640 (end, #d24c4c)");
+		context.waitTicks(20);
 		//? if >=1.21.9 {
 		context.setScreen(() -> new net.minecraft.client.gui.screens.ChatScreen("", false));
 		//?} else {
 		/*context.setScreen(() -> new net.minecraft.client.gui.screens.ChatScreen(""));
 		*///?}
 		context.waitTicks(2);
-		context.runOnClient(mc -> {
-			String command = null;
-			for (net.minecraft.client.multiplayer.chat.GuiMessage message : chatMessages(mc)) {
-				String text = message.content().getString();
-				String link = linkIn(message.content());
-				if (text.contains("2147483648") && link != null) {
-					throw new AssertionError("The malformed share got a link: " + text);
-				}
-				if (text.contains("xaero-waypoint:Old Mine:")) {
-					command = link;
-					// One link: the line gets it as it arrives, and chat must not add a second.
-					String add = net.minecraft.network.chat.Component.translatable("diorama.share.add").getString();
-					if (text.indexOf(add) != text.lastIndexOf(add)) {
-						throw new AssertionError("The shared line has more than one [Add] link: " + text);
-					}
-				}
-			}
-			if (command == null) {
-				throw new AssertionError("The shared line in chat has no [Add] link");
-			}
-			//? if >=1.21.6 {
-			mc.player.connection.sendUnattendedCommand(net.minecraft.commands.Commands.trimOptionalPrefix(command), mc.gui.screen());
-			//?} else {
-			/*// What a chat click ran before 1.21.6.
-			mc.player.connection.sendUnsignedCommand(command.startsWith("/") ? command.substring(1) : command);
-			*///?}
-		});
-		context.waitFor(mc -> mc.gui.screen() instanceof WaypointEditScreen, 100);
-		context.waitTicks(2);
-		context.runOnClient(mc -> {
-			// What the editor shows: name, initials, x, y, z, and the colour as hex.
-			java.util.List<String> shown = new java.util.ArrayList<>();
-			for (var child : mc.gui.screen().children()) {
-				if (child instanceof net.minecraft.client.gui.components.EditBox box) {
-					shown.add(box.getValue());
-				}
-			}
-			String hex = dev.diorama.waypoint.WaypointColours.hex(((WaypointEditScreen) mc.gui.screen()).waypoint().color);
-			if (!shown.equals(java.util.List.of("Old Mine", "oM", "120", "40", "-80", hex))) {
-				throw new AssertionError("The editor shows " + shown);
-			}
-		});
-		context.takeScreenshot("waypoints-08-add-shared");
-		context.setScreen(() -> null);
+		context.takeScreenshot("waypoints-07-shared-in-chat");
+		// Xaero's gold is the palette's nearest, #FFC53D; Charted's colour is kept as it is, off the palette.
+		addFromChat(context, "xaero-waypoint:Old Mine:", java.util.List.of("Old Mine", "oM", "120", "40", "-80"), "#FFC53D", "minecraft:overworld", "waypoints-08-add-shared");
+		addFromChat(context, "[name:\"Nether Fort\"", java.util.List.of("Nether Fort", "-56", "70", "212"), null, "minecraft:the_nether", "waypoints-08a-add-journeymap");
+		addFromChat(context, "[name:Witch Hut,", java.util.List.of("Witch Hut", "812", "64", "-1290"), null, "minecraft:overworld", "waypoints-08b-add-voxelmap");
+		addFromChat(context, "End City: 1200", java.util.List.of("End City", "1200", "80", "-640"), "#D24C4C", "minecraft:the_end", "waypoints-08c-add-charted");
 
 		// Teleport from an existing waypoint's editor, after changing its x in the editor: the
 		// player goes where the editor says.
@@ -6340,6 +6336,71 @@ public class DioramaClientTest implements FabricClientGameTest {
 		}
 	}
 
+	/**
+	 * Takes the command from the [Add] link on the chat line that contains {@code line}, runs it the
+	 * way a chat click does (from the open chat screen, which Minecraft puts back after running the
+	 * command), and checks what the waypoint editor shows: the name, then x, y and z (with the
+	 * initials between, when there are five), the colour when one is given, and the dimension. A
+	 * malformed share's line has no link, and a line never gets two.
+	 */
+	private static void addFromChat(ClientGameTestContext context, String line, java.util.List<String> expected, @Nullable String colour, String dimension, String picture) {
+		//? if >=1.21.9 {
+		context.setScreen(() -> new net.minecraft.client.gui.screens.ChatScreen("", false));
+		//?} else {
+		/*context.setScreen(() -> new net.minecraft.client.gui.screens.ChatScreen(""));
+		*///?}
+		context.waitTicks(2);
+		context.runOnClient(mc -> {
+			String command = null;
+			String add = net.minecraft.network.chat.Component.translatable("diorama.share.add").getString();
+			for (net.minecraft.client.multiplayer.chat.GuiMessage message : chatMessages(mc)) {
+				String text = message.content().getString();
+				String link = linkIn(message.content());
+				if (text.contains("2147483648") && link != null) {
+					throw new AssertionError("The malformed share got a link: " + text);
+				}
+				if (text.contains(line)) {
+					command = link;
+					// One link: the line gets it as it arrives, and chat must not add a second.
+					if (text.indexOf(add) != text.lastIndexOf(add)) {
+						throw new AssertionError("The shared line has more than one [Add] link: " + text);
+					}
+				}
+			}
+			if (command == null) {
+				throw new AssertionError("The shared line with " + line + " in chat has no [Add] link");
+			}
+			//? if >=1.21.6 {
+			mc.player.connection.sendUnattendedCommand(net.minecraft.commands.Commands.trimOptionalPrefix(command), mc.gui.screen());
+			//?} else {
+			/*// What a chat click ran before 1.21.6.
+			mc.player.connection.sendUnsignedCommand(command.startsWith("/") ? command.substring(1) : command);
+			*///?}
+		});
+		context.waitFor(mc -> mc.gui.screen() instanceof WaypointEditScreen, 100);
+		context.waitTicks(2);
+		context.runOnClient(mc -> {
+			// What the editor shows: name, initials, x, y, z, and the colour as hex.
+			java.util.List<String> shown = new java.util.ArrayList<>();
+			for (var child : mc.gui.screen().children()) {
+				if (child instanceof net.minecraft.client.gui.components.EditBox box) {
+					shown.add(box.getValue());
+				}
+			}
+			Waypoint waypoint = ((WaypointEditScreen) mc.gui.screen()).waypoint();
+			String hex = dev.diorama.waypoint.WaypointColours.hex(waypoint.color);
+			java.util.List<String> read = shown.size() < 6 ? shown : expected.size() == 5 ? shown.subList(0, 5)
+				: java.util.List.of(shown.get(0), shown.get(2), shown.get(3), shown.get(4));
+			if (!read.equals(expected) || shown.size() < 6 || !shown.get(5).equals(hex) || (colour != null && !hex.equals(colour))
+				|| !dimension.equals(waypoint.dimension)) {
+				throw new AssertionError("The editor for " + line + " shows " + shown + " in " + waypoint.dimension + ", not " + expected
+					+ (colour == null ? "" : " " + colour) + " in " + dimension);
+			}
+		});
+		context.takeScreenshot(picture);
+		context.setScreen(() -> null);
+	}
+
 	/** The command a line's click-to-run link carries, or null. */
 	static @Nullable String linkIn(net.minecraft.network.chat.Component line) {
 		String[] command = new String[1];
@@ -7025,7 +7086,7 @@ public class DioramaClientTest implements FabricClientGameTest {
 				if (!moved.gpuBaking) {
 					throw new AssertionError("A settings file from before the default changed kept GPU baking off");
 				}
-				if (!java.nio.file.Files.readString(file).contains("\"defaultsMoved\": 1")) {
+				if (!java.nio.file.Files.readString(file).matches("(?s).*\"defaultsMoved\": [1-9].*")) {
 					throw new AssertionError("Moving a settings file didn't save it");
 				}
 				moved.gpuBaking = false;

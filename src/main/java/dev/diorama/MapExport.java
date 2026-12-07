@@ -31,6 +31,9 @@ public final class MapExport {
 
 	private final Path file;
 	private volatile double progress;
+	/** What chat is told once it's done, saved or not; null until then. */
+	private volatile @Nullable Component outcome;
+	private volatile boolean failed;
 
 	private MapExport(Path file) {
 		this.file = file;
@@ -46,17 +49,27 @@ public final class MapExport {
 		return this.progress;
 	}
 
+	/** What chat is told once it's done: where it was saved, or why it wasn't. Null until then. */
+	public @Nullable Component outcome() {
+		return this.outcome;
+	}
+
+	/** Whether it ended without an image. */
+	public boolean failed() {
+		return this.failed;
+	}
+
 	/**
 	 * Starts saving {@code area} of the saved sky view with the map's fog over unexplored
 	 * ground, or its smoke when {@code smoke} (the sky view under a roof), and {@code drawings} over
-	 * it. False if an export is already running.
+	 * it. Null if an export is already running.
 	 */
-	public static boolean start(TileStore store, ImageExport.Area area, boolean smoke, List<Drawing> drawings) {
+	public static @Nullable MapExport start(TileStore store, ImageExport.Area area, boolean smoke, List<Drawing> drawings) {
 		return start(store, area, smoke, 0, drawings);
 	}
 
 	/** The same, the ground drawn {@code night} into the night (0..1) as the map draws it. */
-	public static boolean start(TileStore store, ImageExport.Area area, boolean smoke, float night, List<Drawing> drawings) {
+	public static @Nullable MapExport start(TileStore store, ImageExport.Area area, boolean smoke, float night, List<Drawing> drawings) {
 		return start(() -> {
 			store.catchUp();
 			return ImageExport.Tiles.of(store);
@@ -65,16 +78,13 @@ public final class MapExport {
 
 	/**
 	 * Starts saving {@code area} of the cave slice cut at {@code layer}, drawn from the chunks the
-	 * map holds, as the map draws it, with the dark the map has around it. False if an export is
+	 * map holds, as the map draws it, with the dark the map has around it. Null if an export is
 	 * already running, or the map can't draw yet.
 	 */
-	public static boolean startCave(MapLevel level, int layer, ImageExport.Area area, List<Drawing> drawings) {
+	public static @Nullable MapExport startCave(MapLevel level, int layer, ImageExport.Area area, List<Drawing> drawings) {
 		BlockLooks looks = BlockLooks.get();
-		if (looks == null) {
-			return false;
-		}
-		if (running != null) {
-			return false;
+		if (looks == null || running != null) {
+			return null;
 		}
 		// Made here, on the render thread: the slice as it is now.
 		CaveSliceTiles tiles = new CaveSliceTiles(level, layer, looks);
@@ -86,9 +96,9 @@ public final class MapExport {
 		ImageExport.Tiles open() throws InterruptedException;
 	}
 
-	private static synchronized boolean start(Source source, ImageExport.Area area, ExportFog.Look look, float night, List<Drawing> drawings) {
+	private static synchronized @Nullable MapExport start(Source source, ImageExport.Area area, ExportFog.Look look, float night, List<Drawing> drawings) {
 		if (running != null) {
-			return false;
+			return null;
 		}
 		Minecraft mc = Minecraft.getInstance();
 		Path folder = mc.gameDirectory.toPath().resolve("screenshots");
@@ -116,7 +126,7 @@ public final class MapExport {
 		thread.setDaemon(true);
 		thread.setPriority(Thread.MIN_PRIORITY + 1);
 		thread.start();
-		return true;
+		return export;
 	}
 
 	private void run(Source source, ImageExport.Area area, ExportFog.Look look, float night, List<Drawing> drawings, Set<String> fontOptions) {
@@ -137,9 +147,12 @@ public final class MapExport {
 				.withStyle(ChatFormatting.UNDERLINE)
 				.withStyle(style -> style.withClickEvent(new ClickEvent.OpenFile(absolute.toString())));
 			message = Component.translatable("diorama.export.done", link);
+			this.outcome = message;
 		} catch (Exception e) {
 			Diorama.LOGGER.error("Couldn't export the map to {}", this.file, e);
 			message = Component.translatable("diorama.export.failed", String.valueOf(e.getMessage()));
+			this.failed = true;
+			this.outcome = message;
 		} finally {
 			// Whatever happened, the next export may start.
 			running = null;

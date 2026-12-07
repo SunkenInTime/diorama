@@ -97,7 +97,7 @@ public final class RadarCategoriesScreen extends Screen {
 		if (entry.iconScale() != RadarCategories.SAME_SIZE) {
 			parts.add(Component.literal(entry.iconScale() + "%"));
 		}
-		if (entry.hasNames() && entry.names() != Settings.NameTags.NEVER) {
+		if (entry.hasNames() && entry.names().shows(true, false)) {
 			parts.add(Component.translatable("diorama.radar_categories.names_shown"));
 		}
 		if (entry.range() != entry.usualRange()) {

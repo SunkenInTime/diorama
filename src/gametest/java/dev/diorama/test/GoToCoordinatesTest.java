@@ -5,6 +5,9 @@ import dev.diorama.MapCoordinates;
 import dev.diorama.MapScreen;
 import dev.diorama.Projection;
 import dev.diorama.bake.TileKey;
+import dev.diorama.waypoint.Waypoint;
+import dev.diorama.waypoint.WaypointStore;
+import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.core.BlockPos;
@@ -14,7 +17,8 @@ import net.minecraft.core.BlockPos;
  * coordinates typed or pasted, Enter. The view lands on the place, on mapped ground with the very
  * block in the middle of the screen though the text gave no height, and on land the map has never
  * seen. Text with no place in it says so and moves nothing, and while the box is open the map's
- * keys are letters.
+ * keys are letters. A waypoint's name lists the waypoints on the map with it in theirs, and the
+ * view goes to the one picked with the keys or the mouse (#511).
  */
 final class GoToCoordinatesTest {
 	/** The flag for Ctrl held with a key: SDL's left Ctrl from 26.3, GLFW's before. */
@@ -26,6 +30,10 @@ final class GoToCoordinatesTest {
 	/*private static final int CONTROL = 2;
 	private static final int V_LETTER = 0;
 	*///?}
+
+	/** {@code DIORAMA_GIF=1}: frames of a waypoint's name typed and picked, for a GIF. */
+	private static final boolean GIF = "1".equals(System.getenv("DIORAMA_GIF"));
+	private static int frames;
 
 	private GoToCoordinatesTest() {
 	}
@@ -129,7 +137,7 @@ final class GoToCoordinatesTest {
 			MapScreen map = (MapScreen) mc.gui.screen();
 			return map.goBox().visible ? map.goProblem() : "box closed";
 		});
-		if (problem == null || !problem.startsWith("No coordinates")) {
+		if (problem == null || !problem.startsWith("Nothing found")) {
 			throw new AssertionError("Enter on text without coordinates: " + problem);
 		}
 		// The map's keys are letters while the box is open: C doesn't switch to caves, Space doesn't recenter.
@@ -179,7 +187,138 @@ final class GoToCoordinatesTest {
 		if (mark == null || mark[0] != 300) {
 			throw new AssertionError("The mark was gone after opening Settings over the map and coming back");
 		}
+
+		waypointNames(context, px, py, pz);
 		context.setScreen(() -> null);
+	}
+
+	/**
+	 * A waypoint's name typed in: the box lists the waypoints on this map with it in their name, the
+	 * name starting with it first, and Down, Enter, a click and Tab go to one. Each letter typed picks
+	 * the best match again. Another dimension's waypoint isn't offered, and coordinates are never
+	 * taken for a name.
+	 */
+	private static void waypointNames(ClientGameTestContext context, int px, int py, int pz) {
+		List<Waypoint> made = context.computeOnClient(mc -> {
+			WaypointStore store = WaypointStore.get();
+			String here = ((MapScreen) mc.gui.screen()).dimension();
+			List<Waypoint> out = List.of(
+				new Waypoint("Back Base", px + 9, py, pz + 9, here, Waypoint.PALETTE[2]),
+				new Waypoint("Base Camp", px - 8, py, pz + 6, here, Waypoint.PALETTE[4]),
+				new Waypoint("Nether Base", 10, 70, 10, "minecraft:the_nether", Waypoint.PALETTE[0]),
+				// A name that reads as coordinates.
+				new Waypoint("120 64", px + 5, py, pz - 9, here, Waypoint.PALETTE[5]));
+			out.forEach(store::add);
+			return out;
+		});
+		try {
+			// Back over the player, where the map is drawn.
+			context.getInput().pressKey(InputConstants.KEY_SPACE);
+			DioramaClientTest.settle(context, 10);
+			context.getInput().setCursorPos(0, 0);
+			frame(context, 3);
+			clickGoButton(context);
+			context.getInput().setCursorPos(0, 0);
+			frame(context, 2);
+			for (char letter : "base".toCharArray()) {
+				context.getInput().typeChars(String.valueOf(letter));
+				frame(context, 2);
+			}
+			context.waitTicks(3);
+			context.takeScreenshot("go-to-09-waypoint-names");
+			List<String> offered = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestions());
+			if (!offered.equals(List.of("Base Camp", "Back Base"))) {
+				throw new AssertionError("Typing base offered " + offered + ", not Base Camp then Back Base");
+			}
+			context.getInput().pressKey(InputConstants.KEY_DOWN);
+			frame(context, 3);
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(0), "Down and Enter after typing base");
+			frame(context, 6);
+			context.getInput().setCursorPos(0, 0);
+			DioramaClientTest.settle(context, 10);
+			context.takeScreenshot("go-to-10-at-waypoint");
+
+			// Back Base is the best match for b and ba, Base Camp for bas: Enter goes to the best for the whole text.
+			clickGoButton(context);
+			for (char letter : "base".toCharArray()) {
+				context.getInput().typeChars(String.valueOf(letter));
+				context.waitTicks(1);
+			}
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(1), "Enter after typing base letter by letter");
+
+			// A click on the row.
+			clickGoButton(context);
+			context.getInput().typeChars("camp");
+			context.waitTicks(3);
+			float[] row = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestionCentre(0));
+			DioramaClientTest.clickAtGui(context, row[0], row[1]);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(1), "Clicking Base Camp in the list");
+
+			// Tab writes the name in the box, which keeps the keys, and Enter goes there.
+			clickGoButton(context);
+			context.getInput().typeChars("bac");
+			context.getInput().pressKey(InputConstants.KEY_TAB);
+			context.waitTicks(2);
+			context.runOnClient(mc -> {
+				MapScreen map = (MapScreen) mc.gui.screen();
+				if (!map.goBox().getValue().equals("Back Base") || map.getFocused() != map.goBox()) {
+					throw new AssertionError("Tab after bac left the box with " + map.goBox().getValue() + ", focused " + (map.getFocused() == map.goBox()));
+				}
+			});
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(0), "Tab and Enter after typing bac");
+
+			// Coordinates are the place, whatever a waypoint is called: nothing is offered for them, and
+			// Enter goes to X 120, Z 64, not to the waypoint called that.
+			clickGoButton(context);
+			context.getInput().typeChars("120 64");
+			context.waitTicks(2);
+			List<String> forNumbers = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestions());
+			if (!forNumbers.isEmpty()) {
+				throw new AssertionError("Coordinates offered waypoints: " + forNumbers);
+			}
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			int[] typed = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goMark());
+			if (typed == null || typed[0] != 120 || typed[2] != 64) {
+				throw new AssertionError("120 64 typed went to " + java.util.Arrays.toString(typed) + ", not X 120, Z 64");
+			}
+			// That waypoint picked with Tab is the waypoint, though the box then says 120 64.
+			clickGoButton(context);
+			context.getInput().typeChars("120");
+			context.getInput().pressKey(InputConstants.KEY_TAB);
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(3), "Tab and Enter on the waypoint called 120 64");
+		} finally {
+			context.runOnClient(mc -> made.forEach(WaypointStore.get()::remove));
+		}
+	}
+
+	/** Under {@link #GIF}, {@code count} frames a few ticks apart. */
+	private static void frame(ClientGameTestContext context, int count) {
+		for (int i = 0; GIF && i < count; i++) {
+			context.waitTicks(3);
+			context.takeScreenshot(String.format("go-to-gif-%02d", frames++));
+		}
+	}
+
+	/** The view went to the waypoint, marked with its own height, and the box is put away. */
+	private static void expectWaypoint(ClientGameTestContext context, Waypoint waypoint, String when) {
+		int[] mark = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goMark());
+		if (mark == null || mark[0] != waypoint.x || mark[1] != waypoint.y || mark[2] != waypoint.z || mark[3] != 1) {
+			throw new AssertionError(when + " marked " + java.util.Arrays.toString(mark) + ", not " + waypoint.name + " at " + waypoint.x + ", " + waypoint.y + ", " + waypoint.z);
+		}
+		expectCentre(context, waypoint.x, waypoint.y, waypoint.z, when);
+		if (context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goBox().visible)) {
+			throw new AssertionError(when + " left the box open");
+		}
 	}
 
 	private static void clickGoButton(ClientGameTestContext context) {
@@ -234,6 +373,11 @@ final class GoToCoordinatesTest {
 		read("<Alex> xaero-waypoint:Base:B:120:64:-340:5:false:0:Internal-the-nether-waypoints", 120, 64, -340, "minecraft:the_nether");
 		read("xaero-waypoint:Base:B:120:~:-340:5:false:0:Internal-overworld-waypoints", 120, null, -340, "minecraft:overworld");
 		read("120.9 -0.5", 120, null, -1, null);
+		// VoxelMap's line, with its name out of quotes, and Charted's.
+		read("[name:Base x:200, x:120, y:64, z:-340, dim:minecraft:the_nether, icon:skull]", 120, 64, -340, "minecraft:the_nether");
+		read("<Alex> Base: 120 64 -340 (nether, #d24c4c)", 120, 64, -340, "minecraft:the_nether");
+		read("Base: 120 -340 (#d24c4c)", 120, null, -340, "minecraft:overworld");
+		read("Base: 120 64 -340 (icon:castle)", 120, 64, -340, "minecraft:overworld");
 		// A name in quotes is no place to look for coordinates.
 		read("[name:\"Base x:200\", x:120, y:80, z:-340, dim:minecraft:the_nether]", 120, 80, -340, "minecraft:the_nether");
 		read("[name:\"Y64 Base 7\", x:120, y:80, z:-340]", 120, 80, -340, null);
@@ -249,7 +393,8 @@ final class GoToCoordinatesTest {
 			// A sentence, two places at once, a command that goes somewhere else than its numbers say: the whole text has to be the place.
 			"Meet at 120, 64, -340.", "Base x: 120 z: -340. Portal x: 800 z: 950", "x: 1 x: 2 z: 3",
 			"/execute in minecraft:the_nether at @s run tp @s 120 64 -340", "/execute as @s in minecraft:the_nether run tp @s 120 64 -340",
-			"/tp 12345 120 64 -340", "/tp @e[name=\"Base 5\"] 120 64 -340"}) {
+			"/tp 12345 120 64 -340", "/tp @e[name=\"Base 5\"] 120 64 -340", "Base: 120 64 -340", "Base: 120 64 -340 (soon)",
+			"Chunk bounds: 120 64 -340 128 (nether)", "Meet at [x:120, y:64, z:-340] or [x:500, y:60, z:900]"}) {
 			MapCoordinates.Place place = MapCoordinates.parse(none);
 			if (place != null) {
 				throw new AssertionError("\"" + none + "\" was read as " + place);

@@ -37,10 +37,14 @@ public final class Waypoints {
 			return null;
 		}
 		int count = store.all().size() + 1;
-		// A fresh random colour every time, never close to the last waypoint's.
-		List<Waypoint> all = store.all();
-		int color = WaypointColours.random(all.isEmpty() ? 0 : all.get(all.size() - 1).color);
-		return new Waypoint("Waypoint " + count, pos.getX(), pos.getY(), pos.getZ(), dimension, color);
+		return new Waypoint("Waypoint " + count, pos.getX(), pos.getY(), pos.getZ(), dimension, freshColor());
+	}
+
+	/** A fresh random colour for a new waypoint, never close to the last waypoint's. */
+	public static int freshColor() {
+		WaypointStore store = WaypointStore.get();
+		List<Waypoint> all = store == null ? List.of() : store.all();
+		return WaypointColours.random(all.isEmpty() ? 0 : all.get(all.size() - 1).color);
 	}
 
 	/** A dimension's name for its folder: Overworld, Nether, End, or the id's path for a modded one. */

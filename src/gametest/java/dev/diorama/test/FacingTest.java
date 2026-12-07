@@ -157,7 +157,7 @@ final class FacingTest {
 		context.runOnClient(mc -> {
 			double u = Projection.u(midX, midZ);
 			double v = Projection.v(midX, DRAWN_Y, midZ);
-			if (!MapExport.start(MapSession.get().map().savedMap(), ImageExport.Area.ofUnits(1, u - 96, v - 64, u + 96, v + 64), false, List.of(note))) {
+			if (MapExport.start(MapSession.get().map().savedMap(), ImageExport.Area.ofUnits(1, u - 96, v - 64, u + 96, v + 64), false, List.of(note)) == null) {
 				throw new AssertionError("Another export was still running");
 			}
 		});
