@@ -569,8 +569,8 @@ public final class Settings {
 					}
 				}
 			}
+			settings.defaultsMoved = 2;
 		}
-		settings.defaultsMoved = 2;
 		if (settings.spawnSpots == null) {
 			settings.spawnSpots = SpawnSpots.OFF;
 		}

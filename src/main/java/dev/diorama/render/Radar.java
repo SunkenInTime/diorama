@@ -183,7 +183,8 @@ public final class Radar {
 		float margin = 12;
 		// Held, the player list key (Tab) names what's set to Player list on the minimap, as it brings out
 		// names and icons on Xaero's: a dot or a face the player doesn't know says what it is without
-		// opening the map. Every category starts that way; one set to Never isn't named (#515).
+		// opening the map. Mobs start at Player list and players at Fullscreen map, which names them on Tab
+		// too; a category set to Never isn't named (#515).
 		boolean listing = !fullscreen && mc.options.keyPlayerList.isDown();
 		for (Entity entity : Iterables.concat(level.entitiesForRendering(), TrackedPlayers.unloaded(level))) {
 			// The one the map follows is the arrow in its middle.
