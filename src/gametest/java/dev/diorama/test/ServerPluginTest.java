@@ -129,10 +129,22 @@ final class ServerPluginTest {
 				// anything as it goes, and the new one's hello takes away what the old one showed.
 				server.command("dioramaexample radar " + me + " none");
 				waitFor(context, mc -> ServerRadar.any() && ServerMarkers.count() > 0 && !ServerOverlays.get().isEmpty(), 400, "state before the reload", server);
-				server.commandAndWait("reload confirm", "Reload complete", 120);
-				waitFor(context, mc -> ServerMarkers.count() == 0 && ServerOverlays.get().isEmpty() && !ServerRadar.any(), 600,
-					"what the plugins showed before /reload to go", server);
-				waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 400, "the hello after the reload", server);
+				// Bukkit's own: from 1.21.11 a plain "reload" is the game's, which reloads data packs.
+				String before = server.console();
+				try {
+					server.commandAndWait("bukkit:reload confirm", "Reload complete", 120);
+				} catch (AssertionError e) {
+					String after = server.console().substring(before.length());
+					if (!after.contains("Unknown or incomplete command")) {
+						throw e;
+					}
+					Diorama.LOGGER.warn("[server-plugin] this Paper has no /reload; the reload check is left out");
+				}
+				if (!server.console().substring(before.length()).contains("Unknown or incomplete command")) {
+					waitFor(context, mc -> ServerMarkers.count() == 0 && ServerOverlays.get().isEmpty() && !ServerRadar.any(), 600,
+						"what the plugins showed before /reload to go", server);
+					waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 400, "the hello after the reload", server);
+				}
 			}
 
 			// Something for everyone, which the plugin keeps across a player's leaving; the player's
