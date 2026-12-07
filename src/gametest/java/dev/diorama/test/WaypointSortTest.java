@@ -46,6 +46,11 @@ final class WaypointSortTest {
 			Waypoint mine = add(store, at, here, SORTING, "Mine", "M", "", 1, Waypoint.PALETTE[2]);
 			store.setVisible(mine, false);
 			made.add(mine);
+			// When each was made, for Created: Iron Farm and Zed's Tower at once, so their names decide.
+			long[] created = {1_000, 5_000, 3_000, 3_000, 2_000, 9_000};
+			for (int i = 0; i < made.size(); i++) {
+				made.get(i).created = created[i];
+			}
 			// A Nether waypoint in with this dimension's, which has no distance to go by.
 			store.addFolder(TRIP);
 			made.add(add(store, at, here, TRIP, "Base", "BA", "", 20, Waypoint.PALETTE[4]));
@@ -114,9 +119,21 @@ final class WaypointSortTest {
 		context.takeScreenshot("sort-10-search");
 		DioramaClientTest.typeInto(context, 0, "");
 
+		// Created: newest first, the one made last on top, then oldest first. Hidden stays last.
+		click(context, "Colour");
+		expect(context, wrong, "created", "beacon", "Iron Farm", "Zed's Tower", "Apple Orchard", "Home", "Mine");
+		context.takeScreenshot("sort-10b-created");
+		reverse(context);
+		expect(context, wrong, "created reversed", "Home", "Apple Orchard", "Iron Farm", "Zed's Tower", "beacon", "Mine");
+		context.takeScreenshot("sort-10c-created-reversed");
+		reverse(context);
+		hover(context, "Created");
+		context.waitTicks(3);
+		context.takeScreenshot("sort-10d-created-tooltip");
+
 		// Another dimension's waypoint stays after this one's either way.
 		showFolder(context, wrong, TRIP);
-		click(context, "Colour");
+		click(context, "Created");
 		expect(context, wrong, "folder by distance", "Base", "Camp", "Fortress");
 		reverse(context);
 		expect(context, wrong, "folder by distance reversed", "Camp", "Base", "Fortress");

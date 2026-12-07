@@ -5,6 +5,9 @@ import dev.diorama.MapCoordinates;
 import dev.diorama.MapScreen;
 import dev.diorama.Projection;
 import dev.diorama.bake.TileKey;
+import dev.diorama.waypoint.Waypoint;
+import dev.diorama.waypoint.WaypointStore;
+import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.core.BlockPos;
@@ -14,7 +17,8 @@ import net.minecraft.core.BlockPos;
  * coordinates typed or pasted, Enter. The view lands on the place, on mapped ground with the very
  * block in the middle of the screen though the text gave no height, and on land the map has never
  * seen. Text with no place in it says so and moves nothing, and while the box is open the map's
- * keys are letters.
+ * keys are letters. A waypoint's name lists the waypoints on the map with it in theirs, and the
+ * view goes to the one picked with the keys or the mouse (#511).
  */
 final class GoToCoordinatesTest {
 	/** The flag for Ctrl held with a key: SDL's left Ctrl from 26.3, GLFW's before. */
@@ -129,7 +133,7 @@ final class GoToCoordinatesTest {
 			MapScreen map = (MapScreen) mc.gui.screen();
 			return map.goBox().visible ? map.goProblem() : "box closed";
 		});
-		if (problem == null || !problem.startsWith("No coordinates")) {
+		if (problem == null || !problem.startsWith("Nothing found")) {
 			throw new AssertionError("Enter on text without coordinates: " + problem);
 		}
 		// The map's keys are letters while the box is open: C doesn't switch to caves, Space doesn't recenter.
@@ -179,7 +183,92 @@ final class GoToCoordinatesTest {
 		if (mark == null || mark[0] != 300) {
 			throw new AssertionError("The mark was gone after opening Settings over the map and coming back");
 		}
+
+		waypointNames(context, px, py, pz);
 		context.setScreen(() -> null);
+	}
+
+	/**
+	 * A waypoint's name typed in: the box lists the waypoints on this map with it in their name, the
+	 * name starting with it first, and Down, Enter, a click and Tab go to one. Another dimension's
+	 * waypoint isn't offered, and coordinates are never taken for a name.
+	 */
+	private static void waypointNames(ClientGameTestContext context, int px, int py, int pz) {
+		List<Waypoint> made = context.computeOnClient(mc -> {
+			WaypointStore store = WaypointStore.get();
+			String here = ((MapScreen) mc.gui.screen()).dimension();
+			List<Waypoint> out = List.of(
+				new Waypoint("Mountain Base", px + 9, py, pz + 9, here, Waypoint.PALETTE[2]),
+				new Waypoint("Base Camp", px - 8, py, pz + 6, here, Waypoint.PALETTE[4]),
+				new Waypoint("Nether Base", 10, 70, 10, "minecraft:the_nether", Waypoint.PALETTE[0]));
+			out.forEach(store::add);
+			return out;
+		});
+		try {
+			clickGoButton(context);
+			context.getInput().typeChars("base");
+			context.waitTicks(3);
+			context.takeScreenshot("go-to-09-waypoint-names");
+			List<String> offered = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestions());
+			if (!offered.equals(List.of("Base Camp", "Mountain Base"))) {
+				throw new AssertionError("Typing base offered " + offered + ", not Base Camp then Mountain Base");
+			}
+			context.getInput().pressKey(InputConstants.KEY_DOWN);
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(0), "Down and Enter after typing base");
+			context.getInput().setCursorPos(0, 0);
+			DioramaClientTest.settle(context, 10);
+			context.takeScreenshot("go-to-10-at-waypoint");
+
+			// A click on the row.
+			clickGoButton(context);
+			context.getInput().typeChars("camp");
+			context.waitTicks(3);
+			float[] row = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestionCentre(0));
+			DioramaClientTest.clickAtGui(context, row[0], row[1]);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(1), "Clicking Base Camp in the list");
+
+			// Tab writes the name in the box, which keeps the keys, and Enter goes there.
+			clickGoButton(context);
+			context.getInput().typeChars("mount");
+			context.getInput().pressKey(InputConstants.KEY_TAB);
+			context.waitTicks(2);
+			context.runOnClient(mc -> {
+				MapScreen map = (MapScreen) mc.gui.screen();
+				if (!map.goBox().getValue().equals("Mountain Base") || map.getFocused() != map.goBox()) {
+					throw new AssertionError("Tab after mount left the box with " + map.goBox().getValue() + ", focused " + (map.getFocused() == map.goBox()));
+				}
+			});
+			context.getInput().pressKey(InputConstants.KEY_RETURN);
+			context.waitTicks(3);
+			expectWaypoint(context, made.get(0), "Tab and Enter after typing mount");
+
+			// Coordinates are the place, whatever a waypoint is called: nothing is offered for them.
+			clickGoButton(context);
+			context.getInput().typeChars("120 64");
+			context.waitTicks(2);
+			List<String> forNumbers = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goSuggestions());
+			if (!forNumbers.isEmpty()) {
+				throw new AssertionError("Coordinates offered waypoints: " + forNumbers);
+			}
+			pressEscape(context);
+		} finally {
+			context.runOnClient(mc -> made.forEach(WaypointStore.get()::remove));
+		}
+	}
+
+	/** The view went to the waypoint, marked with its own height, and the box is put away. */
+	private static void expectWaypoint(ClientGameTestContext context, Waypoint waypoint, String when) {
+		int[] mark = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goMark());
+		if (mark == null || mark[0] != waypoint.x || mark[1] != waypoint.y || mark[2] != waypoint.z || mark[3] != 1) {
+			throw new AssertionError(when + " marked " + java.util.Arrays.toString(mark) + ", not " + waypoint.name + " at " + waypoint.x + ", " + waypoint.y + ", " + waypoint.z);
+		}
+		expectCentre(context, waypoint.x, waypoint.y, waypoint.z, when);
+		if (context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).goBox().visible)) {
+			throw new AssertionError(when + " left the box open");
+		}
 	}
 
 	private static void clickGoButton(ClientGameTestContext context) {
