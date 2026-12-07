@@ -114,7 +114,7 @@ public final class ExportScreen extends Screen {
 	/** Cancel, or Done once something was saved from here. */
 	private @Nullable Button close;
 	/** The last export started from here, whose outcome the footer shows once it's done. */
-	private @Nullable MapExport saved;
+	private @Nullable MapExport lastExport;
 	/** Whether the player's drawings go in the image; only asked when this map has some. */
 	private boolean withDrawings = true;
 	/** Whether the image is drawn at night, as Xaero's Nighttime option does; only asked where the sky has a night. */
@@ -350,7 +350,7 @@ public final class ExportScreen extends Screen {
 		}
 		this.save = this.addRenderableWidget(Button.builder(Component.translatable("diorama.export.save"), b -> this.save())
 			.bounds(6, this.height - FOOTER + 4, 80, 20).build());
-		this.close = this.addRenderableWidget(Button.builder(this.saved != null ? CommonComponents.GUI_DONE : CommonComponents.GUI_CANCEL, b -> this.onClose())
+		this.close = this.addRenderableWidget(Button.builder(this.lastExport != null ? CommonComponents.GUI_DONE : CommonComponents.GUI_CANCEL, b -> this.onClose())
 			.bounds(90, this.height - FOOTER + 4, 60, 20).build());
 	}
 
@@ -538,15 +538,20 @@ public final class ExportScreen extends Screen {
 		if (running != null) {
 			footer = Component.translatable("diorama.export.saving", Math.round(running.progress() * 100));
 			footerColour = 0xFFFFFFFF;
-		} else if (this.saved != null && this.saved.outcome() != null) {
-			footer = this.saved.outcome();
-			footerColour = this.saved.failed() ? 0xFFFF5555 : 0xFFFFFFFF;
+		} else if (this.lastExport != null && this.lastExport.outcome() != null) {
+			footer = this.lastExport.outcome();
+			footerColour = this.lastExport.failed() ? 0xFFFF5555 : 0xFFFFFFFF;
 		} else if (!this.whole) {
 			footer = Component.translatable("diorama.export.help");
 		}
 		if (footer != null) {
-			String text = this.font.plainSubstrByWidth(footer.getString(), Math.max(0, this.width - 164));
+			String full = footer.getString();
+			String text = this.font.plainSubstrByWidth(full, Math.max(0, this.width - 164));
 			graphics.text(this.font, text, 158, ph + 10, footerColour, false);
+			// Cut short on a narrow screen, it's all there under the mouse: the file name tells saves apart.
+			if (text.length() < full.length() && mouseX >= 158 && mouseY >= ph + 6 && mouseY < ph + 20) {
+				graphics.setTooltipForNextFrame(this.font, this.font.split(Component.literal(full), 190), mouseX, mouseY);
+			}
 		}
 
 		super.extractRenderState(graphics, mouseX, mouseY, a);
@@ -745,7 +750,7 @@ public final class ExportScreen extends Screen {
 			: MapExport.start(store, area, session.map().roofless(), night, drawings);
 		if (started != null) {
 			// Staying open with the box and choices as they are, to save again or change one thing.
-			this.saved = started;
+			this.lastExport = started;
 			if (this.close != null) {
 				this.close.setMessage(CommonComponents.GUI_DONE);
 			}

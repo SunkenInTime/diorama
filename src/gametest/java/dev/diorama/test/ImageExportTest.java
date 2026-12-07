@@ -585,6 +585,10 @@ final class ImageExportTest {
 		if (!context.computeOnClient(mc -> mc.gui.screen() instanceof ExportScreen)) {
 			throw new AssertionError("Save image closed the export screen");
 		}
+		// Pressed again while it's saving, it would do nothing, so it's off until then.
+		if (context.computeOnClient(mc -> MapExport.running() != null && ((ExportScreen) mc.gui.screen()).saveButton().active)) {
+			throw new AssertionError("Save image is on while the image is being saved");
+		}
 		// A cave slice is drawn for its export, which takes a while without a graphics card.
 		context.waitFor(mc -> MapExport.running() == null, 12000);
 		context.waitTicks(2);
