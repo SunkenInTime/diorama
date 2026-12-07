@@ -124,6 +124,7 @@ public final class ServerApi {
 		long now = System.currentTimeMillis();
 		ServerOverlays.tick(now);
 		ServerMarkers.tick(now);
+		ServerFilters.tick();
 	}
 
 	/**

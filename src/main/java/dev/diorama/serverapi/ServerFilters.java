@@ -64,6 +64,11 @@ public final class ServerFilters {
 	private static Set<EntityType<?>> entityTypes = Set.of();
 	private static List<TagKey<EntityType<?>>> entityTags = List.of();
 	private static boolean portals;
+	/** Whether any namespace filters by tag, so the tags are worked out again now and then. */
+	private static boolean byTag;
+	private static int ticks;
+	/** How often tag filters are worked out again, in ticks: a server's /reload can change a tag's blocks. */
+	private static final int RETAG_TICKS = 100;
 
 	private ServerFilters() {
 	}
@@ -154,6 +159,7 @@ public final class ServerFilters {
 		if (!now.equals(blocks)) {
 			blocks = now.any() ? now : Blocks.NONE;
 		}
+		byTag = !blockTags.isEmpty() || !typeTags.isEmpty();
 		entityTypes = Set.copyOf(types);
 		entityTags = List.copyOf(typeTags);
 		portals = hidePortals;
@@ -162,6 +168,16 @@ public final class ServerFilters {
 	/** The blocks to leave out now, any thread; the block colour table keeps the one it was made with. */
 	public static Blocks blocks() {
 		return blocks;
+	}
+
+	/**
+	 * Each client tick: with filters by tag, works them out again now and then, as a server's
+	 * /reload sends new tags. The map is drawn again only if that changes the blocks.
+	 */
+	static void tick() {
+		if (byTag && ++ticks % RETAG_TICKS == 0) {
+			combine();
+		}
 	}
 
 	/** Whether the radar leaves this entity out. */

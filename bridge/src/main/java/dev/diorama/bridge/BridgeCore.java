@@ -161,12 +161,15 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 		}
 	}
 
-	void changedFor(UUID player, String namespace, Kind kind) {
+	/** {@code force}: a plugin set it, so it's sent again even if unchanged. */
+	void changedFor(UUID player, String namespace, Kind kind, boolean force) {
 		Session session = sessions.get(player);
 		// A client that hasn't answered yet gets everything once it does.
 		if (session != null && session.client != null) {
 			Dirty key = new Dirty(player, namespace, kind);
-			forced.add(key);
+			if (force) {
+				forced.add(key);
+			}
 			dirty.add(key);
 		}
 	}

@@ -120,6 +120,8 @@ u16   count            up to 256
 entry overlay × count
 ```
 
+A namespace's polygons have up to 4,096 corners between them; a client drops a message with more.
+
 Each overlay:
 
 ```

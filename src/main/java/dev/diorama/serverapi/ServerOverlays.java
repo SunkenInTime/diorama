@@ -28,10 +28,11 @@ public final class ServerOverlays {
 	static final int MOST_CORNERS = 256;
 	static final int LONGEST_LABEL = 64;
 	/**
-	 * The most polygon corners all namespaces' overlays have together: what a tile's painting can
-	 * cost is bounded by them. A message that would pass it is dropped.
+	 * The most polygon corners one namespace's overlays have together, which bounds what painting a
+	 * tile can cost. A message with more is dropped: per namespace, so one namespace's update never
+	 * depends on another's arriving first.
 	 */
-	static final int MOST_CORNERS_IN_ALL = 16_384;
+	static final int MOST_CORNERS_PER_NAMESPACE = 4096;
 	/** Kept within the world's border, so nothing past it overflows the math. */
 	private static final int WORLD = 30_000_000;
 
@@ -201,8 +202,8 @@ public final class ServerOverlays {
 		} else if (!SENT.containsKey(namespace) && SENT.size() >= ServerApi.MOST_NAMESPACES) {
 			Diorama.LOGGER.warn("The server's plugin sent overlays for more than {} namespaces; {} is ignored", ServerApi.MOST_NAMESPACES, namespace);
 			return;
-		} else if (cornersWith(namespace, overlays) > MOST_CORNERS_IN_ALL) {
-			Diorama.LOGGER.warn("The server's plugin sent overlays with more than {} polygon corners in all; {}'s are ignored", MOST_CORNERS_IN_ALL, namespace);
+		} else if (corners(overlays) > MOST_CORNERS_PER_NAMESPACE) {
+			Diorama.LOGGER.warn("The server's plugin sent {} overlays with more than {} polygon corners; they're ignored", namespace, MOST_CORNERS_PER_NAMESPACE);
 			return;
 		} else {
 			SENT.put(namespace, List.copyOf(overlays));
@@ -216,17 +217,6 @@ public final class ServerOverlays {
 				}
 			}
 		}
-	}
-
-	/** The corners every namespace's polygons would have with {@code namespace}'s replaced by {@code overlays}. */
-	private static int cornersWith(String namespace, List<Overlay> overlays) {
-		int corners = 0;
-		for (Map.Entry<String, List<Overlay>> entry : SENT.entrySet()) {
-			if (!entry.getKey().equals(namespace)) {
-				corners += corners(entry.getValue());
-			}
-		}
-		return corners + corners(overlays);
 	}
 
 	private static int corners(List<Overlay> overlays) {

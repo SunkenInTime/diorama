@@ -6,6 +6,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
@@ -121,8 +122,14 @@ final class NamespaceImpl implements Namespace {
 			} else {
 				players.remove(player.getUniqueId());
 			}
+			// Not forced: what the player sees now differs from what they had, or needn't be sent
+			// again (an everyone marker they had timed out stays timed out).
 			for (Kind kind : Kind.ALL) {
-				changed(kind);
+				if (player == null) {
+					core.changedForEveryone(name, kind, false);
+				} else {
+					core.changedFor(player.getUniqueId(), name, kind, false);
+				}
 			}
 		}
 
@@ -134,6 +141,11 @@ final class NamespaceImpl implements Namespace {
 				return;
 			} else {
 				players.computeIfAbsent(player.getUniqueId(), p -> new AtomicReferenceArray<>(Kind.ALL.length)).set(kind.ordinal(), message);
+				// Quit while this was being set: what was set goes with the rest of their visit.
+				if (gone()) {
+					players.remove(player.getUniqueId());
+					return;
+				}
 			}
 			changed(kind);
 		}
@@ -143,14 +155,15 @@ final class NamespaceImpl implements Namespace {
 		 * they quit changes nothing, so their next visit starts without it.
 		 */
 		private boolean gone() {
-			return !player.isOnline();
+			// The same player joining again is a new Player: Paper's isOnline() goes by the UUID.
+			return !player.isOnline() || Bukkit.getPlayer(player.getUniqueId()) != player;
 		}
 
 		private void changed(Kind kind) {
 			if (player == null) {
 				core.changedForEveryone(name, kind, true);
 			} else {
-				core.changedFor(player.getUniqueId(), name, kind);
+				core.changedFor(player.getUniqueId(), name, kind, true);
 			}
 		}
 

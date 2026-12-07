@@ -133,7 +133,10 @@ final class ServerPluginTest {
 				+ " " + hex(GREEN_FILL) + " E633CC33 0 " + HOME);
 			server.command("dioramaexample filter " + me + " blocks minecraft:spawner entities minecraft:pig portals true");
 			server.command("dioramaexample radar " + me + " none");
-			waitFor(context, mc -> !ServerOverlays.get().isEmpty() && ServerFilters.hidePortals() && ServerFilters.blocks().any() && ServerRadar.any(),
+			// The player's own markers replace everyone's: theirs alone, which shouldn't come back.
+			server.command("dioramaexample marker " + me + " mine " + x + " " + y + " " + (z - 20) + " diorama:home FF80C0 0 Mine");
+			waitFor(context, mc -> !ServerOverlays.get().isEmpty() && ServerFilters.hidePortals() && ServerFilters.blocks().any() && ServerRadar.any()
+				&& ServerMarkers.count() == 1 && AddonLayers.open().stream().anyMatch(layer -> layer.content().markers().stream().anyMatch(m -> m.label().equals("Mine"))),
 				400, "every kind at once before leaving", server);
 
 			RealServer.leave(context);
@@ -164,7 +167,8 @@ final class ServerPluginTest {
 			// Back again: the plugin says hello again and sends what it shows everyone, and nothing of the last visit's own.
 			server.join(context);
 			waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 1200, "the hello after joining again", server);
-			waitFor(context, mc -> ServerMarkers.count() == 1, 400, "the hub marker after joining again", server);
+			waitFor(context, mc -> ServerMarkers.count() == 1 && AddonLayers.open().stream().anyMatch(layer -> layer.content().markers().stream().anyMatch(m -> m.label().equals("Hub"))),
+				400, "the hub marker, not the player's own, after joining again", server);
 			context.waitTicks(40);
 			if (!context.computeOnClient(mc -> ServerOverlays.get().isEmpty() && !ServerFilters.hidePortals() && !ServerRadar.any())) {
 				throw new AssertionError("Joining again brought back what the plugin sent the player alone last time");
