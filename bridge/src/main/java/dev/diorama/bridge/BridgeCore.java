@@ -59,6 +59,11 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 	private final ConcurrentHashMap<String, NamespaceImpl> namespaces = new ConcurrentHashMap<>();
 	private final ConcurrentHashMap<UUID, Session> sessions = new ConcurrentHashMap<>();
 	private final Set<Dirty> dirty = ConcurrentHashMap.newKeySet();
+	/**
+	 * Keys a plugin set again: sent even if the bytes match what was sent last, since the client
+	 * may have timed the old ones out (a TTL), and a plugin setting them again means to restart it.
+	 */
+	private final Set<Dirty> forced = ConcurrentHashMap.newKeySet();
 
 	private record Dirty(UUID player, String namespace, Kind kind) {
 	}
@@ -116,6 +121,7 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 		namespaces.clear();
 		sessions.clear();
 		dirty.clear();
+		forced.clear();
 	}
 
 	// API
@@ -140,10 +146,17 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 		return session == null ? Optional.empty() : Optional.ofNullable(session.client);
 	}
 
-	void changedForEveryone(String namespace, Kind kind) {
+	/** {@code force}: a plugin set it, so it's sent again to those it reaches even if unchanged. */
+	void changedForEveryone(String namespace, Kind kind, boolean force) {
+		NamespaceImpl owner = namespaces.get(namespace);
 		for (Map.Entry<UUID, Session> entry : sessions.entrySet()) {
 			if (entry.getValue().client != null) {
-				dirty.add(new Dirty(entry.getKey(), namespace, kind));
+				Dirty key = new Dirty(entry.getKey(), namespace, kind);
+				// A player with their own state of the kind doesn't see everyone's: theirs isn't sent again.
+				if (force && (owner == null || !owner.hasOwn(entry.getKey(), kind))) {
+					forced.add(key);
+				}
+				dirty.add(key);
 			}
 		}
 	}
@@ -152,7 +165,9 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 		Session session = sessions.get(player);
 		// A client that hasn't answered yet gets everything once it does.
 		if (session != null && session.client != null) {
-			dirty.add(new Dirty(player, namespace, kind));
+			Dirty key = new Dirty(player, namespace, kind);
+			forced.add(key);
+			dirty.add(key);
 		}
 	}
 
@@ -206,7 +221,7 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 				namespace.release();
 				// With the namespace gone, a flush sends its empty messages to whoever had something.
 				for (Kind kind : Kind.ALL) {
-					changedForEveryone(namespace.name(), kind);
+					changedForEveryone(namespace.name(), kind, false);
 				}
 			}
 		}
@@ -327,6 +342,7 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 		for (Iterator<Dirty> it = dirty.iterator(); it.hasNext();) {
 			Dirty key = it.next();
 			it.remove();
+			boolean force = forced.remove(key);
 			Session session = sessions.get(key.player());
 			if (session == null || session.client == null) {
 				continue;
@@ -339,7 +355,7 @@ final class BridgeCore implements DioramaBridge, Listener, PluginMessageListener
 			}
 			byte[][] sent = session.sent.get(key.namespace());
 			byte[] last = sent == null ? null : sent[key.kind().ordinal()];
-			if (last == RESEND ? false : last == null ? message == null : Arrays.equals(last, message)) {
+			if (!force && last != RESEND && (last == null ? message == null : Arrays.equals(last, message))) {
 				continue;
 			}
 			send(session, message == null ? empty : message);

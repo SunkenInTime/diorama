@@ -289,6 +289,11 @@ public final class MapTile {
 		return this.painted(this.claims);
 	}
 
+	/** A server plugin's overlays drawn over the tile, or null for none. */
+	public @Nullable MapTexture serverOverlays() {
+		return this.painted(this.serverOverlays);
+	}
+
 	/** What a {@link GroundPaint} of this tile shows, or null for nothing. */
 	public @Nullable MapTexture painted(GroundPaint paint) {
 		return this.texture == null ? null : paint.texture;

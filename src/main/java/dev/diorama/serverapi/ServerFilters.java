@@ -37,27 +37,21 @@ public final class ServerFilters {
 	static final String HIDE_PORTALS = "hide_portals";
 
 	/**
-	 * The blocks to leave out, by ID and by tag, all namespaces' together. Never changed once made;
-	 * a change of filters makes a new one, and {@link #NONE} is the one without any.
+	 * The blocks to leave out, all namespaces' together, with tags worked out into their blocks as
+	 * the filters came: so filters that hide nothing more, such as a tag this game doesn't have,
+	 * keep the same table and the map isn't drawn again for them. Never changed once made; a
+	 * change of filters makes a new one, and {@link #NONE} is the one without any.
 	 */
-	public record Blocks(Set<Block> blocks, Set<TagKey<Block>> tags) {
-		public static final Blocks NONE = new Blocks(Set.of(), Set.of());
+	public record Blocks(Set<Block> blocks) {
+		public static final Blocks NONE = new Blocks(Set.of());
 
 		/** Whether the map leaves this block out. Any thread. */
 		public boolean hides(BlockState state) {
-			if (this.blocks.contains(state.getBlock())) {
-				return true;
-			}
-			for (TagKey<Block> tag : this.tags) {
-				if (state.is(tag)) {
-					return true;
-				}
-			}
-			return false;
+			return this.blocks.contains(state.getBlock());
 		}
 
 		public boolean any() {
-			return !this.blocks.isEmpty() || !this.tags.isEmpty();
+			return !this.blocks.isEmpty();
 		}
 	}
 
@@ -145,7 +139,17 @@ public final class ServerFilters {
 		if (hidePortals) {
 			blockTags.add(BlockTags.PORTALS);
 		}
-		Blocks now = new Blocks(Set.copyOf(hiddenBlocks), Set.copyOf(blockTags));
+		if (!blockTags.isEmpty()) {
+			for (Block block : BuiltInRegistries.BLOCK) {
+				for (TagKey<Block> tag : blockTags) {
+					if (block.builtInRegistryHolder().is(tag)) {
+						hiddenBlocks.add(block);
+						break;
+					}
+				}
+			}
+		}
+		Blocks now = new Blocks(Set.copyOf(hiddenBlocks));
 		// The same filters again keep the same table: a plugin sends them again after every hello.
 		if (!now.equals(blocks)) {
 			blocks = now.any() ? now : Blocks.NONE;

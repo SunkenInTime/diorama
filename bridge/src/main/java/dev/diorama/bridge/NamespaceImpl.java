@@ -42,7 +42,7 @@ final class NamespaceImpl implements Namespace {
 
 	@Override
 	public NamespaceView player(Player player) {
-		return new View(Objects.requireNonNull(player, "player").getUniqueId());
+		return new View(Objects.requireNonNull(player, "player"));
 	}
 
 	@Override
@@ -62,6 +62,12 @@ final class NamespaceImpl implements Namespace {
 		return everyone.get(kind.ordinal());
 	}
 
+	/** Whether a player has state of their own of a kind, which an everyone change leaves alone. */
+	boolean hasOwn(UUID player, Kind kind) {
+		AtomicReferenceArray<byte[]> own = players.get(player);
+		return own != null && own.get(kind.ordinal()) != null;
+	}
+
 	void forget(UUID player) {
 		players.remove(player);
 	}
@@ -77,9 +83,9 @@ final class NamespaceImpl implements Namespace {
 
 	private final class View implements NamespaceView {
 		/** null for everyone. */
-		private final UUID player;
+		private final Player player;
 
-		View(UUID player) {
+		View(Player player) {
 			this.player = player;
 		}
 
@@ -110,8 +116,10 @@ final class NamespaceImpl implements Namespace {
 				for (Kind kind : Kind.ALL) {
 					everyone.set(kind.ordinal(), null);
 				}
+			} else if (gone()) {
+				return;
 			} else {
-				players.remove(player);
+				players.remove(player.getUniqueId());
 			}
 			for (Kind kind : Kind.ALL) {
 				changed(kind);
@@ -122,17 +130,27 @@ final class NamespaceImpl implements Namespace {
 			checkLive();
 			if (player == null) {
 				everyone.set(kind.ordinal(), message);
+			} else if (gone()) {
+				return;
 			} else {
-				players.computeIfAbsent(player, p -> new AtomicReferenceArray<>(Kind.ALL.length)).set(kind.ordinal(), message);
+				players.computeIfAbsent(player.getUniqueId(), p -> new AtomicReferenceArray<>(Kind.ALL.length)).set(kind.ordinal(), message);
 			}
 			changed(kind);
 		}
 
+		/**
+		 * Whether this view's player has left: a plugin that worked something out for them after
+		 * they quit changes nothing, so their next visit starts without it.
+		 */
+		private boolean gone() {
+			return !player.isOnline();
+		}
+
 		private void changed(Kind kind) {
 			if (player == null) {
-				core.changedForEveryone(name, kind);
+				core.changedForEveryone(name, kind, true);
 			} else {
-				core.changedFor(player, name, kind);
+				core.changedFor(player.getUniqueId(), name, kind);
 			}
 		}
 

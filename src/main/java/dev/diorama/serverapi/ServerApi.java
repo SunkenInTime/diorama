@@ -126,8 +126,21 @@ public final class ServerApi {
 		ServerMarkers.tick(now);
 	}
 
-	/** Left the server, or a proxy moved the player to another: everything a plugin sent is forgotten. */
+	/**
+	 * Left the server, or a proxy moved the player to another: everything a plugin sent is
+	 * forgotten. Fabric can say the connection closed on the network thread, while the client
+	 * thread draws the markers' layers and times them out, so that's left to the client thread.
+	 */
 	public static void clear() {
+		net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+		if (mc.isSameThread()) {
+			clearNow();
+		} else {
+			mc.execute(ServerApi::clearNow);
+		}
+	}
+
+	private static void clearNow() {
 		serverTakes = Set.of();
 		heard = false;
 		ServerOverlays.clear();

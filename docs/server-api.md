@@ -81,7 +81,7 @@ Big-endian, as Java's `DataOutputStream` writes:
 
 Every message starts with a `u8` kind, then an empty `utf` (two zero bytes). An older Diorama reads that empty string as a dimension it isn't in and drops the message, so these messages are safe to send to any Diorama. Bukkit refuses a message over 32,766 bytes.
 
-A namespace is 1 to 32 characters of `a-z 0-9 _ . -`, an ID 1 to 64 characters of anything. Dimensions are written as the game names them: `minecraft:overworld`, `minecraft:the_nether`, or a world's key on Bukkit (`World.getKey()`). A TTL is in seconds from when the client gets the message, at most 86,400; 0 means until the namespace sends again or the player leaves.
+A namespace is 1 to 32 characters of `a-z 0-9 _ . -`, an ID 1 to 64 characters of anything. Dimensions are written as the game names them: `minecraft:overworld`, `minecraft:the_nether`, or a world's key on Bukkit (`World.getKey()`). A TTL is in seconds from when the client gets the message, at most 86,400; 0 means until the namespace sends again or the player leaves. Sending the same thing again starts its time over.
 
 A message of one of the four kinds below replaces everything its namespace showed of that kind. Each kind keeps up to 32 namespaces; a client ignores messages for more.
 
@@ -148,7 +148,7 @@ u16  count, then utf entity × count    up to 256: "minecraft:creeper", or a tag
 u16  count, then utf flag × count      "hide_portals"
 ```
 
-The map leaves the blocks out as if they were air, and the radar leaves the entities out. `hide_portals` leaves out Nether portals, End portals and End gateways, and the pins Diorama puts on portals. IDs and flags a client doesn't know are skipped. Every namespace's filters apply together. Blocks already on a player's map are redrawn without the hidden ones, as their tiles are drawn again.
+The map leaves the blocks out as if they were air, and the radar leaves the entities out. `hide_portals` leaves out Nether portals, End portals and End gateways, and the pins Diorama puts on portals. IDs and flags a client doesn't know are skipped. Every namespace's filters apply together. The map keeps what it draws, as it does any change to the world: land near the player is drawn again without the hidden blocks at once, land farther away when the player next comes near it, and land drawn while a filter was on stays that way until then after the filter goes.
 
 ### Markers: kind 12
 

@@ -84,7 +84,7 @@ final class OverlayPaint {
 		int[] ids = new int[width * width];
 		double unitsPerPixel = key.units() / SIZE;
 		boolean any = false;
-		Lookup lookup = new Lookup(overlays, facing);
+		Lookup lookup = new Lookup(overlays, facing, tx0, tz0, tx1, tz1);
 		for (int row = 0; row < width; row++) {
 			int py = row - edge;
 			Ground ground = py < 0 ? north : py >= SIZE ? south : tile;
@@ -143,17 +143,39 @@ final class OverlayPaint {
 		return (argb & 0xFF00FF00) | (argb & 0xFF) << 16 | (argb >> 16 & 0xFF);
 	}
 
-	/** The top overlay at a block, remembering the last block asked: neighbouring pixels mostly show the same one. */
+	/**
+	 * The top overlay at a block. Each block the tile shows is worked out once: a detailed tile
+	 * has several pixels on each, and a polygon's test walks its every edge. Past
+	 * {@link #MOST_REMEMBERED} blocks (far out, where each pixel shows many) the last block alone
+	 * is remembered.
+	 */
 	private static final class Lookup {
+		private static final int MOST_REMEMBERED = 1 << 20;
+		private static final int NOT_YET = -1;
 		private final ServerOverlays.Overlay[] overlays;
 		private final Facing facing;
+		private final int x0;
+		private final int z0;
+		private final int columns;
+		private final int rows;
+		private final int @Nullable [] known;
 		private int lastX = Integer.MIN_VALUE;
 		private int lastZ = Integer.MIN_VALUE;
 		private int last;
 
-		Lookup(ServerOverlays.Overlay[] overlays, Facing facing) {
+		Lookup(ServerOverlays.Overlay[] overlays, Facing facing, int x0, int z0, int x1, int z1) {
 			this.overlays = overlays;
 			this.facing = facing;
+			this.x0 = x0;
+			this.z0 = z0;
+			this.columns = x1 - x0 + 1;
+			this.rows = z1 - z0 + 1;
+			if ((long) this.columns * this.rows <= MOST_REMEMBERED) {
+				this.known = new int[this.columns * this.rows];
+				java.util.Arrays.fill(this.known, NOT_YET);
+			} else {
+				this.known = null;
+			}
 		}
 
 		/** For a block in turned space: the index of the top overlay covering it plus one, or 0. */
@@ -163,6 +185,14 @@ final class OverlayPaint {
 			}
 			this.lastX = x;
 			this.lastZ = z;
+			int column = x - this.x0;
+			int row = z - this.z0;
+			int[] known = this.known;
+			boolean inside = known != null && column >= 0 && column < this.columns && row >= 0 && row < this.rows;
+			if (inside && known[row * this.columns + column] != NOT_YET) {
+				this.last = known[row * this.columns + column];
+				return this.last;
+			}
 			int worldX = this.facing.worldBlockX(x, z);
 			int worldZ = this.facing.worldBlockZ(x, z);
 			this.last = 0;
@@ -171,6 +201,9 @@ final class OverlayPaint {
 					this.last = i + 1;
 					break;
 				}
+			}
+			if (inside) {
+				known[row * this.columns + column] = this.last;
 			}
 			return this.last;
 		}

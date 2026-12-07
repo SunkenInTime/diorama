@@ -81,6 +81,12 @@ final class ServerPluginTest {
 			assertTint(context, x - 12, z - 12, GREEN_FILL, "inside the green rectangle");
 			assertTint(context, x + 20, z - 20, RED_FILL, "inside the red polygon");
 			assertTint(context, x - 40, z - 40, 0, "outside both");
+			// And the minimap draws them: its tile under the player has the overlays' texture.
+			waitFor(context, mc -> {
+				TileKey key = tileAt(mc, x - 12, z - 12);
+				dev.diorama.render.MapTile tile = MapSession.get().map().peek(key);
+				return tile != null && tile.serverOverlays() != null;
+			}, 400, "the overlays painted on the tile the minimap shows", server);
 			DioramaClientTest.settle(context, 60);
 			context.takeScreenshot(kind + "-overlays-minimap");
 			mapAt(context, x - 12, z - 12, 2.0);
@@ -104,15 +110,28 @@ final class ServerPluginTest {
 			context.takeScreenshot(kind + "-markers-map");
 			context.setScreen(() -> null);
 			waitFor(context, mc -> ServerMarkers.count() == 2, 200, "the 4-second marker to go", server);
+			// The same event again: the plugin sends the same bytes, and the marker shows for another 4 seconds.
+			server.command("dioramaexample marker " + me + " flash " + x + " " + y + " " + (z - 12) + " - FFFF30 4 Soon gone");
+			waitFor(context, mc -> ServerMarkers.count() == 3, 200, "the 4-second marker sent again", server);
+			waitFor(context, mc -> ServerMarkers.count() == 2, 200, "the 4-second marker to go again", server);
 
 			if (!folia) {
 				filters(context, server, me, x, z);
 			}
 			radar(context, server, me, kind);
 
-			// Something for everyone, which the plugin keeps across a player's leaving.
+			// Something for everyone, which the plugin keeps across a player's leaving; the player's
+			// own state goes back to it, and then gets every kind of their own again, so leaving has
+			// all of them to forget.
 			server.command("dioramaexample marker * hub " + x + " " + y + " " + (z + 20) + " diorama:home 30C0FF 0 Hub");
-			waitFor(context, mc -> ServerMarkers.count() == 3, 400, "the hub marker", server);
+			server.command("dioramaexample reset " + me);
+			waitFor(context, mc -> ServerMarkers.count() == 1, 400, "the hub marker, after the player's own are reset", server);
+			server.command("dioramaexample overlay " + me + " rect home " + (x - 24) + " " + (z - 24) + " " + (x + 8) + " " + (z + 8)
+				+ " " + hex(GREEN_FILL) + " E633CC33 0 " + HOME);
+			server.command("dioramaexample filter " + me + " blocks minecraft:spawner entities minecraft:pig portals true");
+			server.command("dioramaexample radar " + me + " none");
+			waitFor(context, mc -> !ServerOverlays.get().isEmpty() && ServerFilters.hidePortals() && ServerFilters.blocks().any() && ServerRadar.any(),
+				400, "every kind at once before leaving", server);
 
 			RealServer.leave(context);
 			// Leaving forgets everything the server sent.
@@ -144,8 +163,8 @@ final class ServerPluginTest {
 			waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 1200, "the hello after joining again", server);
 			waitFor(context, mc -> ServerMarkers.count() == 1, 400, "the hub marker after joining again", server);
 			context.waitTicks(40);
-			if (!context.computeOnClient(mc -> ServerOverlays.get().isEmpty())) {
-				throw new AssertionError("Joining again brought back overlays the plugin sent the player last time");
+			if (!context.computeOnClient(mc -> ServerOverlays.get().isEmpty() && !ServerFilters.hidePortals() && !ServerRadar.any())) {
+				throw new AssertionError("Joining again brought back what the plugin sent the player alone last time");
 			}
 			RealServer.leave(context);
 		}
@@ -171,7 +190,7 @@ final class ServerPluginTest {
 		}
 		waitFor(context, mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()), 1200, "a pin on the portal", server);
 		waitFor(context, mc -> look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners in the block colour table", server);
-		mapAt(context, x - 4, z + 8, 3.0);
+		mapAt(context, x - 4, z + 8, 8.0, false);
 		DioramaClientTest.settle(context, 80);
 		waitFor(context, mc -> pigs(mc) == 3, 400, "three pigs on the map's radar", server);
 		context.takeScreenshot("paper-filters-before");
@@ -184,7 +203,7 @@ final class ServerPluginTest {
 		if (context.computeOnClient(mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()))) {
 			throw new AssertionError("The plugin asked for no portals, but the portal's pin is still listed");
 		}
-		mapAt(context, x - 4, z + 8, 3.0);
+		mapAt(context, x - 4, z + 8, 8.0, false);
 		DioramaClientTest.settle(context, 120);
 		int pigs = context.computeOnClient(ServerPluginTest::pigs);
 		context.takeScreenshot("paper-filters-after");
@@ -242,9 +261,8 @@ final class ServerPluginTest {
 			// A request: the example plugin lets an operator see everyone.
 			server.command("dioramaexample radar " + me + " none");
 			expectOther(context, server, false, "hidden before the request");
-			if (!context.computeOnClient(mc -> ServerRadar.request(""))) {
-				throw new AssertionError("The radar request wasn't sent");
-			}
+			// Through the command, as a player types it.
+			context.runOnClient(mc -> mc.player.connection.sendCommand("diorama radar request"));
 			expectOther(context, server, true, "after the plugin answered the request");
 			if (!server.console().contains("radar request")) {
 				throw new AssertionError("The plugin never heard the radar request:\n" + tail(server));
@@ -254,16 +272,31 @@ final class ServerPluginTest {
 		}
 	}
 
-	/** Waits until the map's radar does or doesn't show the other player. */
+	/**
+	 * Waits until the map's radar does or doesn't show the other player. Not shown counts only once
+	 * the map has been open a while, so it isn't the empty radar of a map that has just opened.
+	 */
 	private static void expectOther(ClientGameTestContext context, RealServer server, boolean shown, String when) {
 		context.setScreen(MapScreen::new);
 		try {
-			waitFor(context, mc -> mc.gui.screen() instanceof MapScreen screen && screen.blips().stream()
-				.anyMatch(blip -> blip.kind() == Radar.Kind.PLAYER && blip.entity().getScoreboardName().equals(OTHER)) == shown, 400,
-				OTHER + (shown ? " on" : " off") + " the radar " + when, server);
+			if (!shown) {
+				context.waitTicks(40);
+			}
+			waitFor(context, mc -> other(mc) == shown, 400, OTHER + (shown ? " on" : " off") + " the radar " + when, server);
+			if (!shown) {
+				context.waitTicks(20);
+				if (context.computeOnClient(ServerPluginTest::other)) {
+					throw new AssertionError(OTHER + " came back on the radar " + when);
+				}
+			}
 		} finally {
 			context.setScreen(() -> null);
 		}
+	}
+
+	private static boolean other(net.minecraft.client.Minecraft mc) {
+		return mc.gui.screen() instanceof MapScreen screen && screen.blips().stream()
+			.anyMatch(blip -> blip.kind() == Radar.Kind.PLAYER && blip.entity().getScoreboardName().equals(OTHER));
 	}
 
 	private static int pigs(net.minecraft.client.Minecraft mc) {
@@ -275,6 +308,11 @@ final class ServerPluginTest {
 
 	/** Opens the map with the block at (x, z) in its middle, and the mouse there. */
 	private static void mapAt(ClientGameTestContext context, int x, int z, double zoom) {
+		mapAt(context, x, z, zoom, true);
+	}
+
+	/** Opens the map with the block at (x, z) in its middle, and the mouse there or, without {@code hover}, low on the left, over nothing. */
+	private static void mapAt(ClientGameTestContext context, int x, int z, double zoom, boolean hover) {
 		context.setScreen(MapScreen::new);
 		context.runOnClient(mc -> {
 			int top = mc.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
@@ -283,7 +321,8 @@ final class ServerPluginTest {
 		DioramaClientTest.settle(context, 40);
 		double[] middle = context.computeOnClient(mc -> {
 			double scale = mc.getWindow().getGuiScale();
-			return new double[] {mc.gui.screen().width / 2.0 * scale, mc.gui.screen().height / 2.0 * scale};
+			return hover ? new double[] {mc.gui.screen().width / 2.0 * scale, mc.gui.screen().height / 2.0 * scale}
+				: new double[] {mc.gui.screen().width * 0.1 * scale, mc.gui.screen().height * 0.6 * scale};
 		});
 		context.getInput().setCursorPos(middle[0], middle[1]);
 		context.waitTicks(5);
@@ -302,6 +341,10 @@ final class ServerPluginTest {
 				double u = Projection.u(x + 0.5, z + 0.5);
 				double v = Projection.v(x + 0.5, top, z + 0.5);
 				TileKey key = new TileKey(TileKey.SURFACE, Math.floorDiv((int) Math.floor(u), Projection.TILE_UNITS), Math.floorDiv((int) Math.floor(v), Projection.TILE_UNITS));
+				if (!MapSession.get().map().hasSavedSpots(key)) {
+					// Not saved yet: nothing to paint on, which isn't the same as unpainted.
+					return Integer.MIN_VALUE;
+				}
 				int[] pixels = MapSession.get().map().serverOverlayPixels(key);
 				if (pixels == null) {
 					return 0;
@@ -319,6 +362,14 @@ final class ServerPluginTest {
 			}
 			context.waitTicks(2);
 		}
+	}
+
+	/** The surface tile showing the top of the block at (x, z). */
+	private static TileKey tileAt(net.minecraft.client.Minecraft mc, int x, int z) {
+		int top = mc.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+		double u = Projection.u(x + 0.5, z + 0.5);
+		double v = Projection.v(x + 0.5, top, z + 0.5);
+		return new TileKey(TileKey.SURFACE, Math.floorDiv((int) Math.floor(u), Projection.TILE_UNITS), Math.floorDiv((int) Math.floor(v), Projection.TILE_UNITS));
 	}
 
 	private static void waitFor(ClientGameTestContext context, Predicate<net.minecraft.client.Minecraft> done, int ticks, String what, RealServer server) {

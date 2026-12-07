@@ -10,6 +10,10 @@ import java.util.Collection;
  *
  * <p>Arguments are checked as you call: a message Bukkit couldn't send (over 32,766 bytes) throws
  * {@link IllegalArgumentException} here rather than being dropped later.
+ *
+ * <p>Setting the same thing again sends it again, so overlays and markers with a TTL start their
+ * time over. A player's view does nothing once that player has left, so a result your plugin
+ * works out after they quit isn't kept for their next visit.
  */
 public interface NamespaceView {
 	/**

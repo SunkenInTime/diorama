@@ -27,6 +27,11 @@ public final class ServerOverlays {
 	static final int MOST_PER_NAMESPACE = 256;
 	static final int MOST_CORNERS = 256;
 	static final int LONGEST_LABEL = 64;
+	/**
+	 * The most polygon corners all namespaces' overlays have together: what a tile's painting can
+	 * cost is bounded by them. A message that would pass it is dropped.
+	 */
+	static final int MOST_CORNERS_IN_ALL = 16_384;
 	/** Kept within the world's border, so nothing past it overflows the math. */
 	private static final int WORLD = 30_000_000;
 
@@ -196,6 +201,9 @@ public final class ServerOverlays {
 		} else if (!SENT.containsKey(namespace) && SENT.size() >= ServerApi.MOST_NAMESPACES) {
 			Diorama.LOGGER.warn("The server's plugin sent overlays for more than {} namespaces; {} is ignored", ServerApi.MOST_NAMESPACES, namespace);
 			return;
+		} else if (cornersWith(namespace, overlays) > MOST_CORNERS_IN_ALL) {
+			Diorama.LOGGER.warn("The server's plugin sent overlays with more than {} polygon corners in all; {}'s are ignored", MOST_CORNERS_IN_ALL, namespace);
+			return;
 		} else {
 			SENT.put(namespace, List.copyOf(overlays));
 		}
@@ -208,6 +216,25 @@ public final class ServerOverlays {
 				}
 			}
 		}
+	}
+
+	/** The corners every namespace's polygons would have with {@code namespace}'s replaced by {@code overlays}. */
+	private static int cornersWith(String namespace, List<Overlay> overlays) {
+		int corners = 0;
+		for (Map.Entry<String, List<Overlay>> entry : SENT.entrySet()) {
+			if (!entry.getKey().equals(namespace)) {
+				corners += corners(entry.getValue());
+			}
+		}
+		return corners + corners(overlays);
+	}
+
+	private static int corners(List<Overlay> overlays) {
+		int corners = 0;
+		for (Overlay overlay : overlays) {
+			corners += overlay.corners() == null ? 0 : overlay.corners().length / 2;
+		}
+		return corners;
 	}
 
 	private static Overlay overlay(String namespace, DataInputStream in) throws IOException {
