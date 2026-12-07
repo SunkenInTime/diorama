@@ -68,9 +68,7 @@ final class ServerPluginTest {
 			context.waitFor(mc -> MapSession.get() != null && MapSession.get().map().chunkCount() > 100, 2400);
 			server.command("op " + me);
 			server.command("time set noon");
-			// No mob under the mouse when the test reads the map's tooltip over the ground.
 			server.command("difficulty peaceful");
-			server.command("kill @e[type=!minecraft:player]");
 			BlockPos at = context.computeOnClient(mc -> mc.player.blockPosition());
 			int x = at.getX();
 			int z = at.getZ();
@@ -92,9 +90,12 @@ final class ServerPluginTest {
 			}, 400, "the overlays painted on the tile the minimap shows", server);
 			DioramaClientTest.settle(context, 60);
 			context.takeScreenshot(kind + "-overlays-minimap");
+			// The radar off while the tooltip is read: a bat in a cave under the mouse would take it.
+			context.runOnClient(mc -> Settings.get().radarOnMap = false);
 			mapAt(context, x - 12, z - 12, 2.0);
 			List<String> tooltip = context.computeOnClient(mc -> ((MapScreen) mc.gui.screen()).tooltipText());
 			context.takeScreenshot(kind + "-overlays-map");
+			context.runOnClient(mc -> Settings.get().radarOnMap = true);
 			if (tooltip.stream().noneMatch(line -> line.contains(HOME))) {
 				throw new AssertionError("The map's tooltip over the green rectangle should name it \"" + HOME + "\", but it says " + tooltip);
 			}
