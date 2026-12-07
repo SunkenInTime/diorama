@@ -384,11 +384,26 @@ public final class Settings {
 		return MIN_SCALE + Math.round((clamped - MIN_SCALE) / (float) SCALE_STEP) * SCALE_STEP;
 	}
 
-	/** Where other players' names show: nowhere, on the fullscreen map, or on the minimap too. */
+	/**
+	 * Where names show under radar icons, each in more places than the one before: nowhere, on the
+	 * minimap while the player list key (Tab) is held as Xaero's "Player List" names do, on the
+	 * fullscreen map as well, or on the minimap all the time.
+	 */
 	public enum NameTags {
 		NEVER,
+		PLAYER_LIST,
 		FULLSCREEN,
-		ALWAYS
+		ALWAYS;
+
+		/** Whether a name shows on this map; {@code listing} is the player list key held over the minimap. */
+		public boolean shows(boolean fullscreen, boolean listing) {
+			return switch (this) {
+				case NEVER -> false;
+				case PLAYER_LIST -> listing;
+				case FULLSCREEN -> fullscreen || listing;
+				case ALWAYS -> true;
+			};
+		}
 	}
 
 	/** What in-world waypoint labels say: name when near or aimed at, always the name, only the distance, or nothing. */
@@ -511,6 +526,10 @@ public final class Settings {
 		dev.diorama.addon.Addons.hidesOff(this.addonHidesOff);
 	}
 
+	private static @Nullable NameTags listedNames(@Nullable NameTags names) {
+		return names == NameTags.NEVER ? NameTags.PLAYER_LIST : names;
+	}
+
 	private static Settings load() {
 		Path file = file();
 		Settings settings = null;
@@ -527,11 +546,31 @@ public final class Settings {
 		}
 		// GPU baking used to be off unless turned on, and every file saved since says so, whether
 		// the player chose that or not. It turns on once; off from here on is the player's choice.
-		boolean moved = settings.defaultsMoved < 1;
-		if (moved) {
+		boolean moved = settings.defaultsMoved < 2;
+		if (settings.defaultsMoved < 1) {
 			settings.gpuBaking = true;
-			settings.defaultsMoved = 1;
 		}
+		// Names set to Never still showed on the minimap while the player list key (Tab) was held, and
+		// every category saved since says Never whether the player chose it or not. They become Player
+		// list once, which is what they did; Never from here on hides names with Tab held too (#515).
+		if (settings.defaultsMoved < 2) {
+			settings.playerNames = listedNames(settings.playerNames);
+			if (settings.radarKinds != null) {
+				for (RadarCategories.KindLook look : settings.radarKinds.values()) {
+					if (look != null) {
+						look.names = listedNames(look.names);
+					}
+				}
+			}
+			if (settings.radarCategories != null) {
+				for (RadarCategories.Category category : settings.radarCategories) {
+					if (category != null) {
+						category.names = listedNames(category.names);
+					}
+				}
+			}
+		}
+		settings.defaultsMoved = 2;
 		if (settings.spawnSpots == null) {
 			settings.spawnSpots = SpawnSpots.OFF;
 		}

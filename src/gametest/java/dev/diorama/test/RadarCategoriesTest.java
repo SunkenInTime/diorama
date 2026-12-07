@@ -159,6 +159,31 @@ final class RadarCategoriesTest {
 			throw new AssertionError("Holding the player list key should name every mob on the minimap, and only while held: the names have "
 				+ set + " white pixels before, " + held + " held and " + released + " after");
 		}
+		// Names set to Never stay off with the key held too (#515). The hostile mobs' names, changed on
+		// their screen as a player would: Player list, then Fullscreen map, Always, Never.
+		context.setScreen(() -> new RadarCategoryScreen(null, RadarCategories.kind(Radar.Kind.HOSTILE)));
+		context.waitTicks(3);
+		DioramaClientTest.click(context, "Names: ");
+		DioramaClientTest.click(context, "Names: ");
+		DioramaClientTest.click(context, "Names: ");
+		context.getInput().setCursorPos(0, 0);
+		context.waitTicks(3);
+		context.takeScreenshot("radar-categories-08f-hostile-names-never");
+		Settings.NameTags hostileNames = context.computeOnClient(mc -> RadarCategories.kind(Radar.Kind.HOSTILE).names());
+		if (hostileNames != Settings.NameTags.NEVER) {
+			throw new AssertionError("Three clicks on Names from Player list left the hostile mobs' names at " + hostileNames);
+		}
+		context.setScreen(() -> null);
+		context.waitTicks(5);
+		context.getInput().holdKey(playerList);
+		context.waitTicks(5);
+		int heldNever = nameInk(context, context.takeScreenshot("radar-categories-08g-minimap-never-key-held"));
+		context.getInput().releaseKey(playerList);
+		context.waitTicks(5);
+		if (Math.abs(heldNever - set) > 10) {
+			throw new AssertionError("With the husk's names set to Never, holding the player list key still named it: the names have "
+				+ set + " white pixels before and " + heldNever + " held");
+		}
 		context.setScreen(MapScreen::new);
 		context.runOnClient(mc -> {
 			if (mc.gui.screen() instanceof MapScreen screen) {
@@ -247,7 +272,7 @@ final class RadarCategoriesTest {
 			String before;
 			try {
 				before = java.nio.file.Files.readString(file);
-				java.nio.file.Files.writeString(file, "{\"radarPassive\": false, \"radarItems\": false, \"radarIconScale\": 150, \"playerNames\": \"ALWAYS\", \"defaultsMoved\": 1}");
+				java.nio.file.Files.writeString(file, "{\"radarPassive\": false, \"radarItems\": false, \"radarIconScale\": 150, \"playerNames\": \"ALWAYS\", \"radarKinds\": {\"HOSTILE\": {\"names\": \"NEVER\"}}, \"defaultsMoved\": 1}");
 			} catch (java.io.IOException e) {
 				throw new AssertionError(e);
 			}
@@ -259,8 +284,15 @@ final class RadarCategoriesTest {
 				&& s.radarCategories.stream().allMatch(category -> category.builtIn != null)
 				&& !RadarCategories.kind(Radar.Kind.PASSIVE).shown() && RadarCategories.kind(Radar.Kind.HOSTILE).shown()
 				&& RadarCategories.kind(Radar.Kind.PLAYER).names() == Settings.NameTags.ALWAYS
+				// Never named them with Tab held before it meant never: they keep that as Player list (#515).
+				&& RadarCategories.kind(Radar.Kind.HOSTILE).names() == Settings.NameTags.PLAYER_LIST
 				&& RadarCategories.kind(Radar.Kind.PASSIVE).iconScale() == RadarCategories.SAME_SIZE;
+			// Never chosen since stays Never.
+			boolean never;
 			try {
+				java.nio.file.Files.writeString(file, "{\"radarKinds\": {\"HOSTILE\": {\"names\": \"NEVER\"}}, \"defaultsMoved\": 2}");
+				Settings.reload();
+				never = RadarCategories.kind(Radar.Kind.HOSTILE).names() == Settings.NameTags.NEVER;
 				java.nio.file.Files.writeString(file, before);
 			} catch (java.io.IOException e) {
 				throw new AssertionError(e);
@@ -268,6 +300,9 @@ final class RadarCategoriesTest {
 			Settings restored = Settings.reload();
 			if (!kept) {
 				throw new AssertionError("An old settings file's radar settings didn't carry over");
+			}
+			if (!never) {
+				throw new AssertionError("Names set to Never in a file saved since Player list came back as something else");
 			}
 			// What the screens saved came back from the file.
 			if (restored.radarCategories.size() != 1 || !"Farm".equals(restored.radarCategories.get(0).name)) {
