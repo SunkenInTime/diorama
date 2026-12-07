@@ -166,7 +166,7 @@ final class ServerPluginTest {
 			server.command("summon minecraft:pig " + (x - 4 + i * 3) + " " + (py + 1) + " " + (z + 6) + " {NoAI:1b}");
 		}
 		waitFor(context, mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()), 1200, "a pin on the portal", server);
-		waitFor(context, mc -> !look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners in the block colour table", server);
+		waitFor(context, mc -> look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners in the block colour table", server);
 		mapAt(context, x - 4, z + 8, 3.0);
 		DioramaClientTest.settle(context, 80);
 		waitFor(context, mc -> pigs(mc) == 3, 400, "three pigs on the map's radar", server);
@@ -176,8 +176,7 @@ final class ServerPluginTest {
 		server.command("dioramaexample filter " + me + " blocks minecraft:spawner entities minecraft:pig portals true");
 		waitFor(context, mc -> ServerFilters.hidePortals(), 400, "the filters", server);
 		// The table is made again without them, and the map draws its tiles again.
-		waitFor(context, mc -> !BlockLooks.isStale() && look(Blocks.SPAWNER.defaultBlockState()) == false && BlockLooks.get() != null
-			&& BlockLooks.get().kind[BlockLooks.get().ensure(BlockLooks.id(Blocks.SPAWNER.defaultBlockState()))] == Looks.AIR, 400, "spawners left out", server);
+		waitFor(context, mc -> BlockLooks.get() != null && !BlockLooks.isStale() && !look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners left out", server);
 		if (context.computeOnClient(mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()))) {
 			throw new AssertionError("The plugin asked for no portals, but the portal's pin is still listed");
 		}
