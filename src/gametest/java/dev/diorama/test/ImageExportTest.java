@@ -107,7 +107,7 @@ final class ImageExportTest {
 			throw new AssertionError("The 1 px per block button didn't choose that detail: " + area);
 		}
 		context.takeScreenshot("image-export-02-area-resized");
-		Path areaFile = save(context, "image-export-02-area-saving");
+		Path areaFile = save(context, null);
 		checkImage(areaFile, area);
 		// The drawings are in, ticked by default: the line through the player, the note's text under it.
 		if (!lineAt(areaFile, area, drawn)) {
@@ -139,7 +139,7 @@ final class ImageExportTest {
 		context.takeScreenshot("image-export-03-whole");
 		ImageExport.Area whole = context.computeOnClient(mc -> ((ExportScreen) mc.gui.screen()).plannedArea());
 		coversMappedChunks(context, world, whole);
-		Path wholeFile = save(context, null);
+		Path wholeFile = save(context, "image-export-03-whole-saving");
 		checkImage(wholeFile, whole);
 		matchesTiles(context, wholeFile, whole);
 		if (lineAt(wholeFile, whole, drawn)) {
