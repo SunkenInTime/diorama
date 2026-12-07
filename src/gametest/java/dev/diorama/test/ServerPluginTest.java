@@ -78,7 +78,7 @@ final class ServerPluginTest {
 				+ " " + hex(GREEN_FILL) + " E633CC33 0 " + HOME);
 			server.command("dioramaexample overlay " + me + " poly keepout " + hex(RED_FILL) + " E6E03030 " + (x + 2) + "," + (z - 30) + " "
 				+ (x + 30) + "," + (z - 30) + " " + (x + 30) + "," + (z + 2) + " " + (x + 16) + "," + (z + 14));
-			waitFor(context, mc -> ServerOverlays.get().in(x - 30, z - 30, x + 30, z + 30).size() == 2, 400, "two overlays", server);
+			waitFor(context, mc -> ServerOverlays.get().in(x - 30, z - 30, x + 30, z + 30).size() == 2, 1200, "two overlays", server);
 			assertTint(context, x - 12, z - 12, GREEN_FILL, "inside the green rectangle");
 			assertTint(context, x + 20, z - 20, RED_FILL, "inside the red polygon");
 			assertTint(context, x - 40, z - 40, 0, "outside both");
@@ -87,7 +87,7 @@ final class ServerPluginTest {
 				TileKey key = tileAt(mc, x - 12, z - 12);
 				dev.diorama.render.MapTile tile = MapSession.get().map().peek(key);
 				return tile != null && tile.serverOverlays() != null;
-			}, 400, "the overlays painted on the tile the minimap shows", server);
+			}, 1200, "the overlays painted on the tile the minimap shows", server);
 			DioramaClientTest.settle(context, 60);
 			context.takeScreenshot(kind + "-overlays-minimap");
 			// The radar off while the tooltip is read: a bat in a cave under the mouse would take it.
@@ -106,7 +106,7 @@ final class ServerPluginTest {
 			server.command("dioramaexample marker " + me + " raid " + (x + 12) + " " + y + " " + (z + 12) + " diorama:danger FF3030 0 Raid");
 			server.command("dioramaexample marker " + me + " shop " + (x - 12) + " " + y + " " + (z - 4) + " - 3080FF 0 Shop");
 			server.command("dioramaexample marker " + me + " flash " + x + " " + y + " " + (z - 12) + " - FFFF30 4 Soon gone");
-			waitFor(context, mc -> ServerMarkers.count() == 3, 400, "three markers", server);
+			waitFor(context, mc -> ServerMarkers.count() == 3, 1200, "three markers", server);
 			if (context.computeOnClient(mc -> AddonLayers.open().stream().noneMatch(layer -> layer.modId().equals("server") && layer.content().markers().size() == 3))) {
 				throw new AssertionError("The server's markers aren't in a layer the maps draw");
 			}
@@ -128,7 +128,7 @@ final class ServerPluginTest {
 				// The plugins reloaded (Paper's /reload; Folia has none): a disabled bridge can't send
 				// anything as it goes, and the new one's hello takes away what the old one showed.
 				server.command("dioramaexample radar " + me + " none");
-				waitFor(context, mc -> ServerRadar.any() && ServerMarkers.count() > 0 && !ServerOverlays.get().isEmpty(), 400, "state before the reload", server);
+				waitFor(context, mc -> ServerRadar.any() && ServerMarkers.count() > 0 && !ServerOverlays.get().isEmpty(), 1200, "state before the reload", server);
 				// Bukkit's own: from 1.21.11 a plain "reload" is the game's, which reloads data packs.
 				String before = server.console();
 				try {
@@ -143,7 +143,7 @@ final class ServerPluginTest {
 				if (!server.console().substring(before.length()).contains("Unknown or incomplete command")) {
 					waitFor(context, mc -> ServerMarkers.count() == 0 && ServerOverlays.get().isEmpty() && !ServerRadar.any(), 600,
 						"what the plugins showed before /reload to go", server);
-					waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 400, "the hello after the reload", server);
+					waitFor(context, mc -> ServerApi.serverTakes("radar_request"), 1200, "the hello after the reload", server);
 				}
 			}
 
@@ -152,7 +152,7 @@ final class ServerPluginTest {
 			// all of them to forget.
 			server.command("dioramaexample marker * hub " + x + " " + y + " " + (z + 20) + " diorama:home 30C0FF 0 Hub");
 			server.command("dioramaexample reset " + me);
-			waitFor(context, mc -> ServerMarkers.count() == 1, 400, "the hub marker, after the player's own are reset", server);
+			waitFor(context, mc -> ServerMarkers.count() == 1, 1200, "the hub marker, after the player's own are reset", server);
 			server.command("dioramaexample overlay " + me + " rect home " + (x - 24) + " " + (z - 24) + " " + (x + 8) + " " + (z + 8)
 				+ " " + hex(GREEN_FILL) + " E633CC33 0 " + HOME);
 			server.command("dioramaexample filter " + me + " blocks minecraft:spawner entities minecraft:pig portals true");
@@ -222,17 +222,17 @@ final class ServerPluginTest {
 			server.command("summon minecraft:pig " + (x - 4 + i * 3) + " " + py + " " + (z + 6) + " {NoAI:1b}");
 		}
 		waitFor(context, mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()), 1200, "a pin on the portal", server);
-		waitFor(context, mc -> look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners in the block colour table", server);
+		waitFor(context, mc -> look(Blocks.SPAWNER.defaultBlockState()), 1200, "spawners in the block colour table", server);
 		mapAt(context, x - 4, z + 8, 8.0, false);
 		DioramaClientTest.settle(context, 80);
-		waitFor(context, mc -> pigs(mc) == 3, 400, "three pigs on the map's radar", server);
+		waitFor(context, mc -> pigs(mc) == 3, 1200, "three pigs on the map's radar", server);
 		context.takeScreenshot("paper-filters-before");
 		context.setScreen(() -> null);
 
 		server.command("dioramaexample filter " + me + " blocks minecraft:spawner entities minecraft:pig portals true");
-		waitFor(context, mc -> ServerFilters.hidePortals(), 400, "the filters", server);
+		waitFor(context, mc -> ServerFilters.hidePortals(), 1200, "the filters", server);
 		// The table is made again without them, and the map draws its tiles again.
-		waitFor(context, mc -> BlockLooks.get() != null && !BlockLooks.isStale() && !look(Blocks.SPAWNER.defaultBlockState()), 400, "spawners left out", server);
+		waitFor(context, mc -> BlockLooks.get() != null && !BlockLooks.isStale() && !look(Blocks.SPAWNER.defaultBlockState()), 1200, "spawners left out", server);
 		if (context.computeOnClient(mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()))) {
 			throw new AssertionError("The plugin asked for no portals, but the portal's pin is still listed");
 		}
@@ -245,8 +245,8 @@ final class ServerPluginTest {
 			throw new AssertionError("The plugin hid pigs, but the map's radar shows " + pigs);
 		}
 		server.command("dioramaexample filter " + me + " clear");
-		waitFor(context, mc -> !ServerFilters.hidePortals() && ServerFilters.blocks() == ServerFilters.Blocks.NONE, 400, "the filters to clear", server);
-		waitFor(context, mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()), 400, "the portal's pin back", server);
+		waitFor(context, mc -> !ServerFilters.hidePortals() && ServerFilters.blocks() == ServerFilters.Blocks.NONE, 1200, "the filters to clear", server);
+		waitFor(context, mc -> WaypointStore.get().all().stream().anyMatch(w -> w.kind.isPortal()), 1200, "the portal's pin back", server);
 		server.command("kill @e[type=minecraft:pig]");
 	}
 
@@ -315,7 +315,7 @@ final class ServerPluginTest {
 			if (!shown) {
 				context.waitTicks(40);
 			}
-			waitFor(context, mc -> other(mc) == shown, 400, OTHER + (shown ? " on" : " off") + " the radar " + when, server);
+			waitFor(context, mc -> other(mc) == shown, 1200, OTHER + (shown ? " on" : " off") + " the radar " + when, server);
 			if (!shown) {
 				context.waitTicks(20);
 				if (context.computeOnClient(ServerPluginTest::other)) {
@@ -405,6 +405,10 @@ final class ServerPluginTest {
 		return new TileKey(TileKey.SURFACE, Math.floorDiv((int) Math.floor(u), Projection.TILE_UNITS), Math.floorDiv((int) Math.floor(v), Projection.TILE_UNITS));
 	}
 
+	/**
+	 * Waits as long as a real server can take to run a console command: one on a busy VM has been
+	 * seen to read its console 25 seconds late.
+	 */
 	private static void waitFor(ClientGameTestContext context, Predicate<net.minecraft.client.Minecraft> done, int ticks, String what, RealServer server) {
 		try {
 			context.waitFor(done, ticks);
