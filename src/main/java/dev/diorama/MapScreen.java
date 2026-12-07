@@ -381,7 +381,10 @@ public final class MapScreen extends Screen {
 		this.goBox.setMaxLength(GO_BOX_LENGTH);
 		this.goBox.setHint(Component.translatable("diorama.map.go_to.hint").withStyle(ChatFormatting.DARK_GRAY));
 		this.goBox.setValue(typed);
-		this.goSuggestions = new GoSuggestions(this.font);
+		// Kept through a resize too, with what's picked and how far it's scrolled.
+		if (this.goSuggestions == null) {
+			this.goSuggestions = new GoSuggestions(this.font);
+		}
 		this.goBox.setResponder(text -> {
 			this.goProblem = null;
 			if (this.goTabbed != null && !text.equals(this.goTabbed.shownName())) {

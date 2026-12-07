@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.CommonComponents;
@@ -101,28 +100,42 @@ final class GoSuggestions {
 	/**
 	 * Lists the waypoints {@code typed} finds. Asked again every frame, so a waypoint moved or
 	 * removed meanwhile (a server's, say) is listed as it is now. Other text picks the best match,
-	 * or {@code wanted} if it's among them (the one Tab wrote the name of); the same text keeps the
-	 * pick, found again by its ID.
+	 * or {@code wanted} if it's among them (the one Tab wrote the name of), scrolled into sight. The
+	 * same text keeps the pick and the scroll: the same waypoint, or for one made anew since (a
+	 * server's), the one with its ID.
 	 */
 	void update(String typed, List<Waypoint> candidates, @Nullable Waypoint wanted) {
 		String query = typed.trim().toLowerCase(Locale.ROOT);
-		UUID picked = query.equals(this.query) ? idOf(this.selected()) : wanted == null ? null : wanted.id;
+		boolean same = query.equals(this.query);
+		Waypoint picked = same ? this.selected() : wanted;
 		this.found = matches(query, candidates, MOST);
 		this.query = query;
 		// At once, not at the next layout: a click can come before it.
 		this.rows = Math.min(this.room, this.found.size());
-		this.selected = 0;
-		for (int i = 0; picked != null && i < this.found.size(); i++) {
-			if (this.found.get(i).id.equals(picked)) {
-				this.selected = i;
-				break;
-			}
+		this.selected = Math.max(0, this.indexOf(picked));
+		if (same) {
+			this.keepInRange();
+		} else {
+			this.show(this.selected);
 		}
-		this.show(this.selected);
 	}
 
-	private static @Nullable UUID idOf(@Nullable Waypoint waypoint) {
-		return waypoint == null ? null : waypoint.id;
+	/** Where {@code waypoint} is among the matches, or the first with its ID; -1 for neither. */
+	private int indexOf(@Nullable Waypoint waypoint) {
+		if (waypoint == null) {
+			return -1;
+		}
+		int sameId = -1;
+		for (int i = 0; i < this.found.size(); i++) {
+			Waypoint match = this.found.get(i);
+			if (match == waypoint) {
+				return i;
+			}
+			if (sameId < 0 && match.id.equals(waypoint.id)) {
+				sameId = i;
+			}
+		}
+		return sameId;
 	}
 
 	void clear() {
