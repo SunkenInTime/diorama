@@ -30,11 +30,42 @@ import org.jspecify.annotations.Nullable;
  * Sharing waypoints through chat, in the format Xaero's Minimap uses, so players of either mod
  * can pick up each other's waypoints: {@code xaero-waypoint:Name:N:x:y:z:colour:false:0:Internal-overworld-waypoints}.
  * A chat line carrying one gets an "[Add]" link on the end that opens the waypoint editor filled
- * in. Chat can carry anything, so everything read from it is checked.
+ * in. Lines other maps mods share get the link too:
+ *
+ * <ul>
+ * <li>JourneyMap's {@code [name:"Base", x:120, y:64, z:-340, dim:minecraft:the_nether]}, where
+ * everything but x and z can be left out;
+ * <li>VoxelMap's, the same with the name not in quotes and more after it:
+ * {@code [name:Base, x:120, y:64, z:-340, dim:minecraft:the_nether, world:, icon:skull]};
+ * <li>Charted's {@code Base: 120 64 -340 (nether, #d24c4c)}, where the name, the height, and one
+ * of the dimension and colour can be left out.
+ * </ul>
+ *
+ * <p>Each mod's coordinates are the dimension's own, as Diorama's are. A bracketed line that names
+ * no dimension, like the one VoxelMap's Share coordinates sends, is in the dimension the player is
+ * in, as VoxelMap and the Go to coordinates box read it; Charted leaves out only the Overworld.
+ * Chat can carry anything, so everything read from it is checked.
  */
 public final class WaypointShare {
 	private static final Pattern SHARED = Pattern.compile(
 		"xaero-waypoint:([^:]{1,160}):([^:]{0,20}):(-?\\d{1,9}):(~|-?\\d{1,5}):(-?\\d{1,9}):(\\d{1,2}):(?:true|false):-?\\d{1,5}:(Internal-[^\\s]{1,200}-waypoints)"
+	);
+	/** The most a bracketed line is read for: longer than any a client can send. */
+	private static final int MAX_BRACKETED = 400;
+	/** One key in a bracketed line, with its colon. */
+	private static final Pattern KEY = Pattern.compile("\\s*([A-Za-z]{1,20})\\s*:\\s*");
+	private static final Pattern INTEGER = Pattern.compile("-?\\d{1,9}");
+	private static final Pattern HEX_COLOUR = Pattern.compile("(?:#|0x)([0-9a-f]{6})", Pattern.CASE_INSENSITIVE);
+	/**
+	 * Charted's line: a name and ": " if there is one, x, y if there is one, z, and in brackets the
+	 * dimension (nothing for the Overworld), the colour, and an icon, at least one of them. Its x is
+	 * no number's second half, and no number comes just before it with only spaces and commas
+	 * between, so a longer run of numbers isn't read from the middle.
+	 */
+	private static final Pattern CHARTED = Pattern.compile(
+		"(?:([^:<>\\[\\]()\\n]{1,40}?):\\s+)?(?<![\\w.-])(?<!\\d[\\s,]{1,32})(-?\\d{1,9})\\s+(?:(-?\\d{1,5})\\s+)?(-?\\d{1,9})\\s+"
+			+ "\\(((?!icon:)(?:overworld|nether|end|[a-z0-9_.-]+:[a-z0-9_./-]+))?(?:,\\s*)?(?:#([0-9a-f]{6}))?((?:,\\s*)?icon:[a-z0-9_.:/-]{1,128})?\\)",
+		Pattern.CASE_INSENSITIVE
 	);
 	/** Further out than the world border, or outside any world's height, isn't a real place. */
 	private static final int MAX_HORIZONTAL = 30_000_000;
@@ -47,8 +78,15 @@ public final class WaypointShare {
 	/** How the "Add" link's command starts. */
 	private static final String ADD_COMMAND = "/diorama waypoint add ";
 
-	/** A waypoint someone shared. {@code y} is null when the sender didn't know the height. */
-	public record Shared(String name, String initials, int x, Integer y, int z, int colorIndex, String dimension) {
+	/**
+	 * A waypoint someone shared. {@code y} is null when the sender didn't know the height,
+	 * {@code color} (RGB) when the line had none, and {@code dimension} when it named none.
+	 */
+	public record Shared(String name, String initials, int x, @Nullable Integer y, int z, @Nullable Integer color, @Nullable String dimension) {
+	}
+
+	/** A shared waypoint in a chat line, where it starts and ends in the line, and whether it's in Xaero's format. */
+	private record Found(Shared shared, int start, int end, boolean xaero) {
 	}
 
 	private WaypointShare() {
@@ -113,11 +151,35 @@ public final class WaypointShare {
 		return out.toString();
 	}
 
-	/** The first shared waypoint in a chat message, if there's a well-formed one. */
+	/** The first shared waypoint in a chat message, in any of the formats read, if there's a well-formed one. */
 	public static Optional<Shared> parse(String text) {
+		return Optional.ofNullable(find(text)).map(Found::shared);
+	}
+
+	/**
+	 * The shared waypoint in pasted text, if there's one and no other after it: of two, which one
+	 * was meant can't be told.
+	 */
+	public static Optional<Shared> parseOnly(String text) {
+		Found found = find(text);
+		return found == null || find(text.substring(found.end())) != null ? Optional.empty() : Optional.of(found.shared());
+	}
+
+	/** The shared waypoint that starts first in a chat message. */
+	private static @Nullable Found find(String text) {
+		Found first = null;
+		for (Found found : new Found[] {xaero(text), bracketed(text), charted(text)}) {
+			if (found != null && (first == null || found.start() < first.start())) {
+				first = found;
+			}
+		}
+		return first;
+	}
+
+	private static @Nullable Found xaero(String text) {
 		Matcher m = SHARED.matcher(text);
 		if (!m.find()) {
-			return Optional.empty();
+			return null;
 		}
 		String name = cut(chatSafe(decode(m.group(1))).trim(), MAX_NAME).trim();
 		StringBuilder initials = new StringBuilder();
@@ -128,11 +190,164 @@ public final class WaypointShare {
 		int color = Integer.parseInt(m.group(6));
 		String xaero = m.group(7).substring("Internal-".length(), m.group(7).length() - "-waypoints".length());
 		String dimension = ourDimension(xaero);
-		if (name.isEmpty() || Math.abs(x) > MAX_HORIZONTAL || Math.abs(z) > MAX_HORIZONTAL || (y != null && Math.abs(y) > MAX_VERTICAL)
-			|| color > 15 || dimension == null) {
-			return Optional.empty();
+		if (name.isEmpty() || !inWorld(x, y, z) || color > 15 || dimension == null) {
+			return null;
 		}
-		return Optional.of(new Shared(name, initials.toString(), x, y, z, color, dimension));
+		// The palette colour the chat colour's nearest, as Diorama's own shares have always come back.
+		return new Found(new Shared(name, initials.toString(), x, y, z, paletteColor(color) & 0xFFFFFF, dimension), m.start(), m.end(), true);
+	}
+
+	/** The first of JourneyMap's or VoxelMap's lines, which are lists of keys and values in square brackets. */
+	private static @Nullable Found bracketed(String text) {
+		for (int open = text.indexOf('['); open >= 0; open = text.indexOf('[', open + 1)) {
+			Found found = bracketedAt(text, open);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The line that opens with the bracket at {@code open}: {@code key:value} pairs split by commas,
+	 * then the closing bracket. x and z, and any of y, the name, the dimension and the colour. A name
+	 * in double quotes (JourneyMap's) can hold anything but the quote; one out of quotes
+	 * (VoxelMap's, which may start with a quote that closes inside it) runs to the next comma, and has VoxelMap's look-alikes for its commas and brackets
+	 * put back. Keys only VoxelMap reads (its world, icon, and others) are passed over; a key twice,
+	 * or anything that isn't a pair, isn't a waypoint.
+	 */
+	private static @Nullable Found bracketedAt(String text, int open) {
+		int end = Math.min(text.length(), open + 1 + MAX_BRACKETED);
+		java.util.Map<String, String> values = new java.util.HashMap<>();
+		Matcher key = KEY.matcher(text);
+		int at = open + 1;
+		while (true) {
+			key.region(at, end);
+			if (!key.lookingAt()) {
+				return null;
+			}
+			String name = key.group(1).toLowerCase(Locale.ROOT);
+			at = key.end();
+			String value;
+			int close = name.equals("name") && at < end && text.charAt(at) == '"' ? quoteEnd(text, at, end) : -1;
+			if (close == UNCLOSED) {
+				return null;
+			}
+			if (close >= 0) {
+				value = text.substring(at + 1, close);
+				at = close + 1;
+			} else {
+				int stop = at;
+				while (stop < end && text.charAt(stop) != ',' && text.charAt(stop) != ']' && text.charAt(stop) != '[') {
+					stop++;
+				}
+				value = text.substring(at, stop).trim();
+				if (name.equals("name")) {
+					value = value.replace('\uFE50', ',').replace('\u27E6', '[').replace('\u27E7', ']');
+				}
+				at = stop;
+			}
+			while (at < end && Character.isWhitespace(text.charAt(at))) {
+				at++;
+			}
+			if (values.putIfAbsent(name, value) != null || at >= end) {
+				return null;
+			}
+			char next = text.charAt(at++);
+			if (next == ']') {
+				break;
+			}
+			if (next != ',') {
+				return null;
+			}
+		}
+		String x = values.get("x");
+		String y = values.get("y");
+		String z = values.get("z");
+		if (x == null || z == null || !INTEGER.matcher(x).matches() || !INTEGER.matcher(z).matches() || (y != null && !INTEGER.matcher(y).matches())) {
+			return null;
+		}
+		// VoxelMap lists every dimension a waypoint shows in, split by '#'; the first is where it is.
+		String dimensions = values.get("dimensions");
+		String named = values.getOrDefault("dim", values.getOrDefault("dimension", dimensions == null ? null : dimensions.split("#", 2)[0]));
+		String dimension = named == null || named.isBlank() ? null : dimensionId(named);
+		if (named != null && !named.isBlank() && dimension == null) {
+			return null;
+		}
+		Matcher colour = HEX_COLOUR.matcher(values.getOrDefault("color", ""));
+		Integer color = colour.matches() ? Integer.valueOf(Integer.parseInt(colour.group(1), 16)) : null;
+		Shared shared = sharedAt(values.get("name"), Integer.parseInt(x), y == null ? null : Integer.parseInt(y), Integer.parseInt(z), color, dimension);
+		return shared == null ? null : new Found(shared, open, at, false);
+	}
+
+	/** {@link #quoteEnd}'s answer for a quote that never closes, which no mod sends. */
+	private static final int UNCLOSED = -2;
+
+	/**
+	 * Where the quote that opens at {@code open} closes, if it closes before {@code end} with only
+	 * spaces between it and the next comma or the closing bracket; -1 if it closes elsewhere, as in
+	 * a VoxelMap name like {@code "The" Mine}; {@link #UNCLOSED} if it never closes.
+	 */
+	private static int quoteEnd(String text, int open, int end) {
+		int close = text.indexOf('"', open + 1);
+		if (close < 0 || close >= end) {
+			return UNCLOSED;
+		}
+		int after = close + 1;
+		while (after < end && Character.isWhitespace(text.charAt(after))) {
+			after++;
+		}
+		return after < end && (text.charAt(after) == ',' || text.charAt(after) == ']') ? close : -1;
+	}
+
+	/** The first of Charted's lines. */
+	private static @Nullable Found charted(String text) {
+		Matcher m = CHARTED.matcher(text);
+		while (m.find()) {
+			if (m.group(5) == null && m.group(6) == null && m.group(7) == null) {
+				continue;
+			}
+			String word = m.group(5) == null ? null : m.group(5).toLowerCase(Locale.ROOT);
+			String dimension = dimensionId(word == null ? "overworld" : switch (word) {
+				case "nether" -> "the_nether";
+				case "end" -> "the_end";
+				default -> word;
+			});
+			Integer color = m.group(6) == null ? null : Integer.valueOf(Integer.parseInt(m.group(6), 16));
+			Shared shared = dimension == null ? null : sharedAt(m.group(1), Integer.parseInt(m.group(2)), m.group(3) == null ? null : Integer.parseInt(m.group(3)),
+				Integer.parseInt(m.group(4)), color, dimension);
+			if (shared != null) {
+				return new Found(shared, m.start(), m.end(), false);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * A waypoint from JourneyMap's, VoxelMap's or Charted's line, which may have no name, or null if
+	 * it's somewhere no world has. A waypoint with no name is called what Diorama calls a shared
+	 * location.
+	 */
+	private static @Nullable Shared sharedAt(@Nullable String name, int x, @Nullable Integer y, int z, @Nullable Integer color, @Nullable String dimension) {
+		if (!inWorld(x, y, z)) {
+			return null;
+		}
+		String cleaned = name == null ? "" : cut(chatSafe(name).trim(), MAX_NAME).trim();
+		if (cleaned.isEmpty()) {
+			cleaned = Component.translatable("diorama.menu.shared_location").getString();
+		}
+		return new Shared(cleaned, "", x, y, z, color, dimension);
+	}
+
+	/** A dimension id from a line, or null if it isn't one. One without a namespace is the game's own, as the game reads it. */
+	private static @Nullable String dimensionId(String named) {
+		String id = named.trim().toLowerCase(Locale.ROOT);
+		id = id.indexOf(':') >= 0 ? id : "minecraft:" + id;
+		return DIMENSION_ID.matcher(id).matches() ? id : null;
+	}
+
+	private static boolean inWorld(long x, @Nullable Integer y, long z) {
+		return Math.abs(x) <= MAX_HORIZONTAL && Math.abs(z) <= MAX_HORIZONTAL && (y == null || Math.abs(y) <= MAX_VERTICAL);
 	}
 
 	/** At most {@code max} characters of {@code text}, never splitting a character in two. */
@@ -149,23 +364,35 @@ public final class WaypointShare {
 	 * every line as it arrives and again as chat adds it, so a line that has its link is left alone.
 	 */
 	public static Component withAddLink(Component message) {
-		Optional<Shared> shared = parse(message.getString());
-		if (shared.isEmpty() || hasAddLink(message)) {
-			return message;
-		}
-		Minecraft mc = Minecraft.getInstance();
-		int y = shared.get().y() != null ? shared.get().y() : mc.player != null ? mc.player.getBlockY() : 64;
-		return message.copy().append(" ").append(addLink(shared.get(), y));
+		return withAddLink(message, false);
 	}
 
 	/**
 	 * The line as it arrives from the server or a player, before chat or a chat mod has it, with its
-	 * "[Add]" link. Left as it is beside Xaero's Minimap, which reads the same line, takes it out of
-	 * chat and posts one of its own with its own link: a link added first would end up in the
-	 * waypoint it reads.
+	 * "[Add]" link. A line in Xaero's format is left as it is beside Xaero's Minimap, which reads the
+	 * same line, takes it out of chat and posts one of its own with its own link: a link added first
+	 * would end up in the waypoint it reads.
 	 */
 	public static Component withAddLinkOnArrival(Component message) {
-		return XaeroInstalled.YES ? message : withAddLink(message);
+		return withAddLink(message, true);
+	}
+
+	private static Component withAddLink(Component message, boolean arriving) {
+		if (hasAddLink(message)) {
+			return message;
+		}
+		Found found = find(message.getString());
+		if (found == null || (arriving && found.xaero() && XaeroInstalled.YES)) {
+			return message;
+		}
+		Shared shared = found.shared();
+		if (shared.dimension() == null) {
+			String here = Waypoints.dimension();
+			shared = new Shared(shared.name(), shared.initials(), shared.x(), shared.y(), shared.z(), shared.color(), here != null ? here : "minecraft:overworld");
+		}
+		Minecraft mc = Minecraft.getInstance();
+		int y = shared.y() != null ? shared.y() : mc.player != null ? mc.player.getBlockY() : 64;
+		return message.copy().append(" ").append(addLink(shared, y));
 	}
 
 	/**
@@ -197,9 +424,9 @@ public final class WaypointShare {
 		}, Style.EMPTY).isPresent();
 	}
 
-	/** The command the "Add" link runs for a shared waypoint. */
+	/** The command the "Add" link runs for a shared waypoint: its colour as RGB, or -1 for a fresh one. */
 	public static String addCommand(Shared shared, int y) {
-		return ADD_COMMAND + shared.x() + " " + y + " " + shared.z() + " " + shared.colorIndex()
+		return ADD_COMMAND + shared.x() + " " + y + " " + shared.z() + " " + (shared.color() == null ? -1 : shared.color() & 0xFFFFFF)
 			+ " \"" + shared.dimension() + "\" \"" + shared.initials() + "\" " + shared.name();
 	}
 
@@ -213,7 +440,7 @@ public final class WaypointShare {
 
 	/**
 	 * {@code /diorama waypoint add <x> <y> <z> <colour> "<dimension>" "<initials>" <name>}, which the
-	 * "Add" link runs, and {@code /diorama waypoint list}, which the Xaero's import line's link runs.
+	 * "Add" link runs, with the colour as RGB or -1 for one a new waypoint would get, and {@code /diorama waypoint list}, which the Xaero's import line's link runs.
 	 * Built with Brigadier alone, so they go in either loader's client commands.
 	 */
 	public static <S> void register(CommandDispatcher<S> dispatcher) {
@@ -225,7 +452,7 @@ public final class WaypointShare {
 					.then(RequiredArgumentBuilder.<S, Integer>argument("x", IntegerArgumentType.integer())
 						.then(RequiredArgumentBuilder.<S, Integer>argument("y", IntegerArgumentType.integer())
 							.then(RequiredArgumentBuilder.<S, Integer>argument("z", IntegerArgumentType.integer())
-								.then(RequiredArgumentBuilder.<S, Integer>argument("colour", IntegerArgumentType.integer(0, 15))
+								.then(RequiredArgumentBuilder.<S, Integer>argument("colour", IntegerArgumentType.integer(-1, 0xFFFFFF))
 									.then(RequiredArgumentBuilder.<S, String>argument("dimension", StringArgumentType.string())
 										.then(RequiredArgumentBuilder.<S, String>argument("initials", StringArgumentType.string())
 											.then(RequiredArgumentBuilder.<S, String>argument("name", StringArgumentType.greedyString())
@@ -241,13 +468,14 @@ public final class WaypointShare {
 
 	private static <S> int add(CommandContext<S> context) {
 		String name = StringArgumentType.getString(context, "name");
+		int colour = IntegerArgumentType.getInteger(context, "colour");
 		Waypoint waypoint = new Waypoint(
 			cut(name, MAX_NAME),
 			IntegerArgumentType.getInteger(context, "x"),
 			IntegerArgumentType.getInteger(context, "y"),
 			IntegerArgumentType.getInteger(context, "z"),
 			StringArgumentType.getString(context, "dimension"),
-			paletteColor(IntegerArgumentType.getInteger(context, "colour"))
+			colour < 0 ? Waypoints.freshColor() : 0xFF000000 | colour
 		);
 		String initials = StringArgumentType.getString(context, "initials");
 		if (!initials.isEmpty()) {

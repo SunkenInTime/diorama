@@ -373,6 +373,11 @@ final class GoToCoordinatesTest {
 		read("<Alex> xaero-waypoint:Base:B:120:64:-340:5:false:0:Internal-the-nether-waypoints", 120, 64, -340, "minecraft:the_nether");
 		read("xaero-waypoint:Base:B:120:~:-340:5:false:0:Internal-overworld-waypoints", 120, null, -340, "minecraft:overworld");
 		read("120.9 -0.5", 120, null, -1, null);
+		// VoxelMap's line, with its name out of quotes, and Charted's.
+		read("[name:Base x:200, x:120, y:64, z:-340, dim:minecraft:the_nether, icon:skull]", 120, 64, -340, "minecraft:the_nether");
+		read("<Alex> Base: 120 64 -340 (nether, #d24c4c)", 120, 64, -340, "minecraft:the_nether");
+		read("Base: 120 -340 (#d24c4c)", 120, null, -340, "minecraft:overworld");
+		read("Base: 120 64 -340 (icon:castle)", 120, 64, -340, "minecraft:overworld");
 		// A name in quotes is no place to look for coordinates.
 		read("[name:\"Base x:200\", x:120, y:80, z:-340, dim:minecraft:the_nether]", 120, 80, -340, "minecraft:the_nether");
 		read("[name:\"Y64 Base 7\", x:120, y:80, z:-340]", 120, 80, -340, null);
@@ -388,7 +393,8 @@ final class GoToCoordinatesTest {
 			// A sentence, two places at once, a command that goes somewhere else than its numbers say: the whole text has to be the place.
 			"Meet at 120, 64, -340.", "Base x: 120 z: -340. Portal x: 800 z: 950", "x: 1 x: 2 z: 3",
 			"/execute in minecraft:the_nether at @s run tp @s 120 64 -340", "/execute as @s in minecraft:the_nether run tp @s 120 64 -340",
-			"/tp 12345 120 64 -340", "/tp @e[name=\"Base 5\"] 120 64 -340"}) {
+			"/tp 12345 120 64 -340", "/tp @e[name=\"Base 5\"] 120 64 -340", "Base: 120 64 -340", "Base: 120 64 -340 (soon)",
+			"Chunk bounds: 120 64 -340 128 (nether)", "Meet at [x:120, y:64, z:-340] or [x:500, y:60, z:900]"}) {
 			MapCoordinates.Place place = MapCoordinates.parse(none);
 			if (place != null) {
 				throw new AssertionError("\"" + none + "\" was read as " + place);
