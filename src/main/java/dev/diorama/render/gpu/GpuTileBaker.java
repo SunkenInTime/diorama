@@ -402,31 +402,39 @@ public final class GpuTileBaker {
 			int originZ = mesh.originZ;
 			// Sky slots: the opaque faces first, then the water; plants and glass don't use them.
 			boolean sky = mesh.voxels != null;
-			ByteBuffer faces = MemoryUtil.memAlloc(Math.max(1, this.faceCount() * FACE_BYTES)).order(ByteOrder.LITTLE_ENDIAN);
-			putFaces(faces, mesh.opaque, originX, originZ, sky ? 0 : -1);
-			putFaces(faces, mesh.tinted, originX, originZ, -1);
-			putFaces(faces, mesh.water, originX, originZ, sky ? this.opaqueCount : -1);
-			faces.flip();
-			this.faces = faces;
-			ByteBuffer casters = MemoryUtil.memAlloc(Math.max(1, this.casterCount * CASTER_BYTES)).order(ByteOrder.LITTLE_ENDIAN);
-			GpuMesher.Quads d = mesh.casters;
-			for (int q = 0; q < this.casterCount; q++) {
-				int i = q * GpuMesher.STRIDE;
-				casters.putShort((short) (d.get(i) - originX)).putShort((short) d.get(i + 1)).putShort((short) (d.get(i + 2) - originZ)).putShort((short) d.get(i + 3));
-				casters.putInt(d.get(i + 8)).putInt(d.get(i + 9));
-			}
-			casters.flip();
-			this.casters = casters;
-			this.look = MapStyle.get();
-			this.uniforms = uniforms(mesh, originX, originZ, this.look);
-			if (sky) {
-				// Whole rows, as the texture upload takes them.
-				this.voxelRows = (mesh.voxelCount + VOXEL_WIDTH - 1) / VOXEL_WIDTH;
-				ByteBuffer voxels = MemoryUtil.memCalloc(Math.max(1, this.voxelRows) * VOXEL_WIDTH * 4).order(ByteOrder.LITTLE_ENDIAN);
-				voxels.asIntBuffer().put(mesh.voxels, 0, mesh.voxelCount);
-				this.voxels = voxels;
-			} else {
-				this.voxelRows = 0;
+			try {
+				// Each buffer is the job's as soon as it's made, so a failure further on frees it.
+				ByteBuffer faces = MemoryUtil.memAlloc(Math.max(1, this.faceCount() * FACE_BYTES)).order(ByteOrder.LITTLE_ENDIAN);
+				this.faces = faces;
+				putFaces(faces, mesh.opaque, originX, originZ, sky ? 0 : -1);
+				putFaces(faces, mesh.tinted, originX, originZ, -1);
+				putFaces(faces, mesh.water, originX, originZ, sky ? this.opaqueCount : -1);
+				faces.flip();
+				ByteBuffer casters = MemoryUtil.memAlloc(Math.max(1, this.casterCount * CASTER_BYTES)).order(ByteOrder.LITTLE_ENDIAN);
+				this.casters = casters;
+				GpuMesher.Quads d = mesh.casters;
+				for (int q = 0; q < this.casterCount; q++) {
+					int i = q * GpuMesher.STRIDE;
+					casters.putShort((short) (d.get(i) - originX)).putShort((short) d.get(i + 1)).putShort((short) (d.get(i + 2) - originZ)).putShort((short) d.get(i + 3));
+					casters.putInt(d.get(i + 8)).putInt(d.get(i + 9));
+				}
+				casters.flip();
+				this.look = MapStyle.get();
+				this.uniforms = uniforms(mesh, originX, originZ, this.look);
+				if (sky) {
+					// Whole rows, as the texture upload takes them.
+					this.voxelRows = (mesh.voxelCount + VOXEL_WIDTH - 1) / VOXEL_WIDTH;
+					ByteBuffer voxels = MemoryUtil.memCalloc(Math.max(1, this.voxelRows) * VOXEL_WIDTH * 4).order(ByteOrder.LITTLE_ENDIAN);
+					this.voxels = voxels;
+					voxels.asIntBuffer().put(mesh.voxels, 0, mesh.voxelCount);
+				} else {
+					this.voxelRows = 0;
+				}
+			} catch (Throwable t) {
+				// Nothing else holds these: the caller never gets the job.
+				this.free();
+				mesh.freeFaces();
+				throw t;
 			}
 			// Packed: the mesh's face lists aren't needed any more.
 			mesh.freeFaces();

@@ -2657,6 +2657,10 @@ public class DioramaClientTest implements FabricClientGameTest {
 			}
 			int cut = context.computeOnClient(mc -> mc.player.getBlockY() - 8);
 			summary.append(compareTiles(context, out, "nether" + n + "-cave", cut, false, null)).append('\n');
+			if (n == 0) {
+				// A slice cut high over the roof, where the slice is all air above the tallest block (#531).
+				summary.append(compareTiles(context, out, "nether0-over-roof", 230, false, null)).append('\n');
+			}
 		}
 		world.getServer().runCommand("execute in minecraft:overworld run tp @a 0 100 0");
 		context.waitFor(mc -> mc.level.dimension() == net.minecraft.world.level.Level.OVERWORLD
