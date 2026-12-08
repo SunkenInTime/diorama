@@ -1554,7 +1554,9 @@ public final class GpuMesher {
 		int sy0 = (fy0 - 2) >> 4;
 		int sy1 = (Math.min(fy1 + up, mesh.rayTop) + 1) >> 4;
 		int nx = sx1 - sx0 + 1;
-		int ny = sy1 - sy0 + 1;
+		// Nothing at or above rayTop blocks a ray, and rays only go up from the faces. A slice cut
+		// high over the Nether's roof reaches only air, down to sections wholly above it: no table.
+		int ny = Math.max(0, sy1 - sy0 + 1);
 		int nz = sz1 - sz0 + 1;
 		int tableSize = nx * ny * nz;
 		int[] out = new int[tableSize + 128 * 64];

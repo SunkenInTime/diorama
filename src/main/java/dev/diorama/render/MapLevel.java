@@ -1370,38 +1370,38 @@ public final class MapLevel implements ChunkSource {
 			try {
 				TileStore.Saved saved = saveTo == null ? null : saveTo.readSaved(key);
 				ChunkSource source = this.sourceFor(store);
-				dev.diorama.bake.GpuMesher.Mesh mesh;
 				try {
-					mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, fog, overlays, spotsOf(saved), store != null);
+					dev.diorama.bake.GpuMesher.Mesh mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, fog, overlays, spotsOf(saved), store != null);
+					// Only the spots outlive the mesh: it is freed once drawn.
+					int[] meshSpots = mesh.spots;
+					dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> BAKERS.execute(() -> {
+						try {
+							if (!result.declined()) {
+								dev.diorama.render.gpu.GpuBakeCheck.drawn(result.pixels() != null);
+							}
+							TileImage image = result.pixels() == null
+								? TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays)
+								: TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
+							// The mesh's walk found the spots in the chunks the GPU drew; else they're picked now.
+							image = result.pixels() != null && meshSpots != null
+								? image.withSpots(TileSpots.fromMesh(meshSpots, store.spots(key)))
+								: this.withSpots(image, source, looks, fog, store);
+							this.finished.add(image.withGeneration(generation));
+						} catch (Throwable t) {
+							logFailed("Failed to finish GPU tile {}", key, t);
+							this.finished.add(TileImage.failed(key).withGeneration(generation));
+						}
+					}));
 				} catch (BlockLooks.StatesRenumbered e) {
 					throw e;
 				} catch (Throwable t) {
+					// Meshing or packing it failed. A failed tile is asked for again at once, and
+					// would fail the same way every frame: trace it instead, as from the save.
 					Diorama.LOGGER.error("Failed to mesh tile {}; tracing it", key, t);
 					dev.diorama.render.gpu.GpuBakeCheck.drawn(false);
 					TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays);
 					this.finished.add(this.withSpots(image, source, looks, fog, store).withGeneration(generation));
-					return;
 				}
-				// Only the spots outlive the mesh: it is freed once drawn.
-				int[] meshSpots = mesh.spots;
-				dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> BAKERS.execute(() -> {
-					try {
-						if (!result.declined()) {
-							dev.diorama.render.gpu.GpuBakeCheck.drawn(result.pixels() != null);
-						}
-						TileImage image = result.pixels() == null
-							? TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays)
-							: TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
-						// The mesh's walk found the spots in the chunks the GPU drew; else they're picked now.
-						image = result.pixels() != null && meshSpots != null
-							? image.withSpots(TileSpots.fromMesh(meshSpots, store.spots(key)))
-							: this.withSpots(image, source, looks, fog, store);
-						this.finished.add(image.withGeneration(generation));
-					} catch (Throwable t) {
-						logFailed("Failed to finish GPU tile {}", key, t);
-						this.finished.add(TileImage.failed(key).withGeneration(generation));
-					}
-				}));
 			} catch (Throwable t) {
 				logFailed("Failed to mesh tile {}", key, t);
 				this.finished.add(TileImage.failed(key).withGeneration(generation));
