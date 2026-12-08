@@ -1397,7 +1397,7 @@ public final class MapLevel implements ChunkSource {
 				} catch (Throwable t) {
 					// Meshing or packing it failed. A failed tile is asked for again at once, and
 					// would fail the same way every frame: trace it instead, as from the save.
-					Diorama.LOGGER.error("Failed to mesh tile {}; tracing it", key, t);
+					Diorama.LOGGER.error("Failed to mesh or pack tile {} for the GPU; tracing it", key, t);
 					dev.diorama.render.gpu.GpuBakeCheck.drawn(false);
 					TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays);
 					this.finished.add(this.withSpots(image, source, looks, fog, store).withGeneration(generation));
@@ -1417,7 +1417,7 @@ public final class MapLevel implements ChunkSource {
 	private void checkOnGpu(TileKey key, BlockLooks looks, int generation, boolean fog, @Nullable Overlays overlays, int view) {
 		CHECKER.execute(() -> {
 			boolean answered = false;
-			boolean meshed = false;
+			boolean tracing = false;
 			try {
 				// Both bakes read the same chunks, even while more are arriving, so only the GPU
 				// can make them differ.
@@ -1426,9 +1426,10 @@ public final class MapLevel implements ChunkSource {
 				// if the last saw the same as before the first, the two bakes show one look.
 				dev.diorama.MapStyle look = dev.diorama.MapStyle.get();
 				dev.diorama.bake.GpuMesher.Mesh mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, fog, overlays);
-				meshed = true;
+				tracing = true;
 				byte[] info = overlays != null ? new byte[Projection.TILE_PIXELS * Projection.TILE_PIXELS] : null;
 				int[] traced = TileBaker.reference(key, source, looks, fog, overlays, info);
+				tracing = false;
 				// An empty mesh, or one left to the tracer, never reaches the GPU.
 				if (!mesh.empty && !mesh.traceInstead) {
 					dev.diorama.render.gpu.GpuBakeCheck.checking(view, overlays != null);
@@ -1450,9 +1451,10 @@ public final class MapLevel implements ChunkSource {
 				answered = true;
 			} catch (Throwable t) {
 				if (!answered) {
-					// The check tile never reached the GPU: hand its turn back. If the mesher failed, it
-					// counts against GPU baking, or every tile of this view would try and fail again.
-					dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, !meshed && !(t instanceof BlockLooks.StatesRenumbered));
+					// The check tile never reached the GPU: hand its turn back. If meshing or packing it
+					// failed, not the tracer, it counts against GPU baking, or every tile of this view
+					// would try and fail again.
+					dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, !tracing && !(t instanceof BlockLooks.StatesRenumbered));
 				}
 				logFailed("Failed to check tile {} on the GPU", key, t);
 			}
