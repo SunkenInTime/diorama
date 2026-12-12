@@ -5082,28 +5082,46 @@ public class DioramaClientTest implements FabricClientGameTest {
 		world.getServer().runCommand("tp @a " + (west.getX() + 2) + " " + west.getY() + " " + west.getZ());
 		context.waitTicks(5);
 		renameWaystone(world, westId, "Mine");
+		context.waitFor(mc -> WaypointStore.get().waystones().stream().anyMatch(w -> w.name.equals("Mine")), 200);
+		// Waystones for 1.20.1 and 1.21.11 closes the player's screen after an edit, as it closes
+		// its own edit screen; that closes the list here, so open it again.
+		context.waitTicks(5);
+		if (context.computeOnClient(mc -> !(mc.gui.screen() instanceof WaypointListScreen))) {
+			context.setScreen(() -> new WaypointListScreen(null));
+			context.waitTicks(3);
+			for (int i = 0; i < 8 && !context.computeOnClient(mc -> folderTitle(mc).startsWith("Waystones")); i++) {
+				clickButton(context, ">");
+			}
+		}
 		context.waitFor(mc -> ((WaypointListScreen) mc.gui.screen()).shown().stream().anyMatch(w -> w.name.equals("Mine")), 200);
 		world.getServer().runCommand("tp @a " + cx + " " + y + " " + cz);
 		context.setScreen(() -> null);
 
-		// Picking one up with Silk Touch removes it. Waystones keeps it activated and sends no new
-		// list for this, so only its removal message can take it off. In survival, so it drops.
-		world.getServer().runCommand("gamemode survival @a");
-		world.getServer().runCommand("item replace entity @a weapon.mainhand with diamond_pickaxe");
-		world.getServer().runCommand("enchant @a minecraft:silk_touch");
-		world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().get(0).gameMode.destroyBlock(west));
-		context.waitFor(mc -> WaypointStore.get().waystones().stream().noneMatch(w -> w.id.equals(westId)), 200);
-		world.getServer().runCommand("tp @a " + west.getX() + " " + west.getY() + " " + west.getZ());
-		for (int tick = 0; tick < 200 && world.getServer().computeOnServer(server -> waystoneSlot(server) < 0); tick++) {
-			context.waitTick();
+		if (waystonesClass("api.KnownWaystonesEvent") != null) {
+			// Waystones for 1.20.1 has no removal message, and goes on sending one picked up with
+			// Silk Touch from where it stood. Broken, it's gone from the full list sent after.
+			world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().get(0).gameMode.destroyBlock(west));
+			context.waitFor(mc -> WaypointStore.get().waystones().stream().noneMatch(w -> w.id.equals(westId)), 200);
+		} else {
+			// Picking one up with Silk Touch removes it. Waystones keeps it activated and sends no
+			// new list for this, so only its removal message can take it off. In survival, so it drops.
+			world.getServer().runCommand("gamemode survival @a");
+			world.getServer().runCommand("item replace entity @a weapon.mainhand with diamond_pickaxe");
+			world.getServer().runCommand("enchant @a minecraft:silk_touch");
+			world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().get(0).gameMode.destroyBlock(west));
+			context.waitFor(mc -> WaypointStore.get().waystones().stream().noneMatch(w -> w.id.equals(westId)), 200);
+			world.getServer().runCommand("tp @a " + west.getX() + " " + west.getY() + " " + west.getZ());
+			for (int tick = 0; tick < 200 && world.getServer().computeOnServer(server -> waystoneSlot(server) < 0); tick++) {
+				context.waitTick();
+			}
+			if (world.getServer().computeOnServer(server -> waystoneSlot(server) < 0)) {
+				throw new AssertionError("The waystone picked up with Silk Touch didn't drop into the inventory");
+			}
+			world.getServer().runCommand("gamemode creative @a");
+			pickedUpWaystone = westId;
+			pickedUpAt = west;
 		}
-		if (world.getServer().computeOnServer(server -> waystoneSlot(server) < 0)) {
-			throw new AssertionError("The waystone picked up with Silk Touch didn't drop into the inventory");
-		}
-		world.getServer().runCommand("gamemode creative @a");
 		world.getServer().runCommand("tp @a " + cx + " " + y + " " + cz);
-		pickedUpWaystone = westId;
-		pickedUpAt = west;
 		// Waystones' own screen forgets one on the client before telling the server, which sends no
 		// new list back: do what that screen does on the client.
 		context.runOnClient(mc -> {
@@ -5112,7 +5130,8 @@ public class DioramaClientTest implements FabricClientGameTest {
 				// A copy, as forgetting one changes the list.
 				for (Object waystone : List.copyOf((java.util.Collection<?>) api.getMethod("getActivatedWaystones", net.minecraft.world.entity.player.Player.class).invoke(null, mc.player))) {
 					Class<?> manager = waystonesClass("core.PlayerWaystoneManager");
-					Class<?> type = waystonesClass("api.Waystone");
+					// IWaystone in Waystones for 1.20.1.
+					Class<?> type = waystonesClass("api.Waystone") != null ? waystonesClass("api.Waystone") : waystonesClass("api.IWaystone");
 					manager.getMethod("deactivateWaystone", net.minecraft.world.entity.player.Player.class, type).invoke(null, mc.player, waystone);
 				}
 			} catch (ReflectiveOperationException e) {
@@ -6025,6 +6044,10 @@ public class DioramaClientTest implements FabricClientGameTest {
 			}
 		});
 		BlockPos spot = pickedUpAt;
+		if (spot == null) {
+			// Waystones for 1.20.1: none was picked up.
+			return;
+		}
 		world.getServer().runCommand("tp @a " + (spot.getX() + 2) + " " + spot.getY() + " " + spot.getZ());
 		context.waitTicks(20);
 		world.getServer().runOnServer(server -> {
@@ -6075,6 +6098,10 @@ public class DioramaClientTest implements FabricClientGameTest {
 				return e.toString();
 			}
 		});
+		// The map round the waystones, as the player would see it.
+		context.setScreen(() -> null);
+		openMapOnPlayer(context);
+		context.takeScreenshot("waystones-missing");
 		throw new AssertionError("Expected " + count + " waystones: " + blocks + known);
 	}
 
@@ -6095,8 +6122,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 					message = waystonesClass("network.message.ServerboundEditWaystonePacket");
 				}
 				Class<?> visibility = waystonesClass("api.WaystoneVisibility");
-				Object activation = visibility.getField("ACTIVATION").get(null);
-				Object edit = message.getConstructor(UUID.class, String.class, visibility).newInstance(id, name, activation);
+				// Waystones for 1.20.1 has a global flag instead.
+				Object edit = visibility == null ? message.getConstructor(UUID.class, String.class, boolean.class).newInstance(id, name, false)
+					: message.getConstructor(UUID.class, String.class, visibility).newInstance(id, name, visibility.getField("ACTIVATION").get(null));
 				message.getMethod("handle", net.minecraft.server.level.ServerPlayer.class, message).invoke(null, server.getPlayerList().getPlayers().get(0), edit);
 			} catch (ReflectiveOperationException e) {
 				throw new AssertionError(e);

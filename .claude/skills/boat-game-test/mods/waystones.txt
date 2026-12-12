@@ -1,0 +1,14 @@
+# Waystones and Balm, for the waystones section: 14.1.21 on 1.20.1, whose events have other names
+# and no removal event, 21.1 on NeoForge 1.21.1, 21.11 on 1.21.11 (events as records), 26.3 with
+# Shogi. One line per jar: <node> <url>.
+1.20.1-forge https://cdn.modrinth.com/data/LOpKHB2A/versions/Y0IgdaoP/waystones-forge-1.20.1-14.1.21.jar
+1.20.1-forge https://cdn.modrinth.com/data/MBAkmtvl/versions/dDN38ae7/balm-forge-1.20.1-7.3.44.jar
+1.20.1 https://cdn.modrinth.com/data/LOpKHB2A/versions/LcO5SBoa/waystones-fabric-1.20.1-14.1.21.jar
+1.20.1 https://cdn.modrinth.com/data/MBAkmtvl/versions/R0jLIYXC/balm-fabric-1.20.1-7.3.44.jar
+1.21.1-neoforge https://cdn.modrinth.com/data/LOpKHB2A/versions/EpHwPiaA/waystones-neoforge-1.21.1-21.1.48.jar
+1.21.1-neoforge https://cdn.modrinth.com/data/MBAkmtvl/versions/b9HO7oBA/balm-neoforge-1.21.1-21.0.68.jar
+1.21.11 https://cdn.modrinth.com/data/LOpKHB2A/versions/MydMW2TT/waystones-fabric-1.21.11-21.11.9.jar
+1.21.11 https://cdn.modrinth.com/data/MBAkmtvl/versions/5POKgjJn/balm-fabric-1.21.11-21.11.9.1.jar
+26.3 https://cdn.modrinth.com/data/LOpKHB2A/versions/ErVJRuWP/waystones-fabric-26.3-26.3.0.4.jar
+26.3 https://cdn.modrinth.com/data/MBAkmtvl/versions/Y4W5Ikou/balm-fabric-26.3-26.3.0.4.jar
+26.3 https://cdn.modrinth.com/data/bi4iCmsw/versions/9gkJoFhj/shogi-fabric-26.3-26.3.0.3.jar

@@ -36,8 +36,11 @@ import org.jspecify.annotations.Nullable;
  * <p>Diorama doesn't build against Waystones. When Waystones is installed, this class looks up
  * Waystones' client events by name, because they changed shape across versions: before 1.21.11
  * they register through {@code Balm.getEvents().onEvent(...)} and have {@code getX()} getters,
- * and from 1.21.11 each event is a record with its own {@code EVENT} field. If anything isn't where
- * this class expects it, it logs once and stays off.
+ * and from 1.21.11 each event is a record with its own {@code EVENT} field. Waystones for 1.20.1
+ * (14.x) has them outside the {@code event} package, fires an event only for the ordinary
+ * waystones' list ({@code KnownWaystonesEvent}, which says no kind), has no removal event, and
+ * names waystones with plain strings. If anything isn't where this class expects it, it logs once
+ * and stays off.
  */
 public final class Waystones {
 	private static final String API = "net.blay09.mods.waystones.api.";
@@ -99,9 +102,13 @@ public final class Waystones {
 			return;
 		}
 		try {
-			listen("WaystonesListReceivedEvent", Waystones::listReceived);
-			listen("WaystoneUpdateReceivedEvent", Waystones::updateReceived);
-			listen("WaystoneRemoveReceivedEvent", Waystones::removeReceived);
+			Class<?> list = event("event.WaystonesListReceivedEvent", "KnownWaystonesEvent");
+			listen(list, Waystones::listReceived);
+			listen(event("event.WaystoneUpdateReceivedEvent", "WaystoneUpdateReceivedEvent"), Waystones::updateReceived);
+			// Waystones for 1.20.1 has none: it sends the whole list again when one is destroyed.
+			if (!list.getSimpleName().equals("KnownWaystonesEvent")) {
+				listen(event("event.WaystoneRemoveReceivedEvent"), Waystones::removeReceived);
+			}
 			Class<?> api = Class.forName(API + "WaystonesAPI");
 			for (Method method : api.getMethods()) {
 				if (method.getName().equals("getActivatedWaystones") && method.getParameterCount() == 1 && Modifier.isStatic(method.getModifiers())) {
@@ -122,9 +129,20 @@ public final class Waystones {
 		*///?}
 	}
 
+	/** The first of these classes in Waystones' API package that this version has. */
+	private static Class<?> event(String... names) throws ClassNotFoundException {
+		for (String name : names) {
+			try {
+				return Class.forName(API + name);
+			} catch (ClassNotFoundException e) {
+				// Another version's name; try the next.
+			}
+		}
+		throw new ClassNotFoundException(API + String.join("/", names));
+	}
+
 	/** Registers a handler for one of Waystones' client events, in whichever way this version takes. */
-	private static void listen(String name, Handler handler) throws ReflectiveOperationException {
-		Class<?> event = Class.forName(API + "event." + name);
+	private static void listen(Class<?> event, Handler handler) throws ReflectiveOperationException {
 		Consumer<Object> guarded = e -> {
 			if (!failed) {
 				try {
@@ -163,9 +181,13 @@ public final class Waystones {
 		void handle(Object event) throws ReflectiveOperationException;
 	}
 
-	/** One kind's full list: waystones of that kind that aren't in it are gone. */
+	/**
+	 * One kind's full list: waystones of that kind that aren't in it are gone. Waystones for 1.20.1
+	 * says no kind, as the list it fires the event for is only ever the ordinary waystones'.
+	 */
 	private static void listReceived(Object event) throws ReflectiveOperationException {
-		String kind = String.valueOf(get(event, "getWaystoneType", "waystoneType"));
+		Object type = getIfAny(event, "getWaystoneType", "waystoneType");
+		String kind = type == null ? WAYSTONE : String.valueOf(type);
 		if (!shown(kind)) {
 			return;
 		}
@@ -339,12 +361,14 @@ public final class Waystones {
 	/** A waystone as a waypoint, or null for one that isn't placed in the world (picked up with Silk Touch). */
 	private static @Nullable Waypoint waypoint(Object waystone) throws ReflectiveOperationException {
 		String kind = kind(waystone);
-		if (!shown(kind) || (Boolean) get(waystone, "isTransient")) {
+		// Waystones for 1.20.1 has no transient waystones.
+		if (!shown(kind) || Boolean.TRUE.equals(getIfAny(waystone, "isTransient"))) {
 			return null;
 		}
-		Component name = (Boolean) get(waystone, "hasName")
-			? (Component) get(waystone, "getEffectiveName", "getName")
-			: Component.translatable("diorama.waystones.untitled");
+		// A string before 1.21.
+		Object named = (Boolean) get(waystone, "hasName") ? get(waystone, "getEffectiveName", "getName") : null;
+		Component name = named == null ? Component.translatable("diorama.waystones.untitled")
+			: named instanceof Component component ? component : Component.literal(String.valueOf(named));
 		BlockPos pos = (BlockPos) get(waystone, "getPos");
 		ResourceKey<?> dimension = (ResourceKey<?>) get(waystone, "getDimension");
 		String dye = kind.substring(kind.indexOf(':') + 1, kind.length() - (kind.endsWith("_sharestone") ? "_sharestone".length() : 0));
@@ -360,14 +384,28 @@ public final class Waystones {
 	 * own, which a Fabric install leaves as they are.
 	 */
 	private static Object get(Object target, String... names) throws ReflectiveOperationException {
+		Method method = find(target, names);
+		if (method == null) {
+			throw new NoSuchMethodException(target.getClass().getName() + "." + String.join("/", names));
+		}
+		return method.invoke(target);
+	}
+
+	/** As {@link #get}, or null if this version of Waystones has none of these methods. */
+	private static @Nullable Object getIfAny(Object target, String... names) throws ReflectiveOperationException {
+		Method method = find(target, names);
+		return method == null ? null : method.invoke(target);
+	}
+
+	private static @Nullable Method find(Object target, String... names) {
 		Class<?> type = target.getClass();
 		for (String name : names) {
 			Optional<Method> method = METHODS.computeIfAbsent(type.getName() + "." + name, key -> Optional.ofNullable(publicMethod(type, name)));
 			if (method.isPresent()) {
-				return method.get().invoke(target);
+				return method.get();
 			}
 		}
-		throw new NoSuchMethodException(type.getName() + "." + String.join("/", names));
+		return null;
 	}
 
 	/** A no-argument method by name from a public class or interface the type is or has. */
