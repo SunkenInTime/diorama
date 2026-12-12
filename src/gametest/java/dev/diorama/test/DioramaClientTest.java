@@ -208,6 +208,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 			if (tests.contains("e33chat")) {
 				E33ChatTest.run(context, world);
 			}
+			if (tests.contains("atomchat")) {
+				AtomChatTest.run(context, world);
+			}
 			if (tests.contains("portal-crossing")) {
 				portalCrossing(context, world);
 			}
@@ -610,6 +613,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 		}
 		if (tests.contains("e33chat-server")) {
 			E33ChatTest.server(context);
+		}
+		if (tests.contains("atomchat-server")) {
+			AtomChatTest.server(context);
 		}
 		if (tests.contains("radar-sneaking-server")) {
 			RadarSneakingTest.server(context);
