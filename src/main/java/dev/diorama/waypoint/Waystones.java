@@ -74,6 +74,11 @@ public final class Waystones {
 	private static final Map<String, Optional<Method>> METHODS = new ConcurrentHashMap<>();
 	private static boolean started;
 	private static volatile boolean failed;
+	/**
+	 * Waystones for 1.20.1 sends sharestones only when one is edited, and nothing when one is
+	 * destroyed, so only the ordinary waystones, whose full list it sends again, are shown there.
+	 */
+	private static volatile boolean ordinaryOnly;
 	private static @Nullable Method activated;
 	private static long nextCheck;
 
@@ -103,10 +108,11 @@ public final class Waystones {
 		}
 		try {
 			Class<?> list = event("event.WaystonesListReceivedEvent", "KnownWaystonesEvent");
+			ordinaryOnly = list.getSimpleName().equals("KnownWaystonesEvent");
 			listen(list, Waystones::listReceived);
 			listen(event("event.WaystoneUpdateReceivedEvent", "WaystoneUpdateReceivedEvent"), Waystones::updateReceived);
 			// Waystones for 1.20.1 has none: it sends the whole list again when one is destroyed.
-			if (!list.getSimpleName().equals("KnownWaystonesEvent")) {
+			if (!ordinaryOnly) {
 				listen(event("event.WaystoneRemoveReceivedEvent"), Waystones::removeReceived);
 			}
 			Class<?> api = Class.forName(API + "WaystonesAPI");
@@ -351,7 +357,7 @@ public final class Waystones {
 
 	/** Waystones and sharestones, as Waystones' own JourneyMap markers have it; not warp plates and the like. */
 	private static boolean shown(String kind) {
-		return kind.equals(WAYSTONE) || kind.endsWith("_sharestone");
+		return kind.equals(WAYSTONE) || (!ordinaryOnly && kind.endsWith("_sharestone"));
 	}
 
 	private static String kind(Object waystone) throws ReflectiveOperationException {
