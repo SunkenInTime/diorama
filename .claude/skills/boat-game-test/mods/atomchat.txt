@@ -1,0 +1,17 @@
+# AtomChat, which takes over the calls into chat that Diorama puts a shared waypoint's [Add] link on
+# (section atomchat, #540), and AtomLib, which it needs. Client mod; it also loads on a server.
+# One line per jar: <node> <url>.
+1.20.1-forge https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/atomchat-Forge-1.20.1-v1.1.0.jar
+1.20.1-forge https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/atomlib-Forge-1.20.1-v0.10.0-hotfix.jar
+1.20.1 https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/AtomChat-Fabric-1.20.1-v1.1.0.jar
+1.20.1 https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/atomlib-Fabric-1.20.1-v0.10.0-hotfix.jar
+1.21.1 https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/atomchat-Fabric-1.21.1-v1.1.0.jar
+1.21.1 https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/atomlib-Fabric-1.21.1-v0.10.0-hotfix.jar
+1.21.1-neoforge https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/atomchat-NeoForge-1.21.1-v1.1.0.jar
+1.21.1-neoforge https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/atomlib-NeoForge-1.21.1-v0.10.0-hotfix.jar
+1.21.11 https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/AtomChat-Fabric-1.21.11-v1.1.0.jar
+1.21.11 https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/atomlib-Fabric-1.21.11-v0.10.0-hotfix.jar
+26.2 https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/AtomChat-Fabric-26.2-v1.1.0.jar
+26.2 https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/AtomLib-Fabric-26.2-v0.10.0-hotfix.jar
+26.3 https://github.com/NoWordz/AtomChat-Mod/releases/download/v1.1.0/AtomChat-Fabric-26.3-v1.1.0.jar
+26.3 https://github.com/NoWordz/AtomLib-Mod/releases/download/v0.10.0-hotfix/AtomLib-Fabric-26.3-v0.10.0-hotfix.jar

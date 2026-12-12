@@ -5,23 +5,36 @@ import net.minecraft.client.multiplayer.chat.ChatListener;
 import net.minecraft.network.chat.Component;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
 /**
- * A player's chat line that carries a shared waypoint gets its "[Add]" link as the line is handed
- * to chat, not inside chat: a chat mod that keeps its own copy of each line (E33Chat) takes it
- * as chat receives it, before {@link ChatComponentMixin} runs. The link goes on the line shown,
- * after Minecraft's checks (hidden chat, blocked players, filtered words); the signed message is
- * untouched. Lines from the server get theirs in {@link ClientPacketListenerMixin}.
+ * A line from the server, or what a command says, that carries a shared waypoint gets its "[Add]"
+ * link as chat's listener takes it: a chat mod that keeps its own copy of each line (E33Chat)
+ * copies it there, and has to find the link on it. A player's line gets its link in
+ * {@link ChatComponentMixin}, after Minecraft has checked it against its signature.
+ *
+ * <p>The link goes on inside the listener, not where the packet handler calls it, because chat
+ * mods (AtomChat) redirect those calls, and a hook on a redirected call stops the game from
+ * starting (#540). The priority puts it ahead of E33Chat's hooks at the start of the same methods
+ * (500), so E33Chat copies the line with its link.
  */
-@Mixin(ChatListener.class)
+@Mixin(value = ChatListener.class, priority = 400)
 public abstract class ChatListenerMixin {
+	@ModifyVariable(method = "handleSystemMessage", at = @At("HEAD"), argsOnly = true)
 	//? if >=26.1 {
-	@ModifyArg(method = "showMessageToPlayer", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/components/ChatComponent;addPlayerMessage(Lnet/minecraft/network/chat/Component;Lnet/minecraft/network/chat/MessageSignature;Lnet/minecraft/client/multiplayer/chat/GuiMessageTag;)V"), index = 0)
+	private Component diorama$linkSharedWaypoint(Component content) {
+		return WaypointShare.withAddLinkOnArrival(content);
+	}
 	//?} else {
-	/*@ModifyArg(method = "showMessageToPlayer", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/components/ChatComponent;addMessage(Lnet/minecraft/network/chat/Component;Lnet/minecraft/network/chat/MessageSignature;Lnet/minecraft/client/GuiMessageTag;)V"), index = 0)
+	/*// The same method shows a line above the hotbar, where nothing can be clicked.
+	private Component diorama$linkSharedWaypoint(Component content, Component same, boolean overlay) {
+		return overlay ? content : WaypointShare.withAddLinkOnArrival(content);
+	}
 	*///?}
-	private Component diorama$linkSharedWaypoint(Component contents) {
-		return WaypointShare.withAddLinkOnArrival(contents);
+
+	// What a command like /say sends: a line with a sender and no signature.
+	@ModifyVariable(method = "handleDisguisedChatMessage", at = @At("HEAD"), argsOnly = true)
+	private Component diorama$linkSharedWaypointSaid(Component message) {
+		return WaypointShare.withAddLinkOnArrival(message);
 	}
 }
