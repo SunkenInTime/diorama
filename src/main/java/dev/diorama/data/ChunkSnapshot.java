@@ -110,6 +110,8 @@ public final class ChunkSnapshot {
 	 * worked out before the snapshot was packed are in the pack; see {@link #tints()}.
 	 */
 	private volatile @Nullable Tints tints;
+	/** Addons' colours by tint slot, each stamped in its last entry; see {@link #addonTint}. */
+	private volatile int @Nullable [] @Nullable [] addonTints;
 	/** Highest non-air block y, or {@code Integer.MIN_VALUE} when the chunk is empty. */
 	public final int maxY;
 	/** A conservative low point of the visible surface, used to bound tile invalidation. */
@@ -158,6 +160,40 @@ public final class ChunkSnapshot {
 				this.surface[(z << 4) | x] = base.surface(this.localX(x, z), this.localZ(x, z));
 			}
 		}
+	}
+
+	/** The world's block x for a column of this view, given in the view's space. */
+	public int worldX(int x, int z) {
+		return this.facing.worldBlockX(x, z);
+	}
+
+	/** The world's block z for a column of this view, given in the view's space. */
+	public int worldZ(int x, int z) {
+		return this.facing.worldBlockZ(x, z);
+	}
+
+	/**
+	 * An addon's colours for this chunk's columns, indexed {@code (z << 4) | x} in the world's
+	 * space, if worked out under this stamp; see {@code AddonTints}. Kept on the chunk itself, not
+	 * its turned views, and not packed: a chunk unpacked again asks the addon again.
+	 */
+	public int @Nullable [] addonTint(int slot, int stamp) {
+		int[][] tints = this.addonTints;
+		if (tints == null || slot >= tints.length) {
+			return null;
+		}
+		int[] columns = tints[slot];
+		return columns != null && columns[256] == stamp ? columns : null;
+	}
+
+	/** Keeps an addon's colours for {@link #addonTint}. Two bakes may both set them; either will do. */
+	public void setAddonTint(int slot, int stamp, int[] columns) {
+		int[] stamped = java.util.Arrays.copyOf(columns, 257);
+		stamped[256] = stamp;
+		int[][] tints = this.addonTints;
+		int[][] next = tints == null ? new int[slot + 1][] : java.util.Arrays.copyOf(tints, Math.max(tints.length, slot + 1));
+		next[slot] = stamped;
+		this.addonTints = next;
 	}
 
 	/** The world's column in this chunk for a column of this view. */

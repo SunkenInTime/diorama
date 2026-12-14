@@ -5,6 +5,7 @@ import dev.diorama.MapStyle;
 import dev.diorama.Maps;
 import dev.diorama.Projection;
 import dev.diorama.ServerRules;
+import dev.diorama.addon.AddonTints;
 import dev.diorama.bake.BiomeTints;
 import dev.diorama.bake.BlockLooks;
 import dev.diorama.bake.TileKey;
@@ -342,7 +343,8 @@ final class MapPiece {
 			case BlockLooks.TINT_GRASS -> BiomeColors.getAverageGrassColor(level, pos);
 			case BlockLooks.TINT_FOLIAGE, BlockLooks.TINT_DRY_FOLIAGE -> BiomeColors.getAverageFoliageColor(level, pos);
 			case BlockLooks.TINT_WATER -> level.getBlockTint(pos, BiomeTints.water());
-			default -> looks.constantTint[id] < 0 ? 0xFFFFFF : looks.constantTint[id];
+			default -> AddonTints.isAddon(looks.tint[id]) ? AddonTints.colorAt(looks.tint[id], pos.getX(), pos.getZ(), looks.constantTint[id])
+				: looks.constantTint[id] < 0 ? 0xFFFFFF : looks.constantTint[id];
 		};
 		float bw = 1 - w;
 		return new float[] {

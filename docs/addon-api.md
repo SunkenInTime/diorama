@@ -52,6 +52,12 @@ A jar for several loaders can do both. The class implements `DioramaAddon`; Dior
 
 Don't give Diorama an upper version bound in your metadata. Check `DioramaApi.apiVersion()` at run time if you need a newer call.
 
+## Tint blocks from your own data
+
+Diorama follows a block's biome colour when the block's tint code asks the world for one. Some mods tint blocks from data of their own instead: TerraFirmaCraft colours grass and leaves by its climate and the season, with no biome colour asked for, so the map can only give those blocks one colour everywhere. `DioramaApi.columnTint(blocks, tint)` hands Diorama a `ColumnTint` for them: it asks it for every fourth column of a chunk and blends the columns between, as it blends biome colours. Call `refresh()` on the handle when the colours change enough to see, such as when a season turns, and the map is redrawn as it comes into view.
+
+`ColumnTint.color` is the one call Diorama makes from its drawing threads, also for chunks the game has unloaded: keep a copy of the data it needs, keep it cheap, and make it safe to call from several threads at once. Experimental.
+
 ## Which Diorama has it
 
 Diorama 0.12.0 and later carry the API. Diorama 0.12.0 provides `1.0.0-alpha.2`.

@@ -81,4 +81,23 @@ public interface DioramaApi {
 	 */
 	@ApiStatus.Experimental
 	MapView openView(Set<MapView.Part> parts);
+
+	/**
+	 * Tints these blocks on the map from the addon's {@link ColumnTint} instead of the colour
+	 * Diorama works out for them, for blocks the game tints from data of the addon's own (a
+	 * climate, a season) without asking for a biome colour. Only a block the game tints at all is
+	 * affected, and on its tinted faces only. The map is redrawn with the new colours. Experimental.
+	 *
+	 * @param blocks the blocks' IDs, such as {@code tfc:grass/loam}; an ID no block has is ignored
+	 * @param tint where their colour comes from; see {@link ColumnTint} for the threads it's called on
+	 * @return the handle, open until this addon closes it or fails. An addon that failed, so that
+	 *     Diorama switched it off, gets a handle that is already closed and tints nothing.
+	 * @throws IllegalArgumentException if {@code blocks} is empty, or one of them already takes its
+	 *     tint from an open handle, this addon's or another's
+	 * @throws IllegalStateException if {@link TintHandle#MAX_OPEN} handles are open already, across
+	 *     all addons, or if called off the client thread
+	 * @throws NullPointerException if {@code blocks} is null or holds null, or {@code tint} is null
+	 */
+	@ApiStatus.Experimental
+	TintHandle columnTint(Set<ResourceId> blocks, ColumnTint tint);
 }

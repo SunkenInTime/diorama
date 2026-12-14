@@ -1,11 +1,14 @@
 package dev.diorama.addon;
 
 import dev.diorama.Diorama;
+import dev.diorama.api.ColumnTint;
 import dev.diorama.api.DioramaApi;
 import dev.diorama.api.Handle;
 import dev.diorama.api.Hud;
 import dev.diorama.api.MapLayer;
 import dev.diorama.api.MapView;
+import dev.diorama.api.ResourceId;
+import dev.diorama.api.TintHandle;
 import dev.diorama.api.Waypoints;
 import dev.diorama.api.World;
 import java.io.PrintWriter;
@@ -51,6 +54,8 @@ final class Addon implements DioramaApi, Hud {
 	private final List<AddonLayers.Layer> layers = new ArrayList<>();
 	/** Its open views of the map, so they can be closed for it. */
 	private final List<AddonView> views = new ArrayList<>();
+	/** Its open tints for blocks, so they can be closed for it. */
+	private final List<AddonTints.Tint> tints = new ArrayList<>();
 	private final AddonWaypoints waypoints = new AddonWaypoints(this);
 	private boolean failed;
 	private boolean allowed;
@@ -80,27 +85,44 @@ final class Addon implements DioramaApi, Hud {
 		try {
 			return call.call();
 		} catch (Throwable thrown) {
-			this.failed = true;
-			for (HudHides.Hold hold : this.holds) {
-				hold.release();
-			}
-			this.holds.clear();
-			for (AddonLayers.Layer layer : this.layers) {
-				layer.release();
-			}
-			this.layers.clear();
-			for (AddonView view : this.views) {
-				view.release();
-			}
-			this.views.clear();
-			HudHides.changed();
-			Error fatal = fatal(thrown);
-			if (fatal != null) {
-				throw fatal;
-			}
-			log(this.modId, what, thrown);
+			this.fail(what, thrown);
 			return null;
 		}
+	}
+
+	/**
+	 * Switches the addon off for something it threw, as {@link #call} does, its handles closed
+	 * first; then a {@link #fatal} error goes on up, and anything else is logged once. Also for
+	 * what it threw on another thread ({@link AddonTints}), handed over to the client thread. Does
+	 * nothing if it was switched off already.
+	 */
+	void fail(String what, Throwable thrown) {
+		if (this.failed) {
+			return;
+		}
+		this.failed = true;
+		for (HudHides.Hold hold : this.holds) {
+			hold.release();
+		}
+		this.holds.clear();
+		for (AddonLayers.Layer layer : this.layers) {
+			layer.release();
+		}
+		this.layers.clear();
+		for (AddonView view : this.views) {
+			view.release();
+		}
+		this.views.clear();
+		for (AddonTints.Tint tint : this.tints) {
+			tint.release();
+		}
+		this.tints.clear();
+		HudHides.changed();
+		Error fatal = fatal(thrown);
+		if (fatal != null) {
+			throw fatal;
+		}
+		log(this.modId, what, thrown);
 	}
 
 	/**
@@ -109,7 +131,7 @@ final class Addon implements DioramaApi, Hud {
 	 * anything else, including one of those errors an addon wrapped in an exception of its own.
 	 */
 	@SuppressWarnings("removal")
-	private static @Nullable Error fatal(Throwable thrown) {
+	static @Nullable Error fatal(Throwable thrown) {
 		Throwable at = thrown;
 		for (int depth = 0; at != null && depth < 8; depth++) {
 			if (at instanceof VirtualMachineError || at instanceof ThreadDeath) {
@@ -192,6 +214,10 @@ final class Addon implements DioramaApi, Hud {
 
 	void forget(AddonView view) {
 		this.views.remove(view);
+	}
+
+	void forget(AddonTints.Tint tint) {
+		this.tints.remove(tint);
 	}
 
 	String id() {
@@ -300,6 +326,19 @@ final class Addon implements DioramaApi, Hud {
 		AddonView view = AddonView.opened(this, parts);
 		this.views.add(view);
 		return view;
+	}
+
+	@Override
+	public TintHandle columnTint(Set<ResourceId> blocks, ColumnTint tint) {
+		checkThread();
+		if (this.failed) {
+			Objects.requireNonNull(blocks, "blocks");
+			Objects.requireNonNull(tint, "tint");
+			return AddonTints.closed(this, blocks, tint);
+		}
+		AddonTints.Tint handle = AddonTints.open(this, blocks, tint);
+		this.tints.add(handle);
+		return handle;
 	}
 
 	@Override

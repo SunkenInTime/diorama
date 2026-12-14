@@ -2,6 +2,7 @@ package dev.diorama.bake;
 
 import dev.diorama.MapStyle;
 import dev.diorama.Projection;
+import dev.diorama.addon.AddonTints;
 import dev.diorama.data.ChunkSnapshot;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -1183,6 +1184,15 @@ public final class TileBaker {
 		ChunkSnapshot snapshot = this.reader.snapshot(x, z);
 		if (snapshot == null) {
 			return 0xFFFFFF;
+		}
+		// A compile-time constant: a dedicated server baking for the web map never loads AddonTints.
+		if (kind >= AddonTints.FIRST) {
+			int color = AddonTints.color(kind, snapshot, x, z);
+			if (color >= 0) {
+				return color;
+			}
+			int constant = this.looks.constantTint[id];
+			return constant < 0 ? 0xFFFFFF : constant;
 		}
 		int i = ((z & 15) << 4) | (x & 15);
 		ChunkSnapshot.Tints tints = BiomeTints.of(snapshot);

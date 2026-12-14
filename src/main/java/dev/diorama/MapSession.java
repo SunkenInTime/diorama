@@ -1,5 +1,6 @@
 package dev.diorama;
 
+import dev.diorama.addon.AddonTints;
 import dev.diorama.bake.BlockLooks;
 import dev.diorama.bake.Overlays;
 import dev.diorama.bake.TileKey;
@@ -284,6 +285,10 @@ public final class MapSession {
 			// Snapshots hold biome tints from the old colormaps. Retake every loaded chunk;
 			// chunks no longer loaded keep their old tints until you come back.
 			session.resnapshotLoaded();
+		} else if (AddonTints.takeRedraw()) {
+			// An addon's tint changed its colours, or was closed: snapshots forget the old colours
+			// by their stamp, and the tiles are drawn again as they come into view.
+			session.map.colorsChanged();
 		}
 		session.tickSession(mc);
 	}

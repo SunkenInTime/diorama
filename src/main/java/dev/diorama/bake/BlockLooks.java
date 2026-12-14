@@ -4,6 +4,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.NaturalSpawner;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.diorama.Diorama;
+import dev.diorama.addon.AddonTints;
 import dev.diorama.data.Copycats;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -144,6 +145,8 @@ public final class BlockLooks extends Looks {
 
 	/** The blocks a server plugin asked the map to leave out as the table was made ({@link ServerFilters}): those are air here. */
 	private final ServerFilters.Blocks hiding = ServerFilters.blocks();
+	/** {@link AddonTints#changes} when the table was made. */
+	private final int addonTints = AddonTints.changes();
 
 	@Override
 	protected boolean hidden(BlockState state) {
@@ -184,6 +187,10 @@ public final class BlockLooks extends Looks {
 		}
 		// A server plugin changed which blocks the map leaves out: the tiles are drawn again without them.
 		if (looks.hiding != ServerFilters.blocks()) {
+			return true;
+		}
+		// An addon opened or closed a tint for some blocks: their looks are worked out again.
+		if (looks.addonTints != AddonTints.changes()) {
 			return true;
 		}
 		//? if >=26.1 {
@@ -417,7 +424,10 @@ public final class BlockLooks extends Looks {
 		int tintIndex = topFace.tintIndex() >= 0 ? topFace.tintIndex() : sideFace.tintIndex();
 		if (tintIndex >= 0) {
 			Tint tint = blockTint(this.colors, state, tintIndex, this.probe);
-			this.tint[id] = tint.kind();
+			// An addon's tint for the block goes over what the probe found; the probe's constant stays,
+			// for when the addon is gone or fails.
+			byte addon = AddonTints.kind(state);
+			this.tint[id] = addon != TINT_NONE ? addon : tint.kind();
 			this.constantTint[id] = tint.constant();
 		}
 		return kind;
