@@ -119,11 +119,17 @@ public final class WaypointHud implements HudElement {
 			if (sx < -side || sy < -below || sx > width + side || sy > height + margin) {
 				continue;
 			}
-			// Keep the world anchor fractional: snapping it to GUI pixels makes markers jump
-			// by several framebuffer pixels at larger GUI scales. Move the entire marker together.
+			// The camera projection already includes zoom. Place the pin and label at the
+			// fractional screen position without applying a HUD transform (e.g. Ok Zoomer) again.
 			graphics.pose().pushMatrix();
-			graphics.pose().translate(sx, sy);
 			try {
+				//? if >=1.21.6 {
+				graphics.pose().translation(sx, sy);
+				//?} else {
+				/*// Keep the depth that puts world waypoints below the rest of the GUI.
+				var pose = graphics.pose().last().pose();
+				pose.translation(sx, sy, pose.m32());
+				*///?}
 				Pins.standing(graphics, waypoint, 0, 0, Pins.LARGE, scale, opacity);
 				if (text == null) {
 					continue;
