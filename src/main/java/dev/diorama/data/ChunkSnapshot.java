@@ -4,7 +4,6 @@ import dev.diorama.Facing;
 import dev.diorama.bake.TallChunks;
 import dev.diorama.mixin.BiomeManagerAccessor;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
@@ -208,7 +207,7 @@ public final class ChunkSnapshot {
 	}
 
 	@SuppressWarnings("unchecked")
-	private ChunkSnapshot(LevelChunk chunk, ClientLevel level) {
+	private ChunkSnapshot(LevelChunk chunk, Level level) {
 		this.facing = Facing.NORTH;
 		this.base = null;
 		this.views = new ChunkSnapshot[4];
@@ -285,7 +284,7 @@ public final class ChunkSnapshot {
 	 * reads as empty, as the client never had it.
 	 */
 	@SuppressWarnings("unchecked")
-	private ChunkSnapshot(ChunkAccess chunk, ClientLevel level, boolean full) {
+	private ChunkSnapshot(ChunkAccess chunk, Level level, boolean full) {
 		this.facing = Facing.NORTH;
 		this.base = null;
 		this.views = new ChunkSnapshot[4];
@@ -331,7 +330,7 @@ public final class ChunkSnapshot {
 	 * The blocks of a chunk the singleplayer server read from the world's save; see the
 	 * constructor. Call on the server thread.
 	 */
-	public static ChunkSnapshot fromServer(ChunkAccess chunk, ClientLevel level) {
+	public static ChunkSnapshot fromServer(ChunkAccess chunk, Level level) {
 		return new ChunkSnapshot(chunk, level, chunk.getPersistedStatus().isOrAfter(ChunkStatus.FULL));
 	}
 
@@ -474,7 +473,7 @@ public final class ChunkSnapshot {
 		return null;
 	}
 
-	public static ChunkSnapshot take(LevelChunk chunk, ClientLevel level) {
+	public static ChunkSnapshot take(LevelChunk chunk, Level level) {
 		return new ChunkSnapshot(chunk, level);
 	}
 
