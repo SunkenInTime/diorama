@@ -40,6 +40,14 @@ import org.jspecify.annotations.Nullable;
 public final class FogLayer implements AutoCloseable {
 	private @Nullable MapTexture target;
 	private int size;
+	//? if >=1.21.6 {
+	private static final Matrix4f MODEL_VIEW = new Matrix4f().setTranslation(0, 0, -11000);
+	private @Nullable ByteBufferBuilder vertexBytes;
+	//?}
+	//? if >=26.2 {
+	private static final Optional<org.joml.Vector4fc> CLEAR_COLOR = Optional.of(new Vector4f(0, 0, 0, 0));
+	private @Nullable GpuBuffer vertices;
+	//?}
 	//? if >=26.1 {
 	private final net.minecraft.client.renderer.ProjectionMatrixBuffer projection = new net.minecraft.client.renderer.ProjectionMatrixBuffer("diorama fog layer");
 	private final net.minecraft.client.renderer.Projection ortho = new net.minecraft.client.renderer.Projection();
@@ -77,16 +85,28 @@ public final class FogLayer implements AutoCloseable {
 		}
 		//? if >=1.21.6 {
 		var device = RenderSystem.getDevice();
-		try (ByteBufferBuilder bytes = ByteBufferBuilder.exactlySized(DefaultVertexFormat.POSITION_TEX_COLOR.getVertexSize() * 4)) {
+		int quadBytes = DefaultVertexFormat.POSITION_TEX_COLOR.getVertexSize() * 4;
+		if (this.vertexBytes == null) {
+			this.vertexBytes = ByteBufferBuilder.exactlySized(quadBytes);
+		}
+		this.vertexBytes.clear();
 		//? if >=26.2 {
-		BufferBuilder mesh = new BufferBuilder(bytes, PrimitiveTopology.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+		BufferBuilder mesh = new BufferBuilder(this.vertexBytes, PrimitiveTopology.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
 		//?} else {
-		/*BufferBuilder mesh = new BufferBuilder(bytes, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+		/*BufferBuilder mesh = new BufferBuilder(this.vertexBytes, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
 		*///?}
 		quad(mesh, width, height, u0, v0, u1, v1, params);
 		try (MeshData data = mesh.buildOrThrow()) {
-			GpuBuffer vertices = device.createBuffer(() -> "diorama fog layer quad", GpuBuffer.USAGE_VERTEX, data.vertexBuffer());
+			//? if >=26.2 {
+			if (this.vertices == null) {
+				this.vertices = device.createBuffer(() -> "diorama fog layer quad", GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, quadBytes);
+			}
+			device.createCommandEncoder().writeToBuffer(this.vertices.slice(), data.vertexBuffer());
+			GpuBuffer vertices = this.vertices;
+			//?} else {
+			/*GpuBuffer vertices = device.createBuffer(() -> "diorama fog layer quad", GpuBuffer.USAGE_VERTEX, data.vertexBuffer());
 			try {
+			*///?}
 				//? if >=26.2 {
 				RenderSystem.AutoStorageIndexBuffer indices = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
 				//?} else {
@@ -101,28 +121,27 @@ public final class FogLayer implements AutoCloseable {
 				//?} else {
 				/*GpuBufferSlice projectionSlice = this.projection.getBuffer(this.size, this.size);
 				*///?}
-				Matrix4f modelView = new Matrix4f().setTranslation(0, 0, -11000);
 				//? if >=26.2 {
-				GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(modelView);
+				GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(MODEL_VIEW);
 				//?} else if >=1.21.11 {
-				/*GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(modelView, new Vector4f(1, 1, 1, 1), new Vector3f(), new Matrix4f());
+				/*GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(MODEL_VIEW, new Vector4f(1, 1, 1, 1), new Vector3f(), new Matrix4f());
 				*///?} else {
-				/*GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(modelView, new Vector4f(1, 1, 1, 1), new Vector3f(), new Matrix4f(), 0);
+				/*GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(MODEL_VIEW, new Vector4f(1, 1, 1, 1), new Vector3f(), new Matrix4f(), 0);
 				*///?}
 				StateTexture into = (StateTexture) this.target;
 				//? if >=26.4 {
 				// From 26.4 a pass names its attachments' formats, and pipelines compile for them.
 				try (RenderPass pass = device.createCommandEncoder().createRenderPass(
-					() -> "diorama fog layer", net.minecraft.client.renderer.RenderPassLayouts.COLOR_ONLY, into.view(), Optional.of(new Vector4f(0, 0, 0, 0)))) {
+					() -> "diorama fog layer", net.minecraft.client.renderer.RenderPassLayouts.COLOR_ONLY, into.view(), CLEAR_COLOR)) {
 					pass.setPipeline(RenderSystem.getCompiledPipeline(DioramaPipelines.FOG_LAYER, pass.activeSubpass()));
 				//?} else if >=26.3 {
 				/*try (RenderPass pass = device.createCommandEncoder().createRenderPass(
-					() -> "diorama fog layer", into.view(), Optional.of(new Vector4f(0, 0, 0, 0)), null, OptionalDouble.empty())) {
+					() -> "diorama fog layer", into.view(), CLEAR_COLOR, null, OptionalDouble.empty())) {
 					pass.setPipeline(RenderSystem.getCompiledPipeline(DioramaPipelines.FOG_LAYER));
 				*///?} else if >=26.2 {
 				/*try (RenderPass pass = device.createCommandEncoder().createRenderPass(
 					com.mojang.renderpearl.api.commands.RenderPassDescriptor.create(() -> "diorama fog layer")
-						.withColorAttachment(into.view(), Optional.of(new Vector4f(0, 0, 0, 0)))
+						.withColorAttachment(into.view(), CLEAR_COLOR)
 						.withRenderArea(new RenderPass.RenderArea(0, 0, this.size, this.size)))) {
 					pass.setPipeline(DioramaPipelines.FOG_LAYER);
 				*///?} else {
@@ -148,10 +167,11 @@ public final class FogLayer implements AutoCloseable {
 					pass.drawIndexed(0, 0, 6, 1);
 					*///?}
 				}
-			} finally {
+			//? if <26.2 {
+			/*} finally {
 				vertices.close();
 			}
-		}
+			*///?}
 		}
 		return true;
 		//?} else {
@@ -181,7 +201,7 @@ public final class FogLayer implements AutoCloseable {
 	//?}
 
 	/** The largest layer: half of a screen 8K wide. */
-	private static final int MAX_SIZE = 4096;
+	public static final int MAX_SIZE = 4096;
 
 	@Override
 	public void close() {
@@ -189,7 +209,17 @@ public final class FogLayer implements AutoCloseable {
 			this.target.close();
 			this.target = null;
 		}
+		//? if >=26.2 {
+		if (this.vertices != null) {
+			this.vertices.close();
+			this.vertices = null;
+		}
+		//?}
 		//? if >=1.21.6 {
+		if (this.vertexBytes != null) {
+			this.vertexBytes.close();
+			this.vertexBytes = null;
+		}
 		this.projection.close();
 		//?}
 	}

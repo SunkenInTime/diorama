@@ -30,11 +30,19 @@ import com.mojang.blaze3d.textures.TextureFormat;
 *///?}
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import net.minecraft.client.gui.render.TextureSetup;
+import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryUtil;
 
 // A MapTexture as a GpuTexture and a view of it, drawn through GUI render state (1.21.6 on).
 final class StateTexture implements MapTexture {
+	/** Largest reusable staging buffer kept between uploads (1 MiB covers 512x512 tiles and 256x256 masks). */
+	private static final int MAX_RETAINED_STAGING = 1 << 20;
+	/** Reusable off-heap staging buffer for texture uploads. Render thread only. */
+	private static @Nullable ByteBuffer stagingBytes;
+	private static @Nullable IntBuffer stagingInts;
+
 	private final GpuTexture texture;
 	private final GpuTextureView view;
 
@@ -56,18 +64,41 @@ final class StateTexture implements MapTexture {
 
 	@Override
 	public void write(int level, int x, int y, int edge, int[] abgr) {
-		ByteBuffer buffer = MemoryUtil.memAlloc(edge * edge * 4).order(ByteOrder.LITTLE_ENDIAN);
+		int pixels = edge * edge;
+		int bytes = pixels * 4;
+		ByteBuffer buffer;
+		IntBuffer ints;
+		boolean temporary = bytes > MAX_RETAINED_STAGING;
+		if (temporary) {
+			buffer = MemoryUtil.memAlloc(bytes).order(ByteOrder.LITTLE_ENDIAN);
+			ints = buffer.asIntBuffer();
+		} else {
+			if (stagingBytes == null || stagingBytes.capacity() < bytes) {
+				if (stagingBytes != null) {
+					MemoryUtil.memFree(stagingBytes);
+				}
+				stagingBytes = MemoryUtil.memAlloc(bytes).order(ByteOrder.LITTLE_ENDIAN);
+				stagingInts = stagingBytes.asIntBuffer();
+			}
+			buffer = stagingBytes;
+			ints = stagingInts;
+		}
 		try {
-			buffer.asIntBuffer().put(abgr, 0, edge * edge);
+			ints.clear().limit(pixels);
+			ints.put(abgr, 0, pixels);
+			buffer.clear().limit(bytes);
 			//? if >=26.2 {
 			RenderSystem.getDevice().createCommandEncoder().writeToTexture(this.texture, buffer, level, 0, x, y, edge, edge);
 			//?} else if >=1.21.9 {
 			/*RenderSystem.getDevice().createCommandEncoder().writeToTexture(this.texture, buffer, NativeImage.Format.RGBA, level, 0, x, y, edge, edge);
 			*///?} else {
-			/*RenderSystem.getDevice().createCommandEncoder().writeToTexture(this.texture, buffer.asIntBuffer(), NativeImage.Format.RGBA, level, 0, x, y, edge, edge);
+			/*ints.clear().limit(pixels);
+			RenderSystem.getDevice().createCommandEncoder().writeToTexture(this.texture, ints, NativeImage.Format.RGBA, level, 0, x, y, edge, edge);
 			*///?}
 		} finally {
-			MemoryUtil.memFree(buffer);
+			if (temporary) {
+				MemoryUtil.memFree(buffer);
+			}
 		}
 	}
 

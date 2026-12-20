@@ -143,8 +143,7 @@ float scaleFraction;
 float seconds;
 bool fast;
 // Every mask texel this pixel can read is fully known. Then every thickness is 0 whatever the
-// noise, so the texture reads are skipped. The rest still runs: the lowest layers leave a faint
-// veil even over known ground.
+// noise, so with no remembered map the pixel is completely transparent and exits early.
 bool clear;
 // Every mask texel this pixel can read is fully unknown: every known share is exactly 0, so the
 // mask reads are skipped. The noise still shapes the fog there, so its reads stay.
@@ -282,13 +281,21 @@ void main() {
         lit = vec3(0.26, 0.22, 0.21);
         shade = vec3(0.07, 0.055, 0.055);
     }
+    vec3 moonlit = mix(vec3(1.0), vec3(0.27, 0.33, 0.49), night);
+    // Compute derivatives in uniform control flow before the clear-ground early-out.
+    vec2 pixelSize = fwidth(maskUv) * unitsPerUv;
+    if (clear && liftHere > 0.999 && memory == 0.0) {
+        if (!layer) {
+            discard;
+        }
+        fragColor = vec4(mix(shade, lit, 0.7) * moonlit, 0.0);
+        return;
+    }
     vec2 toSun = vec2(-1.0, -0.4) * (9.0 * fogScale / unitsPerUv);
     // The map point under this pixel, and its jitter.
     originMap = noiseOrigin * NOISE_PERIOD * exp2(scaleSteps + 1.0);
     vec2 p0 = originMap + maskUv * unitsPerUv;
-    float jitter = mapJitter(p0, fwidth(p0));
-
-    vec3 moonlit = mix(vec3(1.0), vec3(0.27, 0.33, 0.49), night);
+    float jitter = mapJitter(p0, pixelSize);
 
     // The known share right here, sharp and soft, read once.
     float knownHere = knownAt(maskUv);
@@ -301,7 +308,8 @@ void main() {
         float h = fogHeight * (1.0 - (float(i) + 0.5 + jitter * 0.6) / float(layers));
         vec2 ground = maskUv + vec2(0.0, h * COS_PITCH / unitsPerUv);
         float th = thickness(ground);
-        float a = smoothstep(h - 1.4, h + 1.4, th);
+        // Zero thickness contributes nothing, matching the clear-ground early-out with no seam.
+        float a = smoothstep(h - 1.4, h + 1.4, th) * smoothstep(0.0, 0.15, th);
         if (a <= 0.002) {
             continue;
         }
