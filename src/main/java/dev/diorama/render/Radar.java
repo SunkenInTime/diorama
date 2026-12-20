@@ -1,6 +1,5 @@
 package dev.diorama.render;
 
-import com.google.common.collect.Iterables;
 import dev.diorama.Diorama;
 import dev.diorama.MapSession;
 import dev.diorama.Projection;
@@ -174,6 +173,8 @@ public final class Radar {
 		return (team == null || team != self.getTeam()) && !TrackedPlayers.tracks(entity);
 	}
 
+	private static final Comparator<Blip> BY_KIND = Comparator.comparingInt(b -> b.kind().ordinal());
+
 	/** Everything the radar can show inside the view, players last. */
 	public static List<Blip> collect(MapViewport.View view, float partialTick, boolean fullscreen) {
 		Minecraft mc = Minecraft.getInstance();
@@ -192,7 +193,20 @@ public final class Radar {
 		// opening the map. Mobs start at Player list and players at Fullscreen map, which names them on Tab
 		// too; a category set to Never isn't named (#515).
 		boolean listing = !fullscreen && mc.options.keyPlayerList.isDown();
-		for (Entity entity : Iterables.concat(level.entitiesForRendering(), TrackedPlayers.unloaded(level))) {
+		collectFrom(level.entitiesForRendering(), view, partialTick, fullscreen, self, viewer, selfY, settings, margin, listing, blips);
+		var unloaded = TrackedPlayers.unloaded(level);
+		if (!unloaded.isEmpty()) {
+			collectFrom(unloaded, view, partialTick, fullscreen, self, viewer, selfY, settings, margin, listing, blips);
+		}
+		if (blips.size() > 1) {
+			blips.sort(BY_KIND);
+		}
+		return blips;
+	}
+
+	private static void collectFrom(Iterable<? extends Entity> entities, MapViewport.View view, float partialTick, boolean fullscreen,
+		LocalPlayer self, Entity viewer, double selfY, Settings settings, float margin, boolean listing, List<Blip> blips) {
+		for (Entity entity : entities) {
 			// The one the map follows is the arrow in its middle.
 			if (entity == self || entity == viewer || !entity.isAlive() || hidden(entity, self)) {
 				continue;
@@ -223,8 +237,6 @@ public final class Radar {
 			boolean named = category.hasNames() && category.names().shows(fullscreen, listing);
 			blips.add(new Blip(entity, kind, x, y, pos.y - selfY, size(kind, percent / 100.0F, view.zoom(), fullscreen), named));
 		}
-		blips.sort(Comparator.comparingInt(b -> b.kind().ordinal()));
-		return blips;
 	}
 
 	private static float size(Kind kind, float scale, double zoom, boolean fullscreen) {
@@ -243,6 +255,12 @@ public final class Radar {
 	 * hide one. Mobs draw batched, since a farm can put hundreds on screen.
 	 */
 	public static void draw(GuiGraphicsExtractor graphics, MapViewport.View view, List<Blip> blips, boolean fullscreen, boolean players) {
+		if (blips.isEmpty()) {
+			return;
+		}
+		if (players ? blips.get(blips.size() - 1).kind() != Kind.PLAYER : blips.get(0).kind() == Kind.PLAYER) {
+			return;
+		}
 		graphics.enableScissor(view.x(), view.y(), view.x() + view.width(), view.y() + view.height());
 		IconBatch icons = players ? IconBatch.direct(graphics) : IconBatch.batched(graphics);
 		Settings settings = Settings.get();
@@ -253,7 +271,9 @@ public final class Radar {
 		Circle circle = view.round() ? Circle.in(view) : null;
 		// Names on the minimap are part of its text, so its Text size sizes them (#412). The map has no such setting.
 		float text = fullscreen ? 1 : TextSize.scale(settings.minimapTextSize);
-		IconBatch measure = circle == null ? null : IconBatch.measuring(graphics);
+		// Batched mob icons record directly into icons and roll back if outside the circle (single icon() call).
+		// Direct player icons still measure lazily when a player blip is actually present.
+		IconBatch measure = null;
 		if (!players) {
 			List<ItemPicture> pictures = itemPictures(view, blips, fullscreen);
 			if (pictures == null) {
@@ -262,19 +282,35 @@ public final class Radar {
 				itemPictures(icons, pictures, circle);
 			}
 		}
-		for (Blip blip : blips) {
+		for (int i = 0; i < blips.size(); i++) {
+			Blip blip = blips.get(i);
 			if (blip.kind() == Kind.ITEM || (blip.kind() == Kind.PLAYER) != players) {
 				continue;
 			}
 			int alpha = alphaFor(blip.dy());
-			if (measure != null) {
-				measure.clear();
-				icon(measure, blip, alpha, settings);
-				if (!measure.inside(circle)) {
-					continue;
+			if (circle != null) {
+				if (players) {
+					if (measure == null) {
+						measure = IconBatch.measuring(graphics);
+					}
+					measure.clear();
+					icon(measure, blip, alpha, settings);
+					if (!measure.inside(circle)) {
+						continue;
+					}
+					icon(icons, blip, alpha, settings);
+				} else {
+					int quadMark = icons.markQuads();
+					int itemMark = icons.markItems();
+					icon(icons, blip, alpha, settings);
+					if (!icons.insideSince(quadMark, circle)) {
+						icons.rollback(quadMark, itemMark);
+						continue;
+					}
 				}
+			} else {
+				icon(icons, blip, alpha, settings);
 			}
-			icon(icons, blip, alpha, settings);
 			// On a round view, a mob's name only where it's wholly inside the circle, like the icons.
 			// Players' names are left as they were.
 			if (blip.named() && (players || circle == null || nameInside(circle, blip, text))) {
@@ -291,7 +327,8 @@ public final class Radar {
 		}
 		icons.draw();
 		if (named != null) {
-			for (Blip blip : named) {
+			for (int i = 0; i < named.size(); i++) {
+				Blip blip = named.get(i);
 				nameTag(graphics, blip, alphaFor(blip.dy()), text);
 			}
 		}

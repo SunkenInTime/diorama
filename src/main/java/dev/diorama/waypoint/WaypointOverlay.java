@@ -45,8 +45,9 @@ public final class WaypointOverlay {
 		Circle circle = view.round() ? Circle.in(view) : null;
 		// The full map and views like it (an addon's map view) go by Show on the map; the minimap by its own.
 		Waypoint.Surface surface = fullscreen ? Waypoint.Surface.MAP : Waypoint.Surface.MINIMAP;
+		WaypointStore store = WaypointStore.get();
 		for (Waypoint waypoint : waypoints) {
-			if (!WaypointStore.isShownOn(waypoint, surface)) {
+			if (store == null ? (!waypoint.showsOn(surface) || !waypoint.visible) : !store.shownOn(waypoint, surface)) {
 				continue;
 			}
 			// Badges with icons are bigger, so they sit further in.

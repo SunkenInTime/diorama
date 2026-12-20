@@ -272,17 +272,24 @@ public final class Waypoints {
 			return;
 		}
 		WaypointStore store = WaypointStore.get();
+		if (store == null || !store.hasDeaths()) {
+			return;
+		}
 		String dimension = dimension();
-		if (store == null || dimension == null) {
+		if (dimension == null) {
 			return;
 		}
 		long now = System.currentTimeMillis();
 		for (Waypoint waypoint : store.all()) {
+			if (waypoint.kind != Waypoint.Kind.DEATH || !waypoint.dimension.equals(dimension)
+				|| now - waypoint.created <= DEATH_GRACE_MS
+				|| waypoint.distanceTo(player.getX(), player.getY(), player.getZ()) >= DEATH_REACHED) {
+				continue;
+			}
 			// Reached only where it can be seen on the way, as in Xaero's: in the world or on the minimap.
 			boolean seen = (settings.waypointsInWorld && store.shownOn(waypoint, Waypoint.Surface.WORLD))
 				|| (settings.minimap && settings.waypointsOnMap && store.shownOn(waypoint, Waypoint.Surface.MINIMAP));
-			if (waypoint.kind == Waypoint.Kind.DEATH && waypoint.dimension.equals(dimension) && now - waypoint.created > DEATH_GRACE_MS
-				&& seen && waypoint.distanceTo(player.getX(), player.getY(), player.getZ()) < DEATH_REACHED) {
+			if (seen) {
 				store.remove(waypoint);
 			}
 		}

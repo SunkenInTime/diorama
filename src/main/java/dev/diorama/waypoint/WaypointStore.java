@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -100,6 +101,21 @@ public final class WaypointStore {
 
 	/** The copies {@link #shownIn} made last for each dimension, by the waypoint each stands in for, to be made again in place. */
 	private final Map<String, Map<Waypoint, Waypoint>> copies = new HashMap<>();
+	/** Cached {@link #in} and {@link #shownIn} lists per dimension so HUD draws don't rebuild them every frame. */
+	private final Map<String, CachedIn> inCache = new HashMap<>();
+	private final Map<String, CachedShownIn> shownInCache = new HashMap<>();
+	private final Map<String, String> dimKeyCache = new HashMap<>();
+	private final Map<String, String> dimOffKeyCache = new HashMap<>();
+	private final Map<String, String> customKeyCache = new HashMap<>();
+	private int shownInVersion;
+	private int deathsCacheRev = -1;
+	private boolean cachedHasDeaths;
+
+	private record CachedIn(int revision, int outsideChanges, boolean portals, List<Waypoint> list) {
+	}
+
+	private record CachedShownIn(int revision, int outsideChanges, boolean portals, int shownInVersion, java.lang.ref.WeakReference<Object> level, List<Waypoint> list) {
+	}
 	/** What addons read of the waypoints. */
 	private final WaypointSnapshots snapshots = new WaypointSnapshots(this);
 	/**
@@ -350,8 +366,30 @@ public final class WaypointStore {
 		return this.waypoints.stream().filter(w -> w.dimension.equals(dimension)).toList();
 	}
 
+	/** Whether this store currently holds any death waypoint; O(1) cached check for {@link Waypoints#watchDeaths}. */
+	public boolean hasDeaths() {
+		if (this.deathsCacheRev != this.revision) {
+			boolean found = false;
+			for (int i = 0; i < this.waypoints.size(); i++) {
+				if (this.waypoints.get(i).kind == Waypoint.Kind.DEATH) {
+					found = true;
+					break;
+				}
+			}
+			this.cachedHasDeaths = found;
+			this.deathsCacheRev = this.revision;
+		}
+		return this.cachedHasDeaths;
+	}
+
 	/** The waypoints in a dimension, its known waystones and server waypoints included. */
 	public List<Waypoint> in(String dimension) {
+		int outside = outsideChanges();
+		boolean portals = portalPinsShown();
+		CachedIn cached = this.inCache.get(dimension);
+		if (cached != null && cached.revision == this.revision && cached.outsideChanges == outside && cached.portals == portals) {
+			return cached.list;
+		}
 		List<Waypoint> out = new ArrayList<>();
 		for (Waypoint waypoint : this.waypoints) {
 			if (waypoint.dimension.equals(dimension) && !hidden(waypoint)) {
@@ -364,7 +402,9 @@ public final class WaypointStore {
 		for (Waypoint placed : ServerWaypoints.in(dimension)) {
 			out.add(this.withVisibility(placed));
 		}
-		return out;
+		List<Waypoint> immutable = Collections.unmodifiableList(out);
+		this.inCache.put(dimension, new CachedIn(this.revision, outside, portals, immutable));
+		return immutable;
 	}
 
 	/**
@@ -373,8 +413,27 @@ public final class WaypointStore {
 	 * ({@link Waypoint#scaled}). A copy's {@link Waypoint#source} is the waypoint to act on.
 	 */
 	public List<Waypoint> shownIn(String dimension) {
-		List<Waypoint> out = this.in(dimension);
-		this.addShownIn(dimension, out);
+		int outside = outsideChanges();
+		boolean portals = portalPinsShown();
+		Object level = Minecraft.getInstance().level;
+		CachedShownIn cached = this.shownInCache.get(dimension);
+		if (cached != null && cached.revision == this.revision && cached.outsideChanges == outside
+			&& cached.portals == portals && cached.shownInVersion == this.shownInVersion && cached.level.get() == level) {
+			return cached.list;
+		}
+		List<Waypoint> own = this.in(dimension);
+		List<Waypoint> out;
+		if (!this.hasShownInFor(dimension)) {
+			// Still note this dimension's coordinate scale when level changes, as before.
+			this.coordinateScale(dimension);
+			this.copies.remove(dimension);
+			out = own;
+		} else {
+			List<Waypoint> combined = new ArrayList<>(own);
+			this.addShownIn(dimension, combined);
+			out = Collections.unmodifiableList(combined);
+		}
+		this.shownInCache.put(dimension, new CachedShownIn(this.revision, outside, portals, this.shownInVersion, new java.lang.ref.WeakReference<>(level), out));
 		return out;
 	}
 
@@ -384,9 +443,30 @@ public final class WaypointStore {
 	 * shorter, or as a list that can't be added to (see {@link WaypointHud}).
 	 */
 	public List<Waypoint> shownIn(String dimension, List<Waypoint> own) {
+		CachedIn cached = this.inCache.get(dimension);
+		if (cached != null && own == cached.list) {
+			return this.shownIn(dimension);
+		}
+		if (!this.hasShownInFor(dimension)) {
+			this.coordinateScale(dimension);
+			this.copies.remove(dimension);
+			return own;
+		}
 		List<Waypoint> out = new ArrayList<>(own);
 		this.addShownIn(dimension, out);
 		return out;
+	}
+
+	private boolean hasShownInFor(String dimension) {
+		if (this.shownIn.isEmpty()) {
+			return false;
+		}
+		for (ShownIn pair : this.shownIn) {
+			if (pair.in().equals(dimension)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Adds the copies of the waypoints picked to show in a dimension to its own, {@code out}. */
@@ -420,7 +500,7 @@ public final class WaypointStore {
 	 */
 	public boolean showsIn(String in, String from) {
 		if (in.equals(from)) {
-			return !this.folders.hidden.contains(dimensionOffKey(in));
+			return this.folders.hidden.isEmpty() || !this.folders.hidden.contains(this.cachedDimOffKey(in));
 		}
 		return this.shownIn.contains(new ShownIn(in, from));
 	}
@@ -433,10 +513,8 @@ public final class WaypointStore {
 	public void setShownIn(String in, String from, boolean shown) {
 		if (in.equals(from)) {
 			this.setFolderHidden(dimensionOffKey(in), !shown);
-		} else if (shown) {
-			this.shownIn.add(new ShownIn(in, from));
-		} else {
-			this.shownIn.remove(new ShownIn(in, from));
+		} else if (shown ? this.shownIn.add(new ShownIn(in, from)) : this.shownIn.remove(new ShownIn(in, from))) {
+			this.shownInVersion++;
 		}
 	}
 
@@ -562,6 +640,33 @@ public final class WaypointStore {
 		return "folder:" + name;
 	}
 
+	private String cachedDimKey(String dimension) {
+		String key = this.dimKeyCache.get(dimension);
+		if (key == null) {
+			key = dimensionKey(dimension);
+			this.dimKeyCache.put(dimension, key);
+		}
+		return key;
+	}
+
+	private String cachedDimOffKey(String dimension) {
+		String key = this.dimOffKeyCache.get(dimension);
+		if (key == null) {
+			key = dimensionOffKey(dimension);
+			this.dimOffKeyCache.put(dimension, key);
+		}
+		return key;
+	}
+
+	private String cachedCustomKey(String name) {
+		String key = this.customKeyCache.get(name);
+		if (key == null) {
+			key = customKey(name);
+			this.customKeyCache.put(name, key);
+		}
+		return key;
+	}
+
 	/**
 	 * The folder a waypoint is in: Waystones for a waystone, Server for a server waypoint, else its
 	 * custom folder if that still exists, else its dimension's.
@@ -574,7 +679,7 @@ public final class WaypointStore {
 			return SERVER_KEY;
 		}
 		String folder = this.folderName(waypoint.folder);
-		return folder != null ? customKey(folder) : dimensionKey(waypoint.dimension);
+		return folder != null ? this.cachedCustomKey(folder) : this.cachedDimKey(waypoint.dimension);
 	}
 
 	/**
@@ -691,7 +796,13 @@ public final class WaypointStore {
 	 * goes by that dimension's switch instead, which made it ({@link #addShownIn}).
 	 */
 	public boolean shown(Waypoint waypoint) {
-		return waypoint.visible && !this.folderHidden(this.folderKey(waypoint))
+		if (!waypoint.visible) {
+			return false;
+		}
+		if (this.folders.hidden.isEmpty()) {
+			return true;
+		}
+		return !this.folderHidden(this.folderKey(waypoint))
 			&& (waypoint.original != null || this.showsIn(waypoint.dimension, waypoint.dimension));
 	}
 

@@ -34,6 +34,10 @@ public final class Markers {
 	 */
 	private static final LinkedHashMap<Long, Boolean> STYLES = new LinkedHashMap<>(8, 0.75F, true);
 	private static final int STYLES_KEPT = 4;
+	/** Single-entry hot cache for the last arrow texture so standing/walking allocates zero Long boxes. */
+	private static long lastStyle = Long.MIN_VALUE;
+	private static int lastHeading = -1;
+	private static @Nullable MapTexture lastTexture;
 
 	private Markers() {
 	}
@@ -71,6 +75,9 @@ public final class Markers {
 		double cos = Projection.cos();
 		// The colour's index takes three bits above the size; the key times HEADINGS still fits a long.
 		long style = ((long) (colour & 7) << 12 | Math.round(size * 4) & 0xFFF) << 40 | Math.round(sin * 10000) << 20 | Math.round(cos * 10000);
+		if (style == lastStyle && heading == lastHeading && lastTexture != null && DRAWING.isEmpty()) {
+			return lastTexture;
+		}
 		if (STYLES.put(style, true) == null) {
 			forgetOldest();
 			for (int i = 0; i < HEADINGS; i++) {
@@ -84,18 +91,26 @@ public final class Markers {
 		}
 		// The heading on screen first, then a few more a frame, so a backlog never lands in one frame.
 		long wanted = style * HEADINGS + heading;
-		upload(wanted);
-		int budget = UPLOADS_PER_FRAME;
-		Iterator<Map.Entry<Long, CompletableFuture<int[]>>> pending = DRAWING.entrySet().iterator();
-		while (pending.hasNext() && budget > 0) {
-			Map.Entry<Long, CompletableFuture<int[]>> entry = pending.next();
-			if (entry.getValue().isDone()) {
-				ARROWS.put(entry.getKey(), texture(entry.getValue().join()));
-				pending.remove();
-				budget--;
+		if (!DRAWING.isEmpty()) {
+			upload(wanted);
+			int budget = UPLOADS_PER_FRAME;
+			Iterator<Map.Entry<Long, CompletableFuture<int[]>>> pending = DRAWING.entrySet().iterator();
+			while (pending.hasNext() && budget > 0) {
+				Map.Entry<Long, CompletableFuture<int[]>> entry = pending.next();
+				if (entry.getValue().isDone()) {
+					ARROWS.put(entry.getKey(), texture(entry.getValue().join()));
+					pending.remove();
+					budget--;
+				}
 			}
 		}
-		return ARROWS.get(style * HEADINGS + heading);
+		MapTexture found = ARROWS.get(wanted);
+		if (found != null) {
+			lastStyle = style;
+			lastHeading = heading;
+			lastTexture = found;
+		}
+		return found;
 	}
 
 	/** Frees the textures of the style drawn longest ago, past the few kept. */
@@ -103,6 +118,10 @@ public final class Markers {
 		Iterator<Long> oldest = STYLES.keySet().iterator();
 		while (STYLES.size() > STYLES_KEPT && oldest.hasNext()) {
 			long style = oldest.next();
+			if (style == lastStyle) {
+				lastStyle = Long.MIN_VALUE;
+				lastTexture = null;
+			}
 			oldest.remove();
 			DRAWING.keySet().removeIf(key -> key / HEADINGS == style);
 			Iterator<Map.Entry<Long, MapTexture>> textures = ARROWS.entrySet().iterator();

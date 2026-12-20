@@ -140,6 +140,8 @@ public final class Lights {
 		}
 	}
 
+	private static final Comparator<Held> BY_ID = Comparator.comparing(Held::id);
+
 	/**
 	 * Draws the carried lights over a view of a cave slice. Other players' lights only where
 	 * {@code radar} is on and it would show them: a light gives its holder away no more than
@@ -157,7 +159,7 @@ public final class Lights {
 		double vv0 = view.minV() * ppu;
 		double vu1 = vu0 + view.width() / view.zoom() * ppu;
 		double vv1 = vv0 + view.height() / view.zoom() * ppu;
-		List<Held> held = new ArrayList<>();
+		List<Held> held = null;
 		for (Player player : this.level.players()) {
 			int carried = carried(player);
 			if (carried <= 0 || player != viewer && !(player != self && radar && onRadar(player, self, viewer, partialTick) && simulated(player, viewer))) {
@@ -175,42 +177,79 @@ public final class Lights {
 			Held light = Held.of(player.getUUID(), facing.blockX(eyeX, eyeZ), sy, facing.blockZ(eyeX, eyeZ), carried);
 			// Only lights that reach into the view, so a group never spans more than the view and their reach.
 			if (light.pu1() > vu0 && light.pu0() < vu1 && light.pv1() > vv0 && light.pv0() < vv1) {
+				if (held == null) {
+					held = new ArrayList<>(4);
+				}
 				held.add(light);
 			}
+		}
+		if (held == null) {
+			if (!this.glows.isEmpty()) {
+				this.glows.values().forEach(Lights::drop);
+				this.glows.clear();
+			}
+			return;
 		}
 		MapStyle style = MapStyle.get();
 		Map<UUID, Glow> kept = new HashMap<>();
 		List<Shown> drawn = new ArrayList<>();
 		// In id order, so the groups come out the same every frame.
-		held.sort(Comparator.comparing(Held::id));
+		if (held.size() > 1) {
+			held.sort(BY_ID);
+		}
 		List<Bounds> before = new ArrayList<>();
 		for (List<Held> group : groups(held)) {
 			// Each group keeps the overlay one of its lights had, so it stays up until the next is made.
 			Glow glow = null;
-			for (Held light : group) {
+			int pu0 = Integer.MAX_VALUE;
+			int pv0 = Integer.MAX_VALUE;
+			int pu1 = Integer.MIN_VALUE;
+			int pv1 = Integer.MIN_VALUE;
+			for (int i = 0; i < group.size(); i++) {
+				Held light = group.get(i);
 				Glow old = this.glows.remove(light.id());
 				if (glow == null) {
 					glow = old;
 				} else {
 					drop(old);
 				}
+				if (light.pu0() < pu0) pu0 = light.pu0();
+				if (light.pv0() < pv0) pv0 = light.pv0();
+				if (light.pu1() > pu1) pu1 = light.pu1();
+				if (light.pv1() > pv1) pv1 = light.pv1();
 			}
 			if (glow == null) {
 				glow = new Glow();
 			}
 			kept.put(group.get(0).id(), glow);
-			int pu0 = group.stream().mapToInt(Held::pu0).min().getAsInt();
-			int pv0 = group.stream().mapToInt(Held::pv0).min().getAsInt();
-			int pu1 = group.stream().mapToInt(Held::pu1).max().getAsInt();
-			int pv1 = group.stream().mapToInt(Held::pv1).max().getAsInt();
 			// Every light that reaches the overlay, but only pixels no earlier group's overlay has, so
 			// groups split at MAX_SPAN meet without a seam or a pixel drawn twice.
-			List<Held> lights = held.stream().filter(light -> light.pu0() < pu1 && pu0 < light.pu1() && light.pv0() < pv1 && pv0 < light.pv1()).toList();
-			List<Bounds> taken = before.stream().filter(b -> b.touches(pu0, pv0, pu1, pv1)).toList();
+			List<Held> lights;
+			if (held.size() == group.size()) {
+				lights = held;
+			} else {
+				lights = new ArrayList<>(held.size());
+				for (int i = 0; i < held.size(); i++) {
+					Held light = held.get(i);
+					if (light.pu0() < pu1 && pu0 < light.pu1() && light.pv0() < pv1 && pv0 < light.pv1()) {
+						lights.add(light);
+					}
+				}
+			}
+			List<Bounds> taken = List.of();
+			if (!before.isEmpty()) {
+				taken = new ArrayList<>(before.size());
+				for (int i = 0; i < before.size(); i++) {
+					Bounds b = before.get(i);
+					if (b.touches(pu0, pv0, pu1, pv1)) {
+						taken.add(b);
+					}
+				}
+			}
 			before.add(new Bounds(pu0, pv0, pu1, pv1));
 			this.make(glow, lights, taken, pu0, pv0, pu1, pv1, view.layer(), style);
 			// Not one made for another slice, or with a light no longer shown, while this one's is made.
-			if (glow.lit && glow.texture != null && glow.layer == view.layer() && lights.stream().map(Held::id).toList().containsAll(glow.lights)) {
+			if (glow.lit && glow.texture != null && glow.layer == view.layer() && containsAllIds(lights, glow.lights)) {
 				// One still being remade after its group split differently can overlap another; only what's outside it is drawn until it's made.
 				List<Bounds> pieces = List.of(glow.bounds());
 				for (Shown other : drawn) {
@@ -250,6 +289,23 @@ public final class Lights {
 				}
 			}
 		}
+	}
+
+	private static boolean containsAllIds(List<Held> lights, List<UUID> wanted) {
+		for (int i = 0; i < wanted.size(); i++) {
+			UUID id = wanted.get(i);
+			boolean found = false;
+			for (int j = 0; j < lights.size(); j++) {
+				if (id.equals(lights.get(j).id())) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** An overlay to draw, as the parts of it no overlay drawn before it covers. */
@@ -645,7 +701,9 @@ public final class Lights {
 
 	/** Frees the overlays. */
 	public void close() {
-		this.glows.values().forEach(Lights::drop);
-		this.glows.clear();
+		if (!this.glows.isEmpty()) {
+			this.glows.values().forEach(Lights::drop);
+			this.glows.clear();
+		}
 	}
 }

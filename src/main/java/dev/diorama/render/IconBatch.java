@@ -48,8 +48,11 @@ public final class IconBatch {
 	 */
 	private static final float CELL = 2;
 	private static final int MAX_CELLS = 1 << 16;
-	/** The grid's storage, kept between frames. Render thread only. */
+	/** The grid's storage, kept between frames, generation-stamped to avoid 256 KB Arrays.fill clears. Render thread only. */
 	private static int[] grid = new int[0];
+	private static int gridGen = 1;
+	/** Below this icon count, exact O(N^2) AABB overlap stays in L1 cache and beats a 256 KB spatial grid. */
+	private static final int PAIRWISE_LIMIT = 64;
 	/**
 	 * Recording batches handed back by {@link #draw()}, to be used again, apart from measuring ones,
 	 * whose arrays only ever hold one icon. Render thread only.
@@ -77,8 +80,9 @@ public final class IconBatch {
 	/** Index 0 is "no texture"; each texture is an Identifier or a MapTexture with its sampling. */
 	private final List<Object> textures = new ArrayList<>();
 	private final Map<Object, Integer> textureIndex = new HashMap<>();
-	/** The first quad of each finished icon, then the end of the last one. */
-	private final List<Integer> iconStarts = new ArrayList<>(List.of(0));
+	/** The first quad of each finished icon, then the end of the last one (primitive array to avoid boxing). */
+	private int[] iconStarts = new int[64];
+	private int iconCount;
 	private int run;
 	private int lastTexture = -1;
 	//? if >=1.21.6 {
@@ -221,19 +225,45 @@ public final class IconBatch {
 
 	/** Whether every corner of every piece recorded since {@link #clear} is inside the circle. */
 	public boolean inside(Circle circle) {
-		for (int p = 0; p < this.quads * 4; p++) {
-			if (!circle.contains(this.xyz[p * 3], this.xyz[p * 3 + 1])) {
+		return this.insideSince(0, circle);
+	}
+
+	/** Current quad count, for {@link #insideSince} and {@link #rollback} on a round view. */
+	public int markQuads() {
+		return this.quads;
+	}
+
+	/** Current item draw count, for {@link #rollback} on a round view. */
+	public int markItems() {
+		return this.items.size();
+	}
+
+	/** Whether every corner of every quad recorded from {@code fromQuad} onward is inside {@code circle}. */
+	public boolean insideSince(int fromQuad, Circle circle) {
+		float[] xyz = this.xyz;
+		for (int p = fromQuad * 4, end = this.quads * 4; p < end; p++) {
+			if (!circle.contains(xyz[p * 3], xyz[p * 3 + 1])) {
 				return false;
 			}
 		}
 		return true;
 	}
 
+	/** Discards all quads and items recorded since {@code quadMark}/{@code itemMark} (before {@link #endIcon}). */
+	public void rollback(int quadMark, int itemMark) {
+		this.quads = quadMark;
+		while (this.items.size() > itemMark) {
+			this.items.remove(this.items.size() - 1);
+		}
+		this.run = 0;
+		this.lastTexture = -1;
+	}
+
 	/** Forgets everything recorded, to measure the next icon. */
 	public void clear() {
 		this.quads = 0;
-		this.iconStarts.clear();
-		this.iconStarts.add(0);
+		this.iconStarts[0] = 0;
+		this.iconCount = 0;
 		this.run = 0;
 		this.lastTexture = -1;
 		this.items.clear();
@@ -255,7 +285,7 @@ public final class IconBatch {
 		}
 		// A run of its own, and whatever comes after it in this icon (a caret) another.
 		this.run++;
-		this.items.add(new ItemDraw(stack, x, y, scale, this.iconStarts.size() - 1, this.run, this.quads));
+		this.items.add(new ItemDraw(stack, x, y, scale, this.iconCount, this.run, this.quads));
 		this.run++;
 		this.lastTexture = -1;
 	}
@@ -289,8 +319,13 @@ public final class IconBatch {
 
 	/** Ends an icon: everything since the last call is one icon. */
 	public void endIcon() {
-		if (this.batched && this.quads > this.iconStarts.get(this.iconStarts.size() - 1)) {
-			this.iconStarts.add(this.quads);
+		if (this.batched && this.quads > this.iconStarts[this.iconCount]) {
+			int next = this.iconCount + 1;
+			if (next == this.iconStarts.length) {
+				this.iconStarts = Arrays.copyOf(this.iconStarts, this.iconStarts.length * 2);
+			}
+			this.iconStarts[next] = this.quads;
+			this.iconCount = next;
 		}
 		this.run = 0;
 		this.lastTexture = -1;
@@ -364,46 +399,65 @@ public final class IconBatch {
 
 	private void drawCollected() {
 		this.endIcon();
-		int icons = this.iconStarts.size() - 1;
+		int icons = this.iconCount;
 		if (this.measuring) {
 			return;
 		}
 		if (!this.batched || icons == 0) {
-			for (ItemDraw item : this.items) {
+			for (int i = 0; i < this.items.size(); i++) {
+				ItemDraw item = this.items.get(i);
 				this.drawItem(item.stack(), item.x(), item.y(), item.scale());
 			}
 			this.items.clear();
 			return;
 		}
 		int[] layers = this.layers(icons);
-		int maxLayer = Arrays.stream(layers, 0, icons).max().orElse(0);
-		int maxRun = Arrays.stream(this.runs, 0, this.quads).max().orElse(0);
+		int maxLayer = 0;
+		for (int i = 0; i < icons; i++) {
+			if (layers[i] > maxLayer) {
+				maxLayer = layers[i];
+			}
+		}
+		int maxRun = 0;
+		int quads = this.quads;
+		for (int q = 0; q < quads; q++) {
+			if (this.runs[q] > maxRun) {
+				maxRun = this.runs[q];
+			}
+		}
 		// Sort the quads by layer, run and texture, keeping their order otherwise, as one long each:
 		// layer, run, texture and quad in 15, 8, 16 and 24 bits. A crowd too big for that (tens of
 		// thousands of icons stacked on one spot) draws in its own order, a draw per texture change.
-		boolean sorted = maxLayer <= 0x7FFF && maxRun <= 0xFF && this.textures.size() <= 0x10000 && this.quads <= 0x1000000;
-		int quads = this.quads;
+		boolean sorted = maxLayer <= 0x7FFF && maxRun <= 0xFF && this.textures.size() <= 0x10000 && quads <= 0x1000000;
 		if (this.order.length < quads) {
 			this.order = new long[this.colors.length];
 		}
 		long[] order = this.order;
+		int[] starts = this.iconStarts;
 		for (int icon = 0; icon < icons; icon++) {
-			for (int q = this.iconStarts.get(icon); q < this.iconStarts.get(icon + 1); q++) {
-				order[q] = sorted ? (long) layers[icon] << 48 | (long) this.runs[q] << 40 | (long) this.textureIds[q] << 24 | q : q;
+			long layerBits = (long) layers[icon] << 48;
+			for (int q = starts[icon], end = starts[icon + 1]; q < end; q++) {
+				order[q] = sorted ? layerBits | (long) this.runs[q] << 40 | (long) this.textureIds[q] << 24 | q : q;
 			}
 		}
 		if (sorted) {
 			Arrays.sort(order, 0, quads);
 		}
 		// Each item's place among the quads: before the first quad of a later layer and run, or, unsorted, of a later quad.
-		long[] itemKeys = new long[this.items.size()];
-		Integer[] itemOrder = new Integer[this.items.size()];
-		for (int i = 0; i < itemKeys.length; i++) {
-			ItemDraw item = this.items.get(i);
-			itemKeys[i] = sorted ? (long) layers[item.icon()] << 8 | item.run() : item.quadsBefore();
-			itemOrder[i] = i;
+		int itemCount = this.items.size();
+		long[] itemKeys = null;
+		Integer[] itemOrder = null;
+		if (itemCount > 0) {
+			itemKeys = new long[itemCount];
+			itemOrder = new Integer[itemCount];
+			for (int i = 0; i < itemCount; i++) {
+				ItemDraw item = this.items.get(i);
+				itemKeys[i] = sorted ? (long) layers[item.icon()] << 8 | item.run() : item.quadsBefore();
+				itemOrder[i] = i;
+			}
+			long[] keysRef = itemKeys;
+			Arrays.sort(itemOrder, (a, b) -> Long.compare(keysRef[a], keysRef[b]));
 		}
-		Arrays.sort(itemOrder, (a, b) -> Long.compare(itemKeys[a], itemKeys[b]));
 		int nextItem = 0;
 		MapCanvas canvas = MapCanvas.of(this.graphics);
 		if (this.groupColors.length < quads) {
@@ -418,12 +472,12 @@ public final class IconBatch {
 		int start = 0;
 		while (start < quads) {
 			long place = sorted ? order[start] >>> 40 : order[start];
-			while (nextItem < itemOrder.length && (sorted ? itemKeys[itemOrder[nextItem]] < place : itemKeys[itemOrder[nextItem]] <= place)) {
+			while (nextItem < itemCount && (sorted ? itemKeys[itemOrder[nextItem]] < place : itemKeys[itemOrder[nextItem]] <= place)) {
 				ItemDraw item = this.items.get(itemOrder[nextItem++]);
 				this.drawItem(item.stack(), item.x(), item.y(), item.scale());
 			}
 			// Unsorted, a group of quads stops where the next item goes.
-			long stop = !sorted && nextItem < itemOrder.length ? itemKeys[itemOrder[nextItem]] : Long.MAX_VALUE;
+			long stop = !sorted && nextItem < itemCount ? itemKeys[itemOrder[nextItem]] : Long.MAX_VALUE;
 			int texture0 = this.textureIds[quad(order[start], sorted)];
 			int count = 0;
 			for (int i = start; i < quads && (sorted ? order[i] >>> 24 == order[start] >>> 24 : this.textureIds[(int) order[i]] == texture0 && order[i] < stop); i++) {
@@ -443,7 +497,7 @@ public final class IconBatch {
 			}
 			start += count;
 		}
-		while (nextItem < itemOrder.length) {
+		while (nextItem < itemCount) {
 			ItemDraw item = this.items.get(itemOrder[nextItem++]);
 			this.drawItem(item.stack(), item.x(), item.y(), item.scale());
 		}
@@ -454,13 +508,22 @@ public final class IconBatch {
 		return sorted ? (int) (key & 0xFFFFFF) : (int) key;
 	}
 
-	/** Each icon's layer: one above the highest earlier icon it overlaps, found on a grid over the icons' bounds. */
+	/** Each icon's layer: one above the highest earlier icon it overlaps. */
 	private int[] layers(int icons) {
 		if (this.layers.length < icons) {
 			this.bounds = new float[icons * 8];
 			this.layers = new int[icons * 2];
 		}
+		int[] layers = this.layers;
+		if (icons <= 1) {
+			if (icons == 1) {
+				layers[0] = 0;
+			}
+			return layers;
+		}
 		float[] bounds = this.bounds;
+		int[] starts = this.iconStarts;
+		float[] xyz = this.xyz;
 		float minX = Float.MAX_VALUE;
 		float minY = Float.MAX_VALUE;
 		float maxX = -Float.MAX_VALUE;
@@ -470,32 +533,58 @@ public final class IconBatch {
 			float y0 = Float.MAX_VALUE;
 			float x1 = -Float.MAX_VALUE;
 			float y1 = -Float.MAX_VALUE;
-			for (int p = this.iconStarts.get(icon) * 4; p < this.iconStarts.get(icon + 1) * 4; p++) {
-				x0 = Math.min(x0, this.xyz[p * 3]);
-				x1 = Math.max(x1, this.xyz[p * 3]);
-				y0 = Math.min(y0, this.xyz[p * 3 + 1]);
-				y1 = Math.max(y1, this.xyz[p * 3 + 1]);
+			for (int p = starts[icon] * 4, end = starts[icon + 1] * 4; p < end; p++) {
+				float x = xyz[p * 3];
+				float y = xyz[p * 3 + 1];
+				if (x < x0) x0 = x;
+				if (x > x1) x1 = x;
+				if (y < y0) y0 = y;
+				if (y > y1) y1 = y;
 			}
 			bounds[icon * 4] = x0;
 			bounds[icon * 4 + 1] = y0;
 			bounds[icon * 4 + 2] = x1;
 			bounds[icon * 4 + 3] = y1;
-			minX = Math.min(minX, x0);
-			minY = Math.min(minY, y0);
-			maxX = Math.max(maxX, x1);
-			maxY = Math.max(maxY, y1);
+			if (x0 < minX) minX = x0;
+			if (y0 < minY) minY = y0;
+			if (x1 > maxX) maxX = x1;
+			if (y1 > maxY) maxY = y1;
+		}
+		if (icons <= PAIRWISE_LIMIT) {
+			// Exact O(N^2) overlap check avoids touching a 256 KB spatial grid for typical mob counts.
+			for (int icon = 0; icon < icons; icon++) {
+				float ax0 = bounds[icon * 4];
+				float ay0 = bounds[icon * 4 + 1];
+				float ax1 = bounds[icon * 4 + 2];
+				float ay1 = bounds[icon * 4 + 3];
+				int layer = 0;
+				for (int prev = 0; prev < icon; prev++) {
+					int prevLayer = layers[prev];
+					if (prevLayer >= layer
+						&& ax0 <= bounds[prev * 4 + 2] && ax1 >= bounds[prev * 4]
+						&& ay0 <= bounds[prev * 4 + 3] && ay1 >= bounds[prev * 4 + 1]) {
+						layer = prevLayer + 1;
+					}
+				}
+				layers[icon] = layer;
+			}
+			return layers;
 		}
 		float cell = Math.max(CELL, (float) Math.sqrt((maxX - minX) * (maxY - minY) / MAX_CELLS));
 		int columns = (int) ((maxX - minX) / cell) + 1;
 		int rows = (int) ((maxY - minY) / cell) + 1;
-		if (grid.length < columns * rows) {
-			grid = new int[columns * rows];
-		} else {
-			Arrays.fill(grid, 0, columns * rows, 0);
+		int cells = columns * rows;
+		if (grid.length < cells) {
+			grid = new int[cells];
+			gridGen = 1;
+		} else if (++gridGen > 0x7FFF) {
+			Arrays.fill(grid, 0);
+			gridGen = 1;
 		}
-		// The layer above the highest icon touching each cell so far, so 0 where none has.
+		int gen = gridGen;
+		int genStamp = gen << 16;
+		// Each entry packs (gen << 16) | (layer + 1), avoiding an Arrays.fill over the whole grid.
 		int[] above = grid;
-		int[] layers = this.layers;
 		for (int icon = 0; icon < icons; icon++) {
 			int c0 = (int) ((bounds[icon * 4] - minX) / cell);
 			int r0 = (int) ((bounds[icon * 4 + 1] - minY) / cell);
@@ -503,13 +592,24 @@ public final class IconBatch {
 			int r1 = (int) ((bounds[icon * 4 + 3] - minY) / cell);
 			int layer = 0;
 			for (int r = r0; r <= r1; r++) {
+				int rowBase = r * columns;
 				for (int c = c0; c <= c1; c++) {
-					layer = Math.max(layer, above[r * columns + c]);
+					int v = above[rowBase + c];
+					if ((v >>> 16) == gen) {
+						int prev = v & 0xFFFF;
+						if (prev > layer) {
+							layer = prev;
+						}
+					}
 				}
 			}
 			layers[icon] = layer;
+			int stamped = genStamp | Math.min(layer + 1, 0xFFFF);
 			for (int r = r0; r <= r1; r++) {
-				Arrays.fill(above, r * columns + c0, r * columns + c1 + 1, layer + 1);
+				int rowBase = r * columns;
+				for (int c = c0; c <= c1; c++) {
+					above[rowBase + c] = stamped;
+				}
 			}
 		}
 		return layers;

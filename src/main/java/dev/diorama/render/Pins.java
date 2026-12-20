@@ -5,6 +5,7 @@ import dev.diorama.render.gpu.MapCanvas;
 import dev.diorama.render.gpu.MapTexture;
 import dev.diorama.render.gpu.Sampling;
 import dev.diorama.waypoint.Waypoint;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
@@ -26,8 +27,15 @@ public final class Pins {
 	/** How far a standing pin's shadow reaches below the spot it marks, before any scale. */
 	public static final int SHADOW = 3;
 	private static final Map<String, Sprite> SPRITES = new HashMap<>();
+	/** Primitive numeric key cache for non-icon sprites so drawing pins allocates zero Strings, Longs, or lambdas per frame. */
+	private static final Long2ObjectOpenHashMap<Sprite> FAST_SPRITES = new Long2ObjectOpenHashMap<>();
 	/** Sprites showing an icon start with this, so a resource reload can drop them. */
 	private static final String ICON = "icon ";
+
+	private static long spriteKey(int kind, int head, int stretch, int rgb, boolean death, int step) {
+		return ((long) kind << 56) | ((long) (step & 0xFF) << 48) | ((long) (head & 0xFF) << 40)
+			| ((long) (stretch & 0x7FFF) << 25) | ((death ? 1L : 0L) << 24) | (rgb & 0xFFFFFFL);
+	}
 
 	private record Sprite(MapTexture texture, int edge, PinArt.Art art) {
 	}
@@ -77,7 +85,13 @@ public final class Pins {
 		int head = PinArt.standingHead(size);
 		boolean death = waypoint.kind == Waypoint.Kind.DEATH;
 		int stretch = stretch(waypoint, head);
-		Sprite sprite = sprite("pin " + head + " " + stretch + " " + rgb(waypoint) + " " + death, () -> PinArt.standing(rgb(waypoint), death, head, stretch));
+		int rgb = rgb(waypoint);
+		long key = spriteKey(0, head, stretch, rgb, death, 0);
+		Sprite sprite = FAST_SPRITES.get(key);
+		if (sprite == null) {
+			sprite = createSprite("pin " + head + " " + stretch + " " + rgb + " " + death, PinArt.standing(rgb, death, head, stretch));
+			FAST_SPRITES.put(key, sprite);
+		}
 		draw(graphics, sprite, waypoint, x, y, scale, opacity);
 	}
 
@@ -85,10 +99,19 @@ public final class Pins {
 	public static void badge(GuiGraphicsExtractor graphics, Waypoint waypoint, float x, float y, int head) {
 		boolean death = waypoint.kind == Waypoint.Kind.DEATH;
 		PinArt.Image icon = icon(waypoint);
-		Sprite sprite = icon != null
-			? sprite(ICON + "badge " + waypoint.icon + " " + rgb(waypoint), () -> PinArt.badge(rgb(waypoint), false, PinArt.iconHead(icon), 0, Double.NaN, 0, icon))
-			: sprite("badge " + head + " " + stretch(waypoint, head) + " " + rgb(waypoint) + " " + death,
-				() -> PinArt.badge(rgb(waypoint), death, head, stretch(waypoint, head), Double.NaN, 0, null));
+		Sprite sprite;
+		if (icon != null) {
+			sprite = sprite(ICON + "badge " + waypoint.icon + " " + rgb(waypoint), () -> PinArt.badge(rgb(waypoint), false, PinArt.iconHead(icon), 0, Double.NaN, 0, icon));
+		} else {
+			int stretch = stretch(waypoint, head);
+			int rgb = rgb(waypoint);
+			long key = spriteKey(1, head, stretch, rgb, death, 0);
+			sprite = FAST_SPRITES.get(key);
+			if (sprite == null) {
+				sprite = createSprite("badge " + head + " " + stretch + " " + rgb + " " + death, PinArt.badge(rgb, death, head, stretch, Double.NaN, 0, null));
+				FAST_SPRITES.put(key, sprite);
+			}
+		}
 		draw(graphics, sprite, waypoint, x, y, 1, 1);
 	}
 
@@ -99,13 +122,23 @@ public final class Pins {
 	public static void edge(GuiGraphicsExtractor graphics, Waypoint waypoint, float x, float y, int head, double angle, float scale) {
 		boolean death = waypoint.kind == Waypoint.Kind.DEATH;
 		int step = Math.floorMod(Math.round((float) (angle / (Math.PI * 2) * CARET_STEPS)), CARET_STEPS);
-		double snapped = step * Math.PI * 2 / CARET_STEPS;
 		int caret = head >= LARGE ? 6 : 5;
 		PinArt.Image icon = icon(waypoint);
-		Sprite sprite = icon != null
-			? sprite(ICON + "edge " + waypoint.icon + " " + rgb(waypoint) + " " + step, () -> PinArt.badge(rgb(waypoint), false, PinArt.iconHead(icon), 0, snapped, 6, icon))
-			: sprite("edge " + head + " " + stretch(waypoint, head) + " " + rgb(waypoint) + " " + death + " " + step,
-				() -> PinArt.badge(rgb(waypoint), death, head, stretch(waypoint, head), snapped, caret, null));
+		Sprite sprite;
+		if (icon != null) {
+			double snapped = step * Math.PI * 2 / CARET_STEPS;
+			sprite = sprite(ICON + "edge " + waypoint.icon + " " + rgb(waypoint) + " " + step, () -> PinArt.badge(rgb(waypoint), false, PinArt.iconHead(icon), 0, snapped, 6, icon));
+		} else {
+			int stretch = stretch(waypoint, head);
+			int rgb = rgb(waypoint);
+			long key = spriteKey(2, head, stretch, rgb, death, step);
+			sprite = FAST_SPRITES.get(key);
+			if (sprite == null) {
+				double snapped = step * Math.PI * 2 / CARET_STEPS;
+				sprite = createSprite("edge " + head + " " + stretch + " " + rgb + " " + death + " " + step, PinArt.badge(rgb, death, head, stretch, snapped, caret, null));
+				FAST_SPRITES.put(key, sprite);
+			}
+		}
 		draw(graphics, sprite, waypoint, x, y, scale, 1);
 	}
 
@@ -138,23 +171,24 @@ public final class Pins {
 
 	/** Whether this waypoint's standing pin marking (x, y) shows whole inside the box x0..x1, y0..y1: its head above, its shadow below. */
 	public static boolean fitsStanding(Waypoint waypoint, int size, float scale, float x, float y, float x0, float y0, float x1, float y1) {
-		float[] box = standingBox(waypoint, size, scale, x, y);
-		return box[0] >= x0 && box[2] <= x1 && box[1] >= y0 && box[3] <= y1;
-	}
-
-	/** Whether this waypoint's standing pin with its point at (x, y) is wholly inside a circle. */
-	public static boolean fitsStanding(Waypoint waypoint, int size, float scale, float x, float y, Circle circle) {
-		float[] box = standingBox(waypoint, size, scale, x, y);
-		return circle.contains(box[0], box[1]) && circle.contains(box[2], box[1]) && circle.contains(box[0], box[3]) && circle.contains(box[2], box[3]);
-	}
-
-	/** What a standing pin with its point at (x, y) covers: x0, y0, x1, y1. */
-	private static float[] standingBox(Waypoint waypoint, int size, float scale, float x, float y) {
 		PinArt.Image icon = icon(waypoint);
 		int head = icon != null ? PinArt.iconHead(icon) : PinArt.standingHead(size);
 		float above = head + (head == SMALL ? 5 : 6);
 		float side = (head + 4 + (icon != null ? 0 : stretch(waypoint, head))) / 2.0F;
-		return new float[] {x - side * scale, y - above * scale, x + side * scale, y + SHADOW * scale};
+		return x - side * scale >= x0 && x + side * scale <= x1 && y - above * scale >= y0 && y + SHADOW * scale <= y1;
+	}
+
+	/** Whether this waypoint's standing pin with its point at (x, y) is wholly inside a circle. */
+	public static boolean fitsStanding(Waypoint waypoint, int size, float scale, float x, float y, Circle circle) {
+		PinArt.Image icon = icon(waypoint);
+		int head = icon != null ? PinArt.iconHead(icon) : PinArt.standingHead(size);
+		float above = head + (head == SMALL ? 5 : 6);
+		float side = (head + 4 + (icon != null ? 0 : stretch(waypoint, head))) / 2.0F;
+		float bx0 = x - side * scale;
+		float by0 = y - above * scale;
+		float bx1 = x + side * scale;
+		float by1 = y + SHADOW * scale;
+		return circle.contains(bx0, by0) && circle.contains(bx1, by0) && circle.contains(bx0, by1) && circle.contains(bx1, by1);
 	}
 
 	/** How far this waypoint's badge with a caret reaches from its centre, so a view can keep it inside. */
@@ -203,14 +237,17 @@ public final class Pins {
 	private static Sprite sprite(String key, java.util.function.Supplier<PinArt.Art> art) {
 		Sprite sprite = SPRITES.get(key);
 		if (sprite == null) {
-			PinArt.Art made = art.get();
-			int edge = Math.max(made.image().width, made.image().height);
-			MapTexture texture = MapTexture.create("diorama " + key, edge, 1);
-			texture.write(0, 0, 0, edge, made.image().abgr(edge));
-			sprite = new Sprite(texture, edge, made);
+			sprite = createSprite(key, art.get());
 			SPRITES.put(key, sprite);
 		}
 		return sprite;
+	}
+
+	private static Sprite createSprite(String key, PinArt.Art made) {
+		int edge = Math.max(made.image().width, made.image().height);
+		MapTexture texture = MapTexture.create("diorama " + key, edge, 1);
+		texture.write(0, 0, 0, edge, made.image().abgr(edge));
+		return new Sprite(texture, edge, made);
 	}
 
 	private static void draw(GuiGraphicsExtractor graphics, Sprite sprite, Waypoint waypoint, float x, float y, float scale, float opacity) {
