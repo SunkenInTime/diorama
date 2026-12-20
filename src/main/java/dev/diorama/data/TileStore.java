@@ -77,6 +77,8 @@ public final class TileStore {
 	private static final long OVERVIEW_DELAY_SECONDS = 2;
 	/** The coarsest overview level maps had before the fullscreen map zoomed further out (0.9.0 and older). */
 	private static final int OLD_MAX_LOD = 5;
+	/** Striped per-key locks so concurrent tile reads and merges for distinct tiles don't serialize. */
+	private static final int LOCK_STRIPES = 64;
 
 	/** The only thread that writes tiles. */
 	private static final ScheduledThreadPoolExecutor WRITER = new ScheduledThreadPoolExecutor(1, task -> {
@@ -90,11 +92,12 @@ public final class TileStore {
 	/** Set by close(), whose flush writes everything; writes still scheduled then do nothing. */
 	private volatile boolean closed;
 	/**
-	 * Held while reading a tile from disk or merging bakes into it, so those happen one at a time
-	 * and in order. The render thread never takes it: it only hands bakes over. Take before
-	 * {@code this}, never the other way round.
+	 * Striped locks held while reading a tile from disk or merging bakes into it, so operations on
+	 * the same tile happen one at a time and in order while distinct tiles run in parallel. The
+	 * render thread never takes one: it only hands bakes over. Take before {@code this}, never the
+	 * other way round, and never hold two stripes at once.
 	 */
-	private final Object io = new Object();
+	private final Object[] keyLocks = new Object[LOCK_STRIPES];
 	/**
 	 * Bakes handed over by {@link #baked} and not yet merged into their tile, oldest first. Guarded
 	 * by {@code this}.
@@ -144,7 +147,16 @@ public final class TileStore {
 
 	public TileStore(Path folder) {
 		this.folder = folder;
+		for (int i = 0; i < LOCK_STRIPES; i++) {
+			this.keyLocks[i] = new Object();
+		}
 		WRITER.execute(() -> this.extendOverviews(OLD_MAX_LOD, null));
+	}
+
+	private Object lockFor(TileKey key) {
+		int h = key.hashCode();
+		h ^= h >>> 16;
+		return this.keyLocks[h & (LOCK_STRIPES - 1)];
 	}
 
 	/** Where the tiles are saved: one folder for each map of each dimension of each world. */
@@ -247,8 +259,8 @@ public final class TileStore {
 			return false;
 		}
 		Tile tile = new Tile(shrunk.pixels(), null, this.shrinkChunks(key, repair), shrunk.blockLight());
-		// Under io too, so a read loading this tile from disk can't cache the old pixels over these.
-		synchronized (this.io) {
+		// Under key lock too, so a read loading this tile from disk can't cache the old pixels over these.
+		synchronized (this.lockFor(key)) {
 			synchronized (this) {
 				this.cache.put(key, tile);
 				// Pending until written, like a bake.
@@ -326,7 +338,7 @@ public final class TileStore {
 	 * far. Not on the render thread: it can wait for the disk. Don't modify the array.
 	 */
 	public int @Nullable [] read(TileKey key) {
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			Tile tile = this.saved(key);
 			return tile == null ? null : tile.pixels;
@@ -335,7 +347,7 @@ public final class TileStore {
 
 	/** The same with the tile's block light, read together so the two always match. Don't modify the arrays. */
 	public @Nullable Saved readSaved(TileKey key) {
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			Tile tile = this.saved(key);
 			return tile == null ? null : new Saved(tile.pixels, tile.blockLight, tile.spots);
@@ -355,7 +367,7 @@ public final class TileStore {
 			for (int dx = 0; dx < 2; dx++) {
 				TileKey child = new TileKey(key.layer(), key.tileU() * 2 + dx, key.tileV() * 2 + dy, key.lod() - 1);
 				Tile tile;
-				synchronized (this.io) {
+				synchronized (this.lockFor(child)) {
 					this.merge(child);
 					tile = this.saved(child);
 				}
@@ -395,7 +407,7 @@ public final class TileStore {
 	 */
 	public byte @Nullable [] chunks(TileKey key) {
 		Tile tile;
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			tile = this.saved(key);
 		}
@@ -444,14 +456,14 @@ public final class TileStore {
 
 	/** The saved {@link TileSpots} of a level-0 tile, or null if there are none. Like {@link #read}. */
 	public int @Nullable [] spots(TileKey key) {
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			Tile tile = this.saved(key);
 			return tile == null ? null : tile.spots;
 		}
 	}
 
-	/** The tile in memory, else on disk, leaving out bakes not merged yet. Hold {@link #io}. */
+	/** The tile in memory, else on disk, leaving out bakes not merged yet. Hold {@link #lockFor}. */
 	private @Nullable Tile saved(TileKey key) {
 		synchronized (this) {
 			Tile pending = this.unwritten.get(key);
@@ -497,7 +509,7 @@ public final class TileStore {
 	 * light change or a block that looks the same change nothing.
 	 */
 	private void merge(TileKey key) {
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			List<TileImage> images;
 			synchronized (this) {
 				ArrayDeque<TileImage> queue = this.handedOver.get(key);
@@ -604,7 +616,7 @@ public final class TileStore {
 		Future<?> done = WRITER.submit(() -> {
 			for (int lod = OLD_MAX_LOD + 1; lod <= TileKey.MAX_LOD; lod++) {
 				for (TileKey key : this.saved(lod)) {
-					synchronized (this.io) {
+					synchronized (this.lockFor(key)) {
 						synchronized (this) {
 							this.cache.remove(key);
 							this.unwritten.remove(key);
@@ -631,7 +643,7 @@ public final class TileStore {
 	/** For tests: makes an overview tile look like one saved before chunks were kept, on disk too. */
 	public void forgetChunks(TileKey key) {
 		Tile old;
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			Tile tile = this.saved(key);
 			if (tile == null || key.lod() == 0) {
@@ -649,7 +661,7 @@ public final class TileStore {
 	/** For tests: makes a level-0 tile look like one saved before block light was kept, on disk too. */
 	public void forgetBlockLight(TileKey key) {
 		Tile old;
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			Tile tile = this.saved(key);
 			if (tile == null || key.lod() != 0) {
@@ -668,7 +680,7 @@ public final class TileStore {
 	/** For tests: makes a level-0 tile look like one saved before spots were kept, on disk too. */
 	public void forgetSpots(TileKey key) {
 		Tile old;
-		synchronized (this.io) {
+		synchronized (this.lockFor(key)) {
 			this.merge(key);
 			Tile tile = this.saved(key);
 			if (tile == null || key.lod() != 0) {
