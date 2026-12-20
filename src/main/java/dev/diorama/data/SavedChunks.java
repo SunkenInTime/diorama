@@ -69,7 +69,9 @@ import org.jspecify.annotations.Nullable;
  * game's own codecs, rather than the game's chunk loader: that one builds a whole chunk and, before
  * 1.21.2, starts on its light and points of interest as it goes.
  *
- * <p>All reads block, so call them off the render thread, and from one thread at a time.
+ * <p>All reads block, so call them off the render thread. Concurrent reads from the fill's worker
+ * threads are safe: cache and height tables take short locks, while disk reads and tag parsing run
+ * in parallel.
  */
 public final class SavedChunks implements ChunkSave {
 	private static final Pattern REGION_FILE = Pattern.compile("r\\.(-?\\d{1,8})\\.(-?\\d{1,8})\\.mca");
@@ -102,8 +104,12 @@ public final class SavedChunks implements ChunkSave {
 			return this.size() > CACHED_CHUNKS;
 		}
 	};
+	/** Incremented on {@link #clear} so in-flight loads don't repopulate stale entries. Guarded by {@link #cache}. */
+	private int cacheEpoch;
 	/** Each chunk's highest block by {@link #regionKey}, indexed {@code (z << 5) | x}; see {@link #top}. */
 	private final Map<Long, short[]> tops = new HashMap<>();
+	/** Serialises vanilla's chunk tag upgrader, which isn't thread-safe; reads and tag parsing run concurrently. */
+	private final Object upgradeLock = new Object();
 	/** Set when the map stops reading: reads waiting on a server that's shutting down give up. */
 	private volatile boolean closed;
 
@@ -300,11 +306,14 @@ public final class SavedChunks implements ChunkSave {
 	public ChunkTags.@Nullable Summary summary(int chunkX, int chunkZ) {
 		ChunkTags.Summary summary = this.summarize(chunkX, chunkZ);
 		short top = summary == null || !summary.finished() || summary.maxY() <= this.level.getMinY() ? NONE : (short) summary.maxY();
-		this.tops.computeIfAbsent(regionKey(chunkX >> 5, chunkZ >> 5), k -> {
-			short[] tops = new short[1024];
-			java.util.Arrays.fill(tops, UNKNOWN);
-			return tops;
-		})[((chunkZ & 31) << 5) | (chunkX & 31)] = top;
+		long region = regionKey(chunkX >> 5, chunkZ >> 5);
+		synchronized (this.tops) {
+			this.tops.computeIfAbsent(region, k -> {
+				short[] tops = new short[1024];
+				java.util.Arrays.fill(tops, UNKNOWN);
+				return tops;
+			})[((chunkZ & 31) << 5) | (chunkX & 31)] = top;
+		}
 		return summary;
 	}
 
@@ -315,11 +324,16 @@ public final class SavedChunks implements ChunkSave {
 	 */
 	@Override
 	public int top(int chunkX, int chunkZ) {
-		short[] tops = this.tops.get(regionKey(chunkX >> 5, chunkZ >> 5));
-		short top = tops == null ? UNKNOWN : tops[((chunkZ & 31) << 5) | (chunkX & 31)];
+		long region = regionKey(chunkX >> 5, chunkZ >> 5);
+		int index = ((chunkZ & 31) << 5) | (chunkX & 31);
+		short top;
+		synchronized (this.tops) {
+			short[] tops = this.tops.get(region);
+			top = tops == null ? UNKNOWN : tops[index];
+		}
 		if (top == UNKNOWN) {
-			this.summary(chunkX, chunkZ);
-			top = this.tops.get(regionKey(chunkX >> 5, chunkZ >> 5))[((chunkZ & 31) << 5) | (chunkX & 31)];
+			ChunkTags.Summary summary = this.summary(chunkX, chunkZ);
+			top = summary == null || !summary.finished() || summary.maxY() <= this.level.getMinY() ? NONE : (short) summary.maxY();
 		}
 		return top == NONE ? Integer.MIN_VALUE : top;
 	}
@@ -360,12 +374,20 @@ public final class SavedChunks implements ChunkSave {
 	@Override
 	public @Nullable SavedChunk read(int chunkX, int chunkZ) {
 		long key = ChunkSnapshot.key(chunkX, chunkZ);
-		if (this.cache.containsKey(key)) {
-			return this.cache.get(key);
+		int startEpoch;
+		synchronized (this.cache) {
+			if (this.cache.containsKey(key)) {
+				return this.cache.get(key);
+			}
+			startEpoch = this.cacheEpoch;
 		}
 		SavedChunk chunk = this.load(chunkX, chunkZ);
 		if (!this.closed) {
-			this.cache.put(key, chunk);
+			synchronized (this.cache) {
+				if (this.cacheEpoch == startEpoch) {
+					this.cache.put(key, chunk);
+				}
+			}
 		}
 		return chunk;
 	}
@@ -373,13 +395,18 @@ public final class SavedChunks implements ChunkSave {
 	/** Forgets the region's chunk tops: its file changed. */
 	@Override
 	public void forgetTops(long region) {
-		this.tops.remove(region);
+		synchronized (this.tops) {
+			this.tops.remove(region);
+		}
 	}
 
 	/** Lets go of every chunk kept. */
 	@Override
 	public void clear() {
-		this.cache.clear();
+		synchronized (this.cache) {
+			this.cacheEpoch++;
+			this.cache.clear();
+		}
 	}
 
 	/** Whether the game's server is falling behind, so it needs the disk and the processor more than the map does. */
@@ -404,7 +431,11 @@ public final class SavedChunks implements ChunkSave {
 			if (tag == null) {
 				return null;
 			}
-			return this.tags.read(chunkX, chunkZ, ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag));
+			CompoundTag upgraded;
+			synchronized (this.upgradeLock) {
+				upgraded = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+			}
+			return this.tags.read(chunkX, chunkZ, upgraded);
 		} catch (ChunkSave.Late e) {
 			throw e;
 		} catch (RuntimeException e) {
