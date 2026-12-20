@@ -1049,10 +1049,6 @@ public final class MapLevel implements ChunkSource {
 			}
 		}
 		this.takeFinished(Integer.MAX_VALUE);
-		SavedTile savedTile;
-		while ((savedTile = this.fromSave.poll()) != null) {
-			savedTile.taken().complete(this.tileFromSave(savedTile.image(), savedTile.store(), savedTile.asSaved(), savedTile.spotsMoved()));
-		}
 		Painted painted;
 		while ((painted = this.painted.poll()) != null) {
 			this.paintsInFlight.computeIfAbsent(painted.ground(), g -> new HashSet<>()).remove(painted.key());
@@ -1139,12 +1135,17 @@ public final class MapLevel implements ChunkSource {
 	 */
 	public void takeFinished(int most) {
 		TileImage image;
-		for (int taken = 0; taken < most && (image = this.finished.poll()) != null; taken++) {
+		int taken = 0;
+		for (; taken < most && (image = this.finished.poll()) != null; taken++) {
 			this.bakeFinished(image);
 			// After the image reached the store, so a tile from the save either reads it or hears of it.
 			if (this.savedTilesBaking.contains(image.key())) {
 				this.savedTilesRaced.add(image.key());
 			}
+		}
+		SavedTile savedTile;
+		for (; taken < most && (savedTile = this.fromSave.poll()) != null; taken++) {
+			savedTile.taken().complete(this.tileFromSave(savedTile.image(), savedTile.store(), savedTile.asSaved(), savedTile.spotsMoved()));
 		}
 	}
 
@@ -2141,8 +2142,7 @@ public final class MapLevel implements ChunkSource {
 		this.savedTilesBaking.add(key);
 		try {
 			TileStore.Saved saved = store.readSaved(key);
-			TileImage image = this.drawFromSave(key, source, looks, saved);
-			image = image.withSpots(TileSpots.pick(image, source, looks, false, store.spots(key))).withGeneration(generation);
+			TileImage image = this.drawFromSave(key, source, looks, saved).withGeneration(generation);
 			// Saved is what the map shows: live bakes reach the store as they're shown, and one
 			// finishing from here on has the tile drawn again (see tileFromSave).
 			boolean asSaved = saved != null && image.isFull() && Arrays.equals(image.mips()[0], saved.pixels())
@@ -2172,14 +2172,18 @@ public final class MapLevel implements ChunkSource {
 	/**
 	 * A sky view tile from the save: on the GPU once this GPU has shown it draws them right, else traced.
 	 * With the saved spots, as its spots are picked, so chunks the save hasn't got are passed and kept
-	 * shut the same way for both.
+	 * shut the same way for both. Attaches {@link TileSpots} from the mesh walk when drawn on the GPU,
+	 * avoiding a second CPU pick pass over the tile.
 	 */
 	private TileImage drawFromSave(TileKey key, ChunkSource source, BlockLooks looks, TileStore.@Nullable Saved saved) {
 		int view = this.roofless() ? dev.diorama.render.gpu.GpuBakeCheck.UNDER_ROOF : dev.diorama.render.gpu.GpuBakeCheck.SKY;
+		int[] savedSpots = spotsOf(saved);
 		if (this.savedTilesOnGpu()) {
 			try {
 				CompletableFuture<dev.diorama.render.gpu.GpuTileBaker.Result> drawn = new CompletableFuture<>();
-				Runnable takeBack = dev.diorama.render.gpu.GpuTileBaker.submitBackground(dev.diorama.bake.GpuMesher.build(key, source, looks, false, null, spotsOf(saved), false), drawn::complete);
+				dev.diorama.bake.GpuMesher.Mesh mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, false, null, savedSpots, true);
+				int[] meshSpots = mesh.spots;
+				Runnable takeBack = dev.diorama.render.gpu.GpuTileBaker.submitBackground(mesh, drawn::complete);
 				dev.diorama.render.gpu.GpuTileBaker.Result result = this.awaitGpu(drawn, view);
 				if (result == null) {
 					takeBack.run();
@@ -2188,7 +2192,10 @@ public final class MapLevel implements ChunkSource {
 					dev.diorama.render.gpu.GpuBakeCheck.drawn(true);
 					// The check may have failed this GPU while the tile was out.
 					if (dev.diorama.render.gpu.GpuBakeCheck.trusted(view)) {
-						return TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
+						TileImage image = TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
+						return meshSpots != null
+							? image.withSpots(TileSpots.fromMesh(meshSpots, savedSpots))
+							: image.withSpots(TileSpots.pick(image, source, looks, false, savedSpots));
 					}
 				}
 				if (result != null && !result.declined()) {
@@ -2201,7 +2208,8 @@ public final class MapLevel implements ChunkSource {
 				dev.diorama.render.gpu.GpuBakeCheck.drawn(false);
 			}
 		}
-		return TileBaker.bake(key, source, looks, null, false, pixelsOf(saved), lightOf(saved), spotsOf(saved), null);
+		TileImage image = TileBaker.bake(key, source, looks, null, false, pixelsOf(saved), lightOf(saved), savedSpots, null);
+		return image.withSpots(TileSpots.pick(image, source, looks, false, savedSpots));
 	}
 
 	private static int @Nullable [] pixelsOf(TileStore.@Nullable Saved saved) {

@@ -347,13 +347,14 @@ final class BlazeBakeBackend implements BakeBackend {
 
 	@Override
 	public boolean draw(GpuTileBaker.Job job) {
-		long start = System.nanoTime();
 		if (!ready(SKY_PASS) || !ready(SHADOW) || !ready(OPAQUE) || !ready(TINTED) || !ready(WATER) || !ready(COMPOSITE)) {
 			return false;
 		}
 		GpuDevice device = RenderSystem.getDevice();
-		CommandEncoder encoder = device.createCommandEncoder();
 		Targets t = targets();
+		// Measure recording time after one-time shader compilation and target setup so they don't skew the frame budget.
+		long start = System.nanoTime();
+		CommandEncoder encoder = device.createCommandEncoder();
 		int slot = (int) (timestampSlot++ % (Targets.TIMESTAMPS / 2)) * 2;
 		encoder.writeTimestamp(t.timestamps, slot);
 		if (job.voxels != null && job.voxelRows > 0) {
