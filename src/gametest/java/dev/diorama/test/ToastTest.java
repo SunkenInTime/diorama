@@ -53,6 +53,10 @@ final class ToastTest {
 				context.waitTick();
 			}
 			Path over = context.takeScreenshot("toasts-01-over-minimap");
+			// Without the minimap in the first picture the two would match whatever the order.
+			if (context.computeOnClient(mc -> MinimapHud.shown() == null)) {
+				throw new AssertionError("The minimap wasn't drawn under the toasts");
+			}
 			context.runOnClient(mc -> Settings.get().minimap = false);
 			context.waitTicks(2);
 			Path alone = context.takeScreenshot("toasts-02-no-minimap");
@@ -67,7 +71,17 @@ final class ToastTest {
 			}
 			System.out.println("[diorama-test] toasts: the advancement and recipe toasts drew over the minimap");
 		} finally {
-			context.runOnClient(mc -> mc.options.notificationDisplayTime().set(shownFor));
+			// The toasts would still be up for the next section's pictures.
+			context.runOnClient(mc -> {
+				mc.options.notificationDisplayTime().set(shownFor);
+				//? if >=26.2 {
+				mc.gui.toastManager().clear();
+				//?} else if >=1.21.2 {
+				/*mc.getToastManager().clear();
+				*///?} else {
+				/*mc.getToasts().clear();
+				*///?}
+			});
 			context.getInput().resizeWindow(1600, 900);
 			DioramaClientTest.setGuiScale(context, guiScale);
 			context.runOnClient(mc -> {

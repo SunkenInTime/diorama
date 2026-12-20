@@ -93,8 +93,9 @@ public final class DioramaFabric implements ClientModInitializer {
 		//? if >=1.21.6 {
 		HudElementRegistry.addFirst(Diorama.id("waypoints"), new WaypointHud());
 		//? if >=1.21.9 {
-		// Fabric's last layer goes with the subtitles, which vanilla draws after toasts from 1.21.9;
-		// the player list ends the HUD, so after it the advancement and recipe toasts go over the minimap.
+		// Vanilla draws the subtitles after toasts from 1.21.9, and from 1.21.11 Fabric's last layer
+		// goes with that late draw. The player list ends the HUD, so after it the advancement and
+		// recipe toasts go over the minimap.
 		HudElementRegistry.attachElementAfter(net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.PLAYER_LIST, Diorama.id("minimap"), new MinimapHud());
 		//?} else {
 		/*HudElementRegistry.addLast(Diorama.id("minimap"), new MinimapHud());
