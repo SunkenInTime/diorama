@@ -92,7 +92,13 @@ public final class DioramaFabric implements ClientModInitializer {
 		// GameRendererMixin draws the waypoints.
 		//? if >=1.21.6 {
 		HudElementRegistry.addFirst(Diorama.id("waypoints"), new WaypointHud());
-		HudElementRegistry.addLast(Diorama.id("minimap"), new MinimapHud());
+		//? if >=1.21.9 {
+		// Fabric's last layer goes with the subtitles, which vanilla draws after toasts from 1.21.9;
+		// the player list ends the HUD, so after it the advancement and recipe toasts go over the minimap.
+		HudElementRegistry.attachElementAfter(net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.PLAYER_LIST, Diorama.id("minimap"), new MinimapHud());
+		//?} else {
+		/*HudElementRegistry.addLast(Diorama.id("minimap"), new MinimapHud());
+		*///?}
 		//?} else {
 		/*// Drawn after the whole vanilla HUD, like addLast. Each vanilla HUD layer sits 200 deeper
 		// than the one before and the GUI depth-tests, so lift the vanilla fills and text this

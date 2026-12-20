@@ -358,6 +358,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 			if (tests.contains("boss-bars")) {
 				BossBarTest.run(context, world);
 			}
+			if (tests.contains("toasts")) {
+				ToastTest.run(context, world);
+			}
 			if (tests.contains("minimap-frames")) {
 				MinimapFrameTest.run(context, world);
 			}
