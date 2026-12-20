@@ -9,15 +9,16 @@ import dev.diorama.bake.TileKey;
 import dev.diorama.bake.TileChunks;
 import dev.diorama.bake.TileSpots;
 import java.io.BufferedOutputStream;
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,8 +32,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.zip.DataFormatException;
 import java.util.zip.DeflaterOutputStream;
-import java.util.zip.InflaterInputStream;
+import java.util.zip.Inflater;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -935,79 +937,143 @@ public final class TileStore {
 		return dir.resolve(key.tileU() + "_" + key.tileV() + ".omt");
 	}
 
+	/** Bytes read or written at a time: a tile file goes through this, not a copy of itself. */
+	private static final int IO_BUFFER = 1 << 16;
+	/** Hard upper bound on a tile file's size; an uncompressed level-0 tile is ~1.3 MiB. */
+	private static final long MAX_TILE_FILE_BYTES = 32L * 1024 * 1024;
+	/** Largest compressed-file buffer retained per reader thread. */
+	private static final int MAX_RETAINED_COMPRESSED = 1 << 20;
+
+	/** Per-thread reusable buffers and inflater so tile reads don't allocate a buffer and native codec per tile. */
+	private static final class ReadScratch {
+		final byte[] bytes = new byte[IO_BUFFER];
+		final IntBuffer ints = ByteBuffer.wrap(this.bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+		final Inflater inflater = new Inflater();
+		byte[] compressed = new byte[IO_BUFFER];
+
+		byte[] compressedBuffer(int size) {
+			if (size > MAX_RETAINED_COMPRESSED) {
+				return new byte[size];
+			}
+			if (this.compressed.length < size) {
+				this.compressed = new byte[Math.min(MAX_RETAINED_COMPRESSED, Math.max(size, this.compressed.length * 2))];
+			}
+			return this.compressed;
+		}
+	}
+
+	private static final ThreadLocal<ReadScratch> READ_SCRATCH = ThreadLocal.withInitial(ReadScratch::new);
+
 	private @Nullable Tile load(TileKey key) {
 		Path file = this.file(key);
 		if (!Files.isRegularFile(file)) {
 			return null;
 		}
-		try (InputStream in = Files.newInputStream(file); DataInputStream data = new DataInputStream(in)) {
-			if (data.readInt() != MAGIC || data.readInt() != Projection.TILE_PIXELS) {
+		ReadScratch scratch = READ_SCRATCH.get();
+		try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+			long fileSize = channel.size();
+			if (fileSize < 8 || fileSize > MAX_TILE_FILE_BYTES) {
+				return null;
+			}
+			int total = (int) fileSize;
+			byte[] compressed = scratch.compressedBuffer(total);
+			ByteBuffer readBuf = ByteBuffer.wrap(compressed, 0, total);
+			while (readBuf.hasRemaining()) {
+				if (channel.read(readBuf) < 0) {
+					return null;
+				}
+			}
+			int magic = (compressed[0] & 0xFF) << 24 | (compressed[1] & 0xFF) << 16 | (compressed[2] & 0xFF) << 8 | (compressed[3] & 0xFF);
+			int edge = (compressed[4] & 0xFF) << 24 | (compressed[5] & 0xFF) << 16 | (compressed[6] & 0xFF) << 8 | (compressed[7] & 0xFF);
+			if (magic != MAGIC || edge != Projection.TILE_PIXELS) {
 				return null;
 			}
 			int size = Projection.TILE_PIXELS;
-			InflaterInputStream inflated = new InflaterInputStream(in);
-			// Read through a small buffer, not a byte copy of the whole tile.
-			ByteBuffer buffer = ByteBuffer.allocate(IO_BUFFER).order(ByteOrder.LITTLE_ENDIAN);
-			int[] pixels = new int[size * size];
-			if (!readInts(inflated, buffer, pixels)) {
-				return null;
-			}
-			// Tiles saved before spots, and overview tiles saved before chunks, end here. Each block
-			// after the pixels starts with its name, so one left out is just missing; a block is read
-			// in full before its name counts.
-			int name = readInt(inflated);
-			byte[] chunks = null;
-			int[] spots = null;
-			if (key.lod() > 0 && name == CHUNKS_MAGIC) {
-				chunks = new byte[size * size];
-				if (inflated.readNBytes(chunks, 0, chunks.length) != chunks.length) {
-					chunks = null;
+			Inflater inflater = scratch.inflater;
+			inflater.reset();
+			try {
+				inflater.setInput(compressed, 8, total - 8);
+				int[] pixels = new int[size * size];
+				if (!readInts(inflater, scratch, pixels)) {
+					return null;
 				}
-				name = chunks == null ? 0 : readInt(inflated);
-			} else if (key.lod() == 0 && name == SPOTS_MAGIC) {
-				spots = new int[TileSpots.COLUMNS * TileSpots.ROWS];
-				if (!readInts(inflated, buffer, spots)) {
-					spots = null;
+				// Tiles saved before spots, and overview tiles saved before chunks, end here. Each block
+				// after the pixels starts with its name, so one left out is just missing; a block is read
+				// in full before its name counts.
+				int name = readInt(inflater, scratch);
+				byte[] chunks = null;
+				int[] spots = null;
+				if (key.lod() > 0 && name == CHUNKS_MAGIC) {
+					chunks = new byte[size * size];
+					if (!inflateFully(inflater, chunks, chunks.length)) {
+						chunks = null;
+					}
+					name = chunks == null ? 0 : readInt(inflater, scratch);
+				} else if (key.lod() == 0 && name == SPOTS_MAGIC) {
+					spots = new int[TileSpots.COLUMNS * TileSpots.ROWS];
+					if (!readInts(inflater, scratch, spots)) {
+						spots = null;
+					}
+					name = spots == null ? 0 : readInt(inflater, scratch);
 				}
-				name = spots == null ? 0 : readInt(inflated);
-			}
-			byte[] light = null;
-			if (name == LIGHT_MAGIC) {
-				light = new byte[BlockLight.EDGE * BlockLight.EDGE];
-				if (inflated.readNBytes(light, 0, light.length) != light.length) {
-					light = null;
+				byte[] light = null;
+				if (name == LIGHT_MAGIC) {
+					light = new byte[BlockLight.EDGE * BlockLight.EDGE];
+					if (!inflateFully(inflater, light, light.length)) {
+						light = null;
+					}
 				}
+				// The stream's checksum is only checked at its end: reading on to it makes damage anywhere
+				// above, a block's name included, throw instead of reading as a block left out.
+				while (!inflater.finished()) {
+					int n = inflater.inflate(scratch.bytes, 0, scratch.bytes.length);
+					if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) {
+						throw new IOException("Truncated tile stream");
+					}
+				}
+				return new Tile(pixels, spots, chunks, light);
+			} finally {
+				inflater.reset();
 			}
-			// The stream's checksum is only checked at its end: reading on to it makes damage anywhere
-			// above, a block's name included, throw instead of reading as a block left out.
-			inflated.transferTo(OutputStream.nullOutputStream());
-			return new Tile(pixels, spots, chunks, light);
-		} catch (IOException e) {
+		} catch (IOException | DataFormatException e) {
 			Diorama.LOGGER.warn("Couldn't read saved tile {}", file, e);
 			return null;
 		}
 	}
 
-	/** Bytes read or written at a time: a tile file goes through this, not a copy of itself. */
-	private static final int IO_BUFFER = 1 << 16;
-
-	/** Fills {@code out} with little-endian ints from {@code in}, through {@code buffer}; false if the stream ends first. */
-	private static boolean readInts(InputStream in, ByteBuffer buffer, int[] out) throws IOException {
-		int perRead = buffer.capacity() / 4;
-		for (int at = 0; at < out.length; at += perRead) {
-			int n = Math.min(perRead, out.length - at);
-			if (in.readNBytes(buffer.array(), 0, n * 4) != n * 4) {
+	private static boolean inflateFully(Inflater inflater, byte[] dst, int len) throws DataFormatException {
+		int off = 0;
+		while (off < len) {
+			int n = inflater.inflate(dst, off, len - off);
+			if (n == 0 && (inflater.finished() || inflater.needsInput() || inflater.needsDictionary())) {
 				return false;
 			}
-			buffer.asIntBuffer().get(out, at, n);
+			off += n;
 		}
 		return true;
 	}
 
-	/** A little-endian int from {@code in}, or 0 if the stream ends first; no magic number is 0. */
-	private static int readInt(InputStream in) throws IOException {
-		byte[] bytes = in.readNBytes(4);
-		return bytes.length == 4 ? ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt() : 0;
+	/** Fills {@code out} with little-endian ints from {@code inflater}, through {@code scratch}; false if the stream ends first. */
+	private static boolean readInts(Inflater inflater, ReadScratch scratch, int[] out) throws DataFormatException {
+		int perRead = scratch.bytes.length / 4;
+		for (int at = 0; at < out.length; at += perRead) {
+			int n = Math.min(perRead, out.length - at);
+			if (!inflateFully(inflater, scratch.bytes, n * 4)) {
+				return false;
+			}
+			scratch.ints.position(0);
+			scratch.ints.get(out, at, n);
+		}
+		return true;
+	}
+
+	/** A little-endian int from {@code inflater}, or 0 if the stream ends first; no magic number is 0. */
+	private static int readInt(Inflater inflater, ReadScratch scratch) throws DataFormatException {
+		if (!inflateFully(inflater, scratch.bytes, 4)) {
+			return 0;
+		}
+		byte[] array = scratch.bytes;
+		return (array[0] & 0xFF) | ((array[1] & 0xFF) << 8) | ((array[2] & 0xFF) << 16) | ((array[3] & 0xFF) << 24);
 	}
 
 	/** Writes {@code ints} little-endian to {@code out}, through {@code buffer}. */
