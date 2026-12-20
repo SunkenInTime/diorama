@@ -38,11 +38,21 @@ final class ChunkBakeData {
 	/** Per section: the solid mask and its smaller-than-a-cube mask, as {@link VoxelReader} builds them. */
 	final AtomicReferenceArray<long @Nullable []> solid;
 	final AtomicReferenceArray<long @Nullable []> partial;
+	/** Per section: highest solid local y (0..15), or -1 when empty. Published before {@link #solid}. */
+	final byte[] sectionMaxLy;
+	/** One above the highest solid block per 4x4 supercolumn {@code (qz << 2) | qx}; {@link Integer#MIN_VALUE} when none. */
+	volatile int @Nullable [] quadSolidTop;
+	/** One above the highest solid block per column {@code (lz << 4) | lx}; {@link Short#MIN_VALUE} when none. */
+	volatile short @Nullable [] colSolidTop;
+	/** One above the highest solid block in the chunk, or {@link Integer#MIN_VALUE} when none; {@link Integer#MAX_VALUE} until worked out. */
+	volatile int solidTop = Integer.MAX_VALUE;
 	/**
 	 * Per column {@code (z << 4) | x}: one above its highest block that isn't {@link Looks#AIR} to these
 	 * looks, the world's bottom where there's none; null until worked out. Every cell from there up is air.
 	 */
 	volatile int @Nullable [] openFrom;
+	/** Per x strip (0..15): max of {@link #openFrom} over all 16 z columns in the strip. */
+	volatile int @Nullable [] stripOpenFrom;
 	/** The chunk's shadow caster faces, see {@link CasterChunk}; null until a bake needs them. */
 	volatile @Nullable CasterChunk casters;
 	/** Set once emptied, which also takes it out of its {@link #holder}: nothing hands it out again. */
@@ -60,6 +70,8 @@ final class ChunkBakeData {
 		this.shapes = shapes;
 		this.solid = new AtomicReferenceArray<>(sections);
 		this.partial = new AtomicReferenceArray<>(sections);
+		this.sectionMaxLy = new byte[sections];
+		java.util.Arrays.fill(this.sectionMaxLy, (byte) -2);
 	}
 
 	/**
@@ -113,7 +125,11 @@ final class ChunkBakeData {
 	private void empty() {
 		this.emptied = true;
 		this.openFrom = null;
+		this.stripOpenFrom = null;
 		this.casters = null;
+		this.quadSolidTop = null;
+		this.colSolidTop = null;
+		this.solidTop = Integer.MAX_VALUE;
 		for (int i = 0; i < this.solid.length(); i++) {
 			this.solid.set(i, null);
 			this.partial.set(i, null);

@@ -56,24 +56,86 @@ public final class TileBaker {
 	 */
 	public static final double[][] SKY_RAYS;
 	public static final double[] SKY_WEIGHTS;
+	private static final double SKY_TOTAL_WEIGHT;
 	/** How far sky occlusion looks for something overhead, in blocks. */
 	public static final int SKY_REACH = 12;
+	/** Precomputed exact integer DDA voxel offsets for the 12 angled sky rays (evaluated at integer corners != 0). */
+	private static final int[][] SKY_OFF_X = new int[12][];
+	private static final int[][] SKY_OFF_Y = new int[12][];
+	private static final int[][] SKY_OFF_Z = new int[12][];
+	private static final int[] SKY_MIN_X = new int[12];
+	private static final int[] SKY_MAX_X = new int[12];
+	private static final int[] SKY_MIN_Z = new int[12];
+	private static final int[] SKY_MAX_Z = new int[12];
 
 	static {
 		int ring = 6;
 		SKY_RAYS = new double[ring * 2 + 1][];
 		SKY_WEIGHTS = new double[ring * 2 + 1];
 		double[] elevations = {Math.toRadians(25), Math.toRadians(55)};
+		double totalWeight = 0;
 		for (int r = 0; r < 2; r++) {
 			for (int i = 0; i < ring; i++) {
 				double azimuth = (i + r * 0.5) * 2 * Math.PI / ring;
 				double e = elevations[r];
 				SKY_RAYS[r * ring + i] = new double[] {Math.cos(e) * Math.cos(azimuth), Math.sin(e), Math.cos(e) * Math.sin(azimuth)};
 				SKY_WEIGHTS[r * ring + i] = Math.sin(e);
+				totalWeight += Math.sin(e);
 			}
 		}
 		SKY_RAYS[ring * 2] = new double[] {0, 1, 0};
 		SKY_WEIGHTS[ring * 2] = 1.5;
+		totalWeight += 1.5;
+		SKY_TOTAL_WEIGHT = totalWeight;
+
+		for (int i = 0; i < 12; i++) {
+			double[] d = SKY_RAYS[i];
+			double dx = d[0], dy = d[1], dz = d[2];
+			int base = 1024;
+			double ox = base + dx * 1e-3, oy = base + dy * 1e-3, oz = base + dz * 1e-3;
+			int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
+			int stepX = dx > 0 ? 1 : -1;
+			int stepZ = dz > 0 ? 1 : -1;
+			double tDeltaX = dx == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dx);
+			double tDeltaY = Math.abs(1.0 / dy);
+			double tDeltaZ = dz == 0 ? Double.MAX_VALUE : Math.abs(1.0 / dz);
+			double tMaxX = dx == 0 ? Double.MAX_VALUE : (dx > 0 ? cx + 1 - ox : ox - cx) * tDeltaX;
+			double tMaxY = (cy + 1 - oy) * tDeltaY;
+			double tMaxZ = dz == 0 ? Double.MAX_VALUE : (dz > 0 ? cz + 1 - oz : oz - cz) * tDeltaZ;
+			int[] rx = new int[SKY_REACH * 3 + 2];
+			int[] ry = new int[SKY_REACH * 3 + 2];
+			int[] rz = new int[SKY_REACH * 3 + 2];
+			int n = 0;
+			rx[n] = cx - base; ry[n] = cy - base; rz[n] = cz - base;
+			int minX = rx[0], maxX = rx[0], minZ = rz[0], maxZ = rz[0];
+			n++;
+			for (int s = 0; s < SKY_REACH * 3; s++) {
+				if (Math.min(tMaxX, Math.min(tMaxY, tMaxZ)) > SKY_REACH) {
+					break;
+				}
+				if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+					cx += stepX; tMaxX += tDeltaX;
+				} else if (tMaxY < tMaxZ) {
+					cy++; tMaxY += tDeltaY;
+				} else {
+					cz += stepZ; tMaxZ += tDeltaZ;
+				}
+				int oxRel = cx - base, oyRel = cy - base, ozRel = cz - base;
+				rx[n] = oxRel; ry[n] = oyRel; rz[n] = ozRel;
+				if (oxRel < minX) minX = oxRel;
+				if (oxRel > maxX) maxX = oxRel;
+				if (ozRel < minZ) minZ = ozRel;
+				if (ozRel > maxZ) maxZ = ozRel;
+				n++;
+			}
+			SKY_OFF_X[i] = java.util.Arrays.copyOf(rx, n);
+			SKY_OFF_Y[i] = java.util.Arrays.copyOf(ry, n);
+			SKY_OFF_Z[i] = java.util.Arrays.copyOf(rz, n);
+			SKY_MIN_X[i] = minX;
+			SKY_MAX_X[i] = maxX;
+			SKY_MIN_Z[i] = minZ;
+			SKY_MAX_Z[i] = maxZ;
+		}
 	}
 	private static final float[] AO_LEVELS = {0.6F, 0.74F, 0.87F, 1.0F};
 	/** Faces that aren't up read darker, the way Minecraft shades its own block sides. */
@@ -94,6 +156,17 @@ public final class TileBaker {
 	/** A wall fades with the rock above it, a third as bright this many blocks down: a step stays lit, a pit's deep wall goes dark. */
 	static final float CAVE_WALL_FADE = 4;
 	private static final int CAVE_WALL_REACH = 16;
+	private static final float[] WALL_FADE_LUT = new float[17];
+	private static final float[] LID_GLOW_LUT = new float[16];
+
+	static {
+		for (int d = 0; d <= 16; d++) {
+			WALL_FADE_LUT[d] = (float) Math.exp(-d / CAVE_WALL_FADE);
+		}
+		for (int bl = 0; bl < 16; bl++) {
+			LID_GLOW_LUT[bl] = (float) Math.pow(bl / 15.0F, 1.5) * LID_GLOW;
+		}
+	}
 	private static final int SHADOW_STEPS = 96;
 	/** Longest shadow, in blocks along the sun direction. Bounds how far an edit can reach. */
 	public static final double SHADOW_DISTANCE = 40;
@@ -154,7 +227,15 @@ public final class TileBaker {
 	final boolean fogOfWar;
 	/** What to record for the overlays, or null to record nothing. */
 	private final @Nullable Overlays overlays;
-	private final java.util.Map<Long, Boolean> slimeChunks = new java.util.HashMap<>();
+	private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap slimeChunks = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
+	private int slimeLastCx = Integer.MIN_VALUE;
+	private int slimeLastCz = Integer.MIN_VALUE;
+	private boolean slimeLast;
+	private int spawnCacheX = Integer.MIN_VALUE;
+	private int spawnCacheY;
+	private int spawnCacheZ;
+	private int spawnCacheId;
+	private int spawnCacheBits;
 	private final ChunkSource source;
 	private final MapStyle style;
 	private final Lighting lighting;
@@ -178,10 +259,20 @@ public final class TileBaker {
 	final boolean lifted;
 	/** Per column, the lowest y of the lifted rock; see {@link #lid}. */
 	private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap lidAt = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+	private final int lidX0;
+	private final int lidZ0;
+	private final int lidW;
+	private final int lidH;
+	private int @Nullable [] lidGrid;
+	private boolean lidGridInit;
 	/** The fog colour per biome cell (quart), in sRGB. */
 	private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap fogAt = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-	/** Sky visibility at block corners, 0..1, worked out once per bake. */
-	private final it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap skyAtCorner = new it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap();
+	/** Sky visibility at block corners, 0..1, worked out once per bake (open-addressed table). */
+	private long[] skyKeys;
+	private float[] skyVals;
+	private int skyMask;
+	private int skySize;
+	private int skyGrowAt;
 
 	// Result of the last trace, in linear light.
 	private float outR;
@@ -240,6 +331,110 @@ public final class TileBaker {
 	/** In a surface pass, only where the ray lands is wanted, not how it's lit. */
 	private boolean surfaceDepthOnly;
 
+	// Per-face shading cache: in column-major order ~40-50 consecutive samples hit the same face.
+	private int faceCacheX = Integer.MIN_VALUE;
+	private int faceCacheY;
+	private int faceCacheZ;
+	private int faceCacheId;
+	private boolean faceCacheTop;
+	private float faceAlbedoR;
+	private float faceAlbedoG;
+	private float faceAlbedoB;
+	private float faceAo00;
+	private float faceAo10;
+	private float faceAo01;
+	private float faceAo11;
+	private boolean faceSkyLoaded;
+	private float faceSky00;
+	private float faceSky10;
+	private float faceSky01;
+	private float faceSky11;
+	private static final int FACE_SHADOW_MIXED = 0;
+	private static final int FACE_SHADOW_ALL_LIT = 1;
+	private static final int FACE_SHADOW_ALL_SHADOWED = 2;
+
+	/** Multiplier replicating a 16-bit x-mask across z-rows [r0..r1] inside a 64-bit solidMask word. */
+	private static final long[] Z_REPL = new long[16];
+
+	static {
+		for (int r0 = 0; r0 < 4; r0++) {
+			for (int r1 = r0; r1 < 4; r1++) {
+				long m = 0L;
+				for (int r = r0; r <= r1; r++) {
+					m |= 1L << (r << 4);
+				}
+				Z_REPL[(r0 << 2) | r1] = m;
+			}
+		}
+	}
+
+	private int faceBlockLight;
+	private int faceSkyLight;
+	private float faceWallFade;
+	private int faceShadowState;
+	private int faceShadowMinY;
+	private int faceShadowMaxY;
+	private boolean faceUniformSurface;
+	private float faceUniR;
+	private float faceUniG;
+	private float faceUniB;
+	private int faceUniBlockLight;
+
+	// Per-water-block shading cache.
+	private int waterCacheX = Integer.MIN_VALUE;
+	private int waterCacheY;
+	private int waterCacheZ;
+	private int waterCacheId;
+	private float waterAlbedoR;
+	private float waterAlbedoG;
+	private float waterAlbedoB;
+	private boolean waterSkyLoaded;
+	private float waterSky00;
+	private float waterSky10;
+	private float waterSky01;
+	private float waterSky11;
+	private float waterCaveLight;
+	private int waterTopShadowState;
+	private int waterTopShadowMinY;
+	private int waterTopShadowMaxY;
+
+	// Output of evalFaceShadow for MIXED faces: exact [minY, maxY) range where solid blocks exist in the cone.
+	private int evalMinHitY;
+	private int evalMaxHitY;
+
+	// Per-sample (0..3) last-hit full-cube shadow blocker cache (avoids jitter thrashing).
+	private final boolean[] shadowBlkValid = new boolean[4];
+	private final int[] shadowBlkX = new int[4];
+	private final int[] shadowBlkY = new int[4];
+	private final int[] shadowBlkZ = new int[4];
+	private final int[] shadowBlkMinCx = new int[4];
+	private final int[] shadowBlkMaxCx = new int[4];
+	private final int[] shadowBlkMinCz = new int[4];
+	private final int[] shadowBlkMaxCz = new int[4];
+	private int activeShadowSlot;
+	private int @Nullable [] rowStartBuf;
+
+	// Per-quart Nether fog cell cache (4 linear corners).
+	private int fogCacheX0 = Integer.MIN_VALUE;
+	private int fogCacheQy;
+	private int fogCacheZ0;
+	private float fogR00, fogG00, fogB00;
+	private float fogR10, fogG10, fogB10;
+	private float fogR01, fogG01, fogB01;
+	private float fogR11, fogG11, fogB11;
+
+	// Reusable 4-lane horizontal accumulators for bakePixels.
+	private final float[] laneR = new float[4];
+	private final float[] laneG = new float[4];
+	private final float[] laneB = new float[4];
+	private final float[] laneD = new float[4];
+	private final float[] laneWd = new float[4];
+	private final float[] laneUr = new float[4];
+	private final float[] laneUg = new float[4];
+	private final float[] laneUb = new float[4];
+	private final int[] laneLightSum = new int[4];
+	private final int[] laneKnown = new int[4];
+
 	private TileBaker(TileKey key, ChunkSource source, Looks looks, boolean fogOfWar, @Nullable Overlays overlays) {
 		this.key = key;
 		this.overlays = overlays;
@@ -279,6 +474,30 @@ public final class TileBaker {
 		this.rockLimit = this.depthLook ? this.base - CAVE_ROCK : Integer.MIN_VALUE;
 		this.lidAt.defaultReturnValue(Integer.MIN_VALUE);
 		this.fogAt.defaultReturnValue(-1);
+		if (this.lifted) {
+			int lx0 = (int) Math.floor(key.minU()) - SHADOW_REACH_X - SKY_REACH - 2;
+			int lx1 = (int) Math.ceil(key.minU() + key.units()) + SKY_REACH + 2;
+			int lz0 = (int) Math.floor(Projection.zAt(key.minV(), this.limitY)) - SKY_REACH - 4;
+			int lz1 = (int) Math.ceil(Projection.zAt(key.minV() + key.units(), this.startY)) + SHADOW_REACH_Z + SKY_REACH + 4;
+			int lw = lx1 - lx0 + 1;
+			int lh = lz1 - lz0 + 1;
+			if (lw > 0 && lh > 0 && (long) lw * lh <= 250_000L) {
+				this.lidX0 = lx0;
+				this.lidZ0 = lz0;
+				this.lidW = lw;
+				this.lidH = lh;
+			} else {
+				this.lidX0 = 0;
+				this.lidZ0 = 0;
+				this.lidW = 0;
+				this.lidH = 0;
+			}
+		} else {
+			this.lidX0 = 0;
+			this.lidZ0 = 0;
+			this.lidW = 0;
+			this.lidH = 0;
+		}
 	}
 
 	/** Where column (x, z) is cut: blocks at or above it are cut away. */
@@ -291,6 +510,25 @@ public final class TileBaker {
 	 * first open space that isn't a {@link VoxelReader#pocket}. Light rays treat it as open.
 	 */
 	int lid(int x, int z) {
+		if (this.lidW > 0) {
+			int gx = x - this.lidX0;
+			int gz = z - this.lidZ0;
+			if (gx >= 0 && gx < this.lidW && gz >= 0 && gz < this.lidH) {
+				int[] grid = this.lidGrid;
+				if (!this.lidGridInit) {
+					this.lidGridInit = true;
+					this.lidGrid = grid = new int[this.lidW * this.lidH];
+					java.util.Arrays.fill(grid, Integer.MIN_VALUE);
+				}
+				int idx = gz * this.lidW + gx;
+				int lid = grid[idx];
+				if (lid == Integer.MIN_VALUE) {
+					lid = this.reader.lid(x, z, this.cutAt(x, z), this.limitY);
+					grid[idx] = lid;
+				}
+				return lid;
+			}
+		}
 		long key = ((long) x << 32) | (z & 0xFFFFFFFFL);
 		int lid = this.lidAt.get(key);
 		if (lid == Integer.MIN_VALUE) {
@@ -334,23 +572,36 @@ public final class TileBaker {
 		int x0 = (int) Math.floor(qx);
 		int z0 = (int) Math.floor(qz);
 		int qy = (int) Math.floor(y) >> 2;
+		if (x0 != this.fogCacheX0 || qy != this.fogCacheQy || z0 != this.fogCacheZ0) {
+			this.fogCacheX0 = x0;
+			this.fogCacheQy = qy;
+			this.fogCacheZ0 = z0;
+			int c00 = this.fogCell(x0, qy, z0);
+			int c10 = this.fogCell(x0 + 1, qy, z0);
+			int c01 = this.fogCell(x0, qy, z0 + 1);
+			int c11 = this.fogCell(x0 + 1, qy, z0 + 1);
+			this.fogR00 = SRGB_TO_LINEAR[(c00 >> 16) & 0xFF];
+			this.fogG00 = SRGB_TO_LINEAR[(c00 >> 8) & 0xFF];
+			this.fogB00 = SRGB_TO_LINEAR[c00 & 0xFF];
+			this.fogR10 = SRGB_TO_LINEAR[(c10 >> 16) & 0xFF];
+			this.fogG10 = SRGB_TO_LINEAR[(c10 >> 8) & 0xFF];
+			this.fogB10 = SRGB_TO_LINEAR[c10 & 0xFF];
+			this.fogR01 = SRGB_TO_LINEAR[(c01 >> 16) & 0xFF];
+			this.fogG01 = SRGB_TO_LINEAR[(c01 >> 8) & 0xFF];
+			this.fogB01 = SRGB_TO_LINEAR[c01 & 0xFF];
+			this.fogR11 = SRGB_TO_LINEAR[(c11 >> 16) & 0xFF];
+			this.fogG11 = SRGB_TO_LINEAR[(c11 >> 8) & 0xFF];
+			this.fogB11 = SRGB_TO_LINEAR[c11 & 0xFF];
+		}
 		double fx = qx - x0;
 		double fz = qz - z0;
-		float r = 0;
-		float g = 0;
-		float b = 0;
-		for (int i = 0; i < 4; i++) {
-			int cx = x0 + (i & 1);
-			int cz = z0 + (i >> 1);
-			double w = ((i & 1) == 0 ? 1 - fx : fx) * ((i >> 1) == 0 ? 1 - fz : fz);
-			int c = this.fogCell(cx, qy, cz);
-			r += (float) (w * SRGB_TO_LINEAR[(c >> 16) & 0xFF]);
-			g += (float) (w * SRGB_TO_LINEAR[(c >> 8) & 0xFF]);
-			b += (float) (w * SRGB_TO_LINEAR[c & 0xFF]);
-		}
-		this.hazeR = r;
-		this.hazeG = g;
-		this.hazeB = b;
+		double w00 = (1 - fx) * (1 - fz);
+		double w10 = fx * (1 - fz);
+		double w01 = (1 - fx) * fz;
+		double w11 = fx * fz;
+		this.hazeR = (float) (w00 * this.fogR00) + (float) (w10 * this.fogR10) + (float) (w01 * this.fogR01) + (float) (w11 * this.fogR11);
+		this.hazeG = (float) (w00 * this.fogG00) + (float) (w10 * this.fogG10) + (float) (w01 * this.fogG01) + (float) (w11 * this.fogG11);
+		this.hazeB = (float) (w00 * this.fogB00) + (float) (w10 * this.fogB10) + (float) (w01 * this.fogB01) + (float) (w11 * this.fogB11);
 	}
 
 	private int fogCell(int qx, int qy, int qz) {
@@ -799,79 +1050,92 @@ public final class TileBaker {
 		double minV = this.key.minV();
 		double unitsPerPixel = 1.0 / Projection.PIXELS_PER_UNIT;
 		double[][] samples = fast && !this.fourSamples ? FAST_SAMPLES : SAMPLES;
-		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++) {
-				float r = 0;
-				float g = 0;
-				float b = 0;
-				float d = 0;
-				float wd = 0;
-				float ur = 0;
-				float ug = 0;
-				float ub = 0;
-				int lightSum = 0;
-				int known = 0;
-				for (int s = 0; s < samples.length; s++) {
-					double u = minU + (px0 + x - border + samples[s][0]) * unitsPerPixel;
-					double v = minV + (py0 + y - border + samples[s][1]) * unitsPerPixel;
-					this.surfaceLight = -1;
-					this.outWater = 0;
-					if (this.trace(u, v, s)) {
-						if (linear != null) {
-							// Samples on faces lit differently are each unlit by their own light; ones
-							// lit by none of it, like the cut face, are kept as they are.
-							float[] lit = this.unlit;
-							float fog = 0;
-							if (this.surfaceLight == -1) {
-								java.util.Arrays.fill(lit, 1);
-							} else {
-								TileSurface.caveLightOf(this.surfaceLight, this.surfaceLight & 15, lit);
-								fog = TileSurface.fog(this.surfaceLight);
-							}
-							ur += (this.outR - Lighting.CAVE_FOG[0] * fog) / Math.max(1e-3F, lit[0]);
-							ug += (this.outG - Lighting.CAVE_FOG[1] * fog) / Math.max(1e-3F, lit[1]);
-							ub += (this.outB - Lighting.CAVE_FOG[2] * fog) / Math.max(1e-3F, lit[2]);
-						}
-						if (s == 0 && this.groundOut != null) {
-							int ix = x - border;
-							int iy = y - border;
-							if (ix >= 0 && iy >= 0 && ix < width && iy < height) {
-								this.groundOut[(py0 + iy) * Projection.TILE_PIXELS + px0 + ix] = this.groundZ;
-							}
-						}
-						if (s == 0 && info != null && this.hitSolid) {
-							int ix = x - border;
-							int iy = y - border;
-							if (ix >= 0 && iy >= 0 && ix < width && iy < height) {
-								info[iy * width + ix] = (byte) this.overlayBits();
-							}
-						}
-						r += this.outR;
-						g += this.outG;
-						b += this.outB;
-						d += this.outDepth;
-						wd += this.outWater;
-						lightSum += this.outBlockLight;
-						known++;
-					}
+		int sampleCount = samples.length;
+		int minUInt = (int) Math.floor(minU);
+		int gxStart = px0 - border;
+		int bxMin = Math.floorDiv(gxStart, Projection.PIXELS_PER_UNIT);
+		int bxMax = Math.floorDiv(gxStart + w - 1, Projection.PIXELS_PER_UNIT);
+		float[] laneR = this.laneR;
+		float[] laneG = this.laneG;
+		float[] laneB = this.laneB;
+		float[] laneD = this.laneD;
+		float[] laneWd = this.laneWd;
+		float[] laneUr = this.laneUr;
+		float[] laneUg = this.laneUg;
+		float[] laneUb = this.laneUb;
+		int[] laneLightSum = this.laneLightSum;
+		int[] laneKnown = this.laneKnown;
+
+		int[] rowStartY = null;
+		boolean useRowStart = !this.lit && this.tall == null;
+		if (useRowStart) {
+			if (this.rowStartBuf == null || this.rowStartBuf.length < h) {
+				this.rowStartBuf = new int[h];
+			}
+			rowStartY = this.rowStartBuf;
+		}
+		double vBase = minV + (py0 - border) * unitsPerPixel;
+		int czMin = useRowStart ? ((int) Math.floor(Projection.zAt(vBase, this.limitY)) - 1) >> 4 : 0;
+		int czMax = useRowStart ? ((int) Math.ceil(Projection.zAt(vBase + h * unitsPerPixel, this.startY)) + 1) >> 4 : -1;
+
+		// Column-major traversal (block column outer, pixel row inner) maximizes L1/L2 locality and
+		// face-shading cache hits, while sharing 1 primary 2D DDA across all 4 horizontal pixels in
+		// the same block column whenever no partial block shape is met.
+		for (int bx = bxMin; bx <= bxMax; bx++) {
+			int xStart = Math.max(0, bx * Projection.PIXELS_PER_UNIT - gxStart);
+			int xEnd = Math.min(w, (bx + 1) * Projection.PIXELS_PER_UNIT - gxStart);
+			int lanes = xEnd - xStart;
+			int worldX = minUInt + bx;
+			int gx0 = gxStart + xStart;
+			if (useRowStart) {
+				this.computeColumnRowStarts(worldX, vBase, h, czMin, czMax, rowStartY);
+			}
+			for (int y = 0; y < h; y++) {
+				for (int l = 0; l < lanes; l++) {
+					laneR[l] = 0;
+					laneG[l] = 0;
+					laneB[l] = 0;
+					laneD[l] = 0;
+					laneWd[l] = 0;
+					laneUr[l] = 0;
+					laneUg[l] = 0;
+					laneUb[l] = 0;
+					laneLightSum[l] = 0;
+					laneKnown[l] = 0;
 				}
-				if (known > 0) {
-					pixels[y * w + x] = this.abgr(r / known, g / known, b / known, known * 255 / samples.length);
-					int ix = x - border;
-					int iy = y - border;
-					if (blockLight != null && ix >= 0 && iy >= 0 && ix < width && iy < height) {
-						blockLight[iy * width + ix] = (byte) BlockLight.encode(lightSum, known);
-					}
-					if (linear != null && ix >= 0 && iy >= 0 && ix < width && iy < height) {
-						int i = (iy * width + ix) * 4;
-						linear[i] = ur / known;
-						linear[i + 1] = ug / known;
-						linear[i + 2] = ub / known;
-					}
+				int gy = py0 + y - border;
+				int rayTopY = useRowStart ? rowStartY[y] : this.startY;
+				for (int s = 0; s < sampleCount; s++) {
+					double v = minV + (gy + samples[s][1]) * unitsPerPixel;
+					this.traceLanes(worldX, rayTopY, minU, gx0, lanes, samples[s][0], v, s, xStart, y, border, width, height, px0, py0, info, linear);
 				}
-				if (depth != null) {
-					depth[y * w + x] = known > 0 ? d / known : Float.NaN;
-					water[y * w + x] = known > 0 ? wd / known : 0;
+				int rowBase = y * w + xStart;
+				int iy = y - border;
+				boolean rowIn = iy >= 0 && iy < height;
+				for (int l = 0; l < lanes; l++) {
+					int known = laneKnown[l];
+					if (known > 0) {
+						float invKnown = 1.0F / known;
+						pixels[rowBase + l] = this.abgr(laneR[l] / known, laneG[l] / known, laneB[l] / known, known * 255 / sampleCount);
+						if (rowIn) {
+							int ix = xStart + l - border;
+							if (ix >= 0 && ix < width) {
+								if (blockLight != null) {
+									blockLight[iy * width + ix] = (byte) BlockLight.encode(laneLightSum[l], known);
+								}
+								if (linear != null) {
+									int i = (iy * width + ix) * 4;
+									linear[i] = laneUr[l] * invKnown;
+									linear[i + 1] = laneUg[l] * invKnown;
+									linear[i + 2] = laneUb[l] * invKnown;
+								}
+							}
+						}
+					}
+					if (depth != null) {
+						depth[rowBase + l] = known > 0 ? laneD[l] / known : Float.NaN;
+						water[rowBase + l] = known > 0 ? laneWd[l] / known : 0;
+					}
 				}
 			}
 		}
@@ -885,7 +1149,8 @@ public final class TileBaker {
 				float here = depth[i];
 				if (pixel != 0 && (nearer(depth[i - 1], here, edge) || nearer(depth[i + 1], here, edge) || nearer(depth[i - w], here, edge) || nearer(depth[i + w], here, edge))) {
 					// The seafloor's outlines show through shallow water and fade out deeper down.
-					float outline = (float) Math.exp(-water[i] / OUTLINE_WATER_FADE);
+					float wi = water[i];
+					float outline = wi == 0 ? 1.0F : (float) Math.exp(-wi / OUTLINE_WATER_FADE);
 					pixel = darken(pixel, 1 - this.style.outline() * outline);
 					if (linear != null) {
 						linear[(y * width + x) * 4 + 3] = outline;
@@ -894,6 +1159,691 @@ public final class TileBaker {
 				out[y * width + x] = pixel;
 			}
 		}
+	}
+
+	/**
+	 * Computes an exact conservative starting height {@code rowStartY[y] <= startY} for each pixel
+	 * row of block column {@code worldX} from the chunks' {@code stripOpenFrom} tops, skipping
+	 * empty sky chunks before the primary DDA even begins.
+	 */
+	private void computeColumnRowStarts(int worldX, double vBase, int h, int czMin, int czMax, int[] rowStartY) {
+		int limit = this.limitY;
+		int maxStart = this.startY;
+		java.util.Arrays.fill(rowStartY, 0, h, limit);
+		double sin = this.sin;
+		double cos = this.cos;
+		double invCos = this.invCos;
+		int chunkX = worldX >> 4;
+		int lx = worldX & 15;
+		VoxelReader reader = this.reader;
+		for (int cz = czMax; cz >= czMin; cz--) {
+			VoxelReader.Decoded ch = reader.rayChunk(chunkX, cz);
+			int cTop = ch == null ? maxStart : Math.min(maxStart, reader.stripOpenFrom(ch)[lx]);
+			if (cTop <= limit) {
+				continue;
+			}
+			int z0 = cz << 4;
+			int z1 = z0 + 16;
+			double vLo = z0 * sin - cTop * cos;
+			double vHi = z1 * sin - limit * cos;
+			int r0 = Math.max(0, (int) Math.floor((vLo - vBase) * Projection.PIXELS_PER_UNIT) - 1);
+			int r1 = Math.min(h - 1, (int) Math.ceil((vHi - vBase) * Projection.PIXELS_PER_UNIT));
+			double z1Sin = z1 * sin;
+			for (int r = r0; r <= r1; r++) {
+				int cur = rowStartY[r];
+				if (cur >= cTop) {
+					continue;
+				}
+				double vr = vBase + r * (1.0 / Projection.PIXELS_PER_UNIT);
+				int yIn = (int) Math.ceil((z1Sin - vr) * invCos) + 1;
+				int need = Math.min(cTop, yIn);
+				if (need > cur) {
+					rowStartY[r] = need;
+				}
+			}
+		}
+	}
+
+	/** Accumulates the result of one lane trace into {@code lane*[l]} and records s==0 outputs. */
+	private void recordLane(
+		int l, int s, int x, int y, int border, int width, int height, int px0, int py0, byte @Nullable [] info, float @Nullable [] linear
+	) {
+		if (linear != null) {
+			float[] lit = this.unlit;
+			float fog = 0;
+			if (this.surfaceLight == -1) {
+				lit[0] = 1;
+				lit[1] = 1;
+				lit[2] = 1;
+			} else {
+				TileSurface.caveLightOf(this.surfaceLight, this.surfaceLight & 15, lit);
+				fog = TileSurface.fog(this.surfaceLight);
+			}
+			this.laneUr[l] += (this.outR - Lighting.CAVE_FOG[0] * fog) / Math.max(1e-3F, lit[0]);
+			this.laneUg[l] += (this.outG - Lighting.CAVE_FOG[1] * fog) / Math.max(1e-3F, lit[1]);
+			this.laneUb[l] += (this.outB - Lighting.CAVE_FOG[2] * fog) / Math.max(1e-3F, lit[2]);
+		}
+		if (s == 0) {
+			if (this.groundOut != null) {
+				int ix = x - border;
+				int iy = y - border;
+				if (ix >= 0 && iy >= 0 && ix < width && iy < height) {
+					this.groundOut[(py0 + iy) * Projection.TILE_PIXELS + px0 + ix] = this.groundZ;
+				}
+			}
+			if (info != null && this.hitSolid) {
+				int ix = x - border;
+				int iy = y - border;
+				if (ix >= 0 && iy >= 0 && ix < width && iy < height) {
+					info[iy * width + ix] = (byte) this.overlayBits();
+				}
+			}
+		}
+		this.laneR[l] += this.outR;
+		this.laneG[l] += this.outG;
+		this.laneB[l] += this.outB;
+		this.laneD[l] += this.outDepth;
+		this.laneWd[l] += this.outWater;
+		this.laneLightSum[l] += this.outBlockLight;
+		this.laneKnown[l]++;
+	}
+
+	/**
+	 * Traces 1..4 horizontal pixels sharing the same block column {@code x} and map row {@code v}
+	 * with a single primary 2D DDA, only forking per lane when a block with {@code shape != 0} is met.
+	 */
+	private void traceLanes(
+		int x, int rayTopY, double minU, int gx0, int lanes, double sampleX, double v, int sample,
+		int xStart, int y, int border, int width, int height, int px0, int py0, byte @Nullable [] info, float @Nullable [] linear
+	) {
+		final double sin = this.sin;
+		final double cos = this.cos;
+		final int top = this.tall == null ? rayTopY : this.tall.rayStart(x, v, sin, cos);
+		final double y0 = top;
+		final double z0 = (v + y0 * cos) / sin;
+
+		int by = top - 1;
+		int bz = (int) Math.floor(z0);
+		double tMaxY = (y0 - by) * this.invSin;
+		double tMaxZ = (z0 - bz) * this.invCos;
+		final double tDeltaY = this.invSin;
+		final double tDeltaZ = this.invCos;
+		double t = 0;
+		boolean enteredTop = true;
+
+		boolean skippingRock = this.lit;
+		float overR = 0;
+		float overG = 0;
+		float overB = 0;
+		float through = 1;
+		int waterId = -1;
+		double waterT = 0;
+		int waterBy = 0;
+		int waterBz = 0;
+		final double unitsPerPixel = 1.0 / Projection.PIXELS_PER_UNIT;
+		final VoxelReader reader = this.reader;
+		final byte[] kinds = this.looks.kind;
+		final int[] shapeTable = this.looks.shape;
+		final boolean hasCaveCut = this.caveCut != null;
+		final int chunkX = x >> 4;
+		final int lx = x & 15;
+		final int worldMinY = reader.minY();
+		final int worldMaxY = this.source.maxY();
+
+		int chunkZ = Integer.MIN_VALUE;
+		VoxelReader.Decoded chunk = null;
+		int stripTop = Integer.MAX_VALUE;
+		int secY = Integer.MIN_VALUE;
+		int[] secIds = null;
+		int secSingle = -1;
+
+		while (by >= this.limitY && !(skippingRock && by < this.rockLimit)) {
+			boolean cutAway = hasCaveCut && by >= this.caveCut.at(x, bz);
+			skippingRock |= cutAway;
+			if (skippingRock) {
+				int solid = cutAway ? 1 : reader.solid(x, by, bz);
+				if (solid == VoxelReader.UNKNOWN) {
+					return;
+				}
+				if (solid > 0 || this.lifted && by + 1 < this.startY && reader.pocket(x, by, bz)) {
+					if (tMaxY < tMaxZ) {
+						by--;
+						t = tMaxY;
+						tMaxY += tDeltaY;
+						enteredTop = true;
+					} else {
+						bz--;
+						t = tMaxZ;
+						tMaxZ += tDeltaZ;
+						enteredTop = false;
+					}
+					continue;
+				}
+				skippingRock = false;
+			}
+
+			int id;
+			if (by < worldMinY || by >= worldMaxY) {
+				if (!hasCaveCut && by >= worldMaxY) {
+					int targetY = Math.max(worldMaxY, this.limitY) - 1;
+					int remY = by - targetY;
+					double tExitY = tMaxY + (remY - 1) * tDeltaY;
+					int kz = 0;
+					if (tMaxZ <= tExitY) {
+						kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+						while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+						while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+					}
+					by = targetY;
+					t = tExitY;
+					tMaxY += remY * tDeltaY;
+					bz -= kz;
+					tMaxZ += kz * tDeltaZ;
+					enteredTop = true;
+					continue;
+				}
+				id = VoxelReader.AIR_ID;
+			} else {
+				int ncz = bz >> 4;
+				if (ncz != chunkZ) {
+					chunkZ = ncz;
+					chunk = reader.rayChunk(chunkX, chunkZ);
+					stripTop = Integer.MAX_VALUE;
+					secY = Integer.MIN_VALUE;
+				}
+				if (chunk == null) {
+					if (!this.passesMissing(x, by, bz) && !TileSpots.passedWhenSaved(this.key, this.savedSpots, x, by, bz)) {
+						return;
+					}
+					id = VoxelReader.AIR_ID;
+				} else {
+					if (!hasCaveCut) {
+						if (stripTop == Integer.MAX_VALUE) {
+							stripTop = reader.stripOpenFrom(chunk)[lx];
+						}
+						if (by >= stripTop) {
+							int targetY = Math.max(stripTop, this.limitY) - 1;
+							int remY = by - targetY;
+							int remZ = bz - (chunkZ << 4) + 1;
+							double tExitY = tMaxY + (remY - 1) * tDeltaY;
+							double tExitZ = tMaxZ + (remZ - 1) * tDeltaZ;
+							if (tExitY < tExitZ) {
+								int kz = 0;
+								if (tMaxZ <= tExitY) {
+									kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+									while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+									while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+								}
+								by = targetY;
+								t = tExitY;
+								tMaxY += remY * tDeltaY;
+								bz -= kz;
+								tMaxZ += kz * tDeltaZ;
+								enteredTop = true;
+							} else {
+								int ky = 0;
+								if (tMaxY < tExitZ) {
+									ky = (int) ((tExitZ - tMaxY) / tDeltaY) + 1;
+									while (ky > 0 && tMaxY + (ky - 1) * tDeltaY >= tExitZ) ky--;
+									while (tMaxY + ky * tDeltaY < tExitZ) ky++;
+								}
+								bz -= remZ;
+								t = tExitZ;
+								tMaxZ += remZ * tDeltaZ;
+								by -= ky;
+								tMaxY += ky * tDeltaY;
+								enteredTop = false;
+							}
+							continue;
+						}
+					}
+					int nsy = by >> 4;
+					if (nsy != secY) {
+						secY = nsy;
+						secIds = reader.sectionIdsOrSingle(chunk, nsy - chunk.minSectionY);
+						secSingle = reader.lastSingleId;
+					}
+					if (secIds == null) {
+						if (!hasCaveCut && kinds[secSingle] == BlockLooks.AIR) {
+							int targetY = Math.max(secY << 4, this.limitY) - 1;
+							int remY = by - targetY;
+							int remZ = bz - (chunkZ << 4) + 1;
+							double tExitY = tMaxY + (remY - 1) * tDeltaY;
+							double tExitZ = tMaxZ + (remZ - 1) * tDeltaZ;
+							if (tExitY < tExitZ) {
+								int kz = 0;
+								if (tMaxZ <= tExitY) {
+									kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+									while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+									while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+								}
+								by = targetY;
+								t = tExitY;
+								tMaxY += remY * tDeltaY;
+								bz -= kz;
+								tMaxZ += kz * tDeltaZ;
+								enteredTop = true;
+							} else {
+								int ky = 0;
+								if (tMaxY < tExitZ) {
+									ky = (int) ((tExitZ - tMaxY) / tDeltaY) + 1;
+									while (ky > 0 && tMaxY + (ky - 1) * tDeltaY >= tExitZ) ky--;
+									while (tMaxY + ky * tDeltaY < tExitZ) ky++;
+								}
+								bz -= remZ;
+								t = tExitZ;
+								tMaxZ += remZ * tDeltaZ;
+								by -= ky;
+								tMaxY += ky * tDeltaY;
+								enteredTop = false;
+							}
+							continue;
+						}
+						id = secSingle;
+					} else {
+						// Tight section-local scan skipping air (and already-entered water) without leaving the section.
+						id = secIds[((by & 15) << 8) | ((bz & 15) << 4) | lx];
+						byte scanKind = kinds[id];
+						if (!hasCaveCut && (scanKind == BlockLooks.AIR || (waterId >= 0 && scanKind == BlockLooks.WATER))) {
+							int secMinY = Math.max(secY << 4, this.limitY);
+							int chunkMinZ = chunkZ << 4;
+							do {
+								if (tMaxY < tMaxZ) {
+									by--;
+									t = tMaxY;
+									tMaxY += tDeltaY;
+									enteredTop = true;
+									if (by < secMinY) break;
+								} else {
+									bz--;
+									t = tMaxZ;
+									tMaxZ += tDeltaZ;
+									enteredTop = false;
+									if (bz < chunkMinZ) break;
+								}
+								id = secIds[((by & 15) << 8) | ((bz & 15) << 4) | lx];
+								scanKind = kinds[id];
+							} while (scanKind == BlockLooks.AIR || (waterId >= 0 && scanKind == BlockLooks.WATER));
+							if (by < secMinY || bz < chunkMinZ) {
+								continue;
+							}
+						}
+					}
+				}
+			}
+
+			byte kind = kinds[id];
+			int shape = kind == BlockLooks.SOLID || kind == BlockLooks.GLASS ? shapeTable[id] : 0;
+			if (shape != 0) {
+				// Partial block depends on fx: fork each horizontal lane from the current DDA cell.
+				// Waterlogged partial blocks compare shapeT > tIn at the entry face, so trace from
+				// startY to preserve exact floating-point accumulation.
+				if (this.looks.wetShape[id] >= 0 && waterId < 0) {
+					for (int l = 0; l < lanes; l++) {
+						double u = minU + (gx0 + l + sampleX) * unitsPerPixel;
+						this.surfaceLight = -1;
+						this.outWater = 0;
+						if (this.trace(u, v, sample)) {
+							this.recordLane(l, sample, xStart + l, y, border, width, height, px0, py0, info, linear);
+						}
+					}
+					return;
+				}
+				for (int l = 0; l < lanes; l++) {
+					double u = minU + (gx0 + l + sampleX) * unitsPerPixel;
+					double fx = u - x;
+					this.surfaceLight = -1;
+					this.outWater = 0;
+					if (this.finishLaneFrom(x, u, v, fx, y0, z0, by, bz, tMaxY, tMaxZ, t, enteredTop, skippingRock, overR, overG, overB, through, waterId, waterT, waterBy, waterBz, sample)) {
+						this.recordLane(l, sample, xStart + l, y, border, width, height, px0, py0, info, linear);
+					}
+				}
+				return;
+			}
+
+			switch (kind) {
+				case BlockLooks.SOLID, BlockLooks.LAVA -> {
+					if ((this.lifted || this.depthLook) && kind == BlockLooks.SOLID && this.reader.ceilingUnderside(x, by, bz, this.lid(x, bz), this.limitY)) {
+						break;
+					}
+					if (this.fogOfWar && !this.source.isSeen(x, by, bz)
+						&& !(enteredTop ? this.source.isSeen(x, by + 1, bz) : this.source.isSeen(x, by, bz + 1))) {
+						return;
+					}
+					double hitY = y0 - t * sin;
+					double hitZ = z0 - t * cos;
+					float depthVal = (float) (-(sin * hitY + cos * hitZ) - this.depthOrigin);
+					int gZ = waterId >= 0 ? waterBz : bz;
+					boolean solidHit = kind == BlockLooks.SOLID;
+					double fz = hitZ - bz;
+					if (!this.lit && enteredTop && through == 1 && waterId < 0) {
+						if (x != this.faceCacheX || by != this.faceCacheY || bz != this.faceCacheZ || !this.faceCacheTop || id != this.faceCacheId) {
+							this.loadFaceCache(id, x, by, bz, true);
+						}
+						if (this.faceUniformSurface) {
+							float ur = this.faceUniR;
+							float ug = this.faceUniG;
+							float ub = this.faceUniB;
+							int bl = this.faceUniBlockLight;
+							float[] lR = this.laneR;
+							float[] lG = this.laneG;
+							float[] lB = this.laneB;
+							float[] lD = this.laneD;
+							int[] lBl = this.laneLightSum;
+							int[] lK = this.laneKnown;
+							boolean doGround = sample == 0 && this.groundOut != null;
+							boolean doInfo = sample == 0 && info != null && solidHit;
+							int iy = y - border;
+							boolean rowIn = iy >= 0 && iy < height;
+							for (int l = 0; l < lanes; l++) {
+								if (rowIn && (doGround || doInfo)) {
+									int ix = xStart + l - border;
+									if (ix >= 0 && ix < width) {
+										if (doGround) {
+											this.groundOut[(py0 + iy) * Projection.TILE_PIXELS + px0 + ix] = gZ;
+										}
+										if (doInfo) {
+											this.hitSolid = true;
+											this.hitId = id;
+											this.hitTop = true;
+											this.hitX = x;
+											this.hitY = by;
+											this.hitZ = bz;
+											this.hitFx = (minU + (gx0 + l + sampleX) * unitsPerPixel) - x;
+											this.hitFz = fz;
+											info[iy * width + ix] = (byte) this.overlayBits();
+										}
+									}
+								}
+								lR[l] += ur;
+								lG[l] += ug;
+								lB[l] += ub;
+								lD[l] += depthVal;
+								lBl[l] += bl;
+								lK[l]++;
+							}
+							return;
+						}
+					}
+					for (int l = 0; l < lanes; l++) {
+						double u = minU + (gx0 + l + sampleX) * unitsPerPixel;
+						double fx = u - x;
+						this.surfaceLight = -1;
+						this.outWater = 0;
+						this.outBlockLight = 0;
+						this.groundZ = gZ;
+						this.hitSolid = solidHit;
+						this.hitId = id;
+						this.hitTop = enteredTop;
+						this.hitX = x;
+						this.hitY = by;
+						this.hitZ = bz;
+						this.hitFx = fx;
+						this.hitFz = fz;
+						this.outDepth = depthVal;
+						this.shade(id, x, by, bz, fx, hitY, hitZ, enteredTop, false, sample);
+						if (through < 1) {
+							float light = luminance(this.outR, this.outG, this.outB) / Math.max(0.05F, luminance(this.albedoR, this.albedoG, this.albedoB));
+							this.outR = this.outR * through + overR * light;
+							this.outG = this.outG * through + overG * light;
+							this.outB = this.outB * through + overB * light;
+						}
+						if (waterId >= 0) {
+							this.mixWater(waterId, x, waterBy, waterBz, u, y0, z0, waterT, t, sample);
+							if (this.cave) {
+								this.surfaceLight = this.waterLight(x, waterBy, waterBz, y0 - waterT * sin);
+							}
+						}
+						this.recordLane(l, sample, xStart + l, y, border, width, height, px0, py0, info, linear);
+					}
+					return;
+				}
+				case BlockLooks.WATER -> {
+					if (waterId < 0) {
+						waterId = id;
+						waterT = t;
+						waterBy = by;
+						waterBz = bz;
+					}
+				}
+				case BlockLooks.PLANT, BlockLooks.GLASS -> {
+					float w = kind == BlockLooks.PLANT ? 0.4F : 0.25F;
+					this.albedo(id, x, bz, true);
+					overR += through * w * this.albedoR;
+					overG += through * w * this.albedoG;
+					overB += through * w * this.albedoB;
+					through *= 1 - w;
+				}
+				default -> {
+				}
+			}
+
+			if (tMaxY < tMaxZ) {
+				by--;
+				t = tMaxY;
+				tMaxY += tDeltaY;
+				enteredTop = true;
+			} else {
+				bz--;
+				t = tMaxZ;
+				tMaxZ += tDeltaZ;
+				enteredTop = false;
+			}
+		}
+
+		if (this.fogOfWar && (skippingRock || waterId < 0 || !this.source.isSeen(x, waterBy, waterBz))) {
+			return;
+		}
+		float depthVal = (float) (-(sin * (y0 - t * sin) + cos * (z0 - t * cos)) - this.depthOrigin);
+		if (skippingRock) {
+			float[] cut = this.depthLook ? Lighting.CAVE_CUT : Lighting.CAVE_CUT_DARK;
+			for (int l = 0; l < lanes; l++) {
+				this.surfaceLight = -1;
+				this.outWater = 0;
+				this.outBlockLight = 0;
+				this.hitSolid = false;
+				this.groundZ = Integer.MIN_VALUE;
+				this.outDepth = depthVal;
+				this.outR = cut[0];
+				this.outG = cut[1];
+				this.outB = cut[2];
+				this.recordLane(l, sample, xStart + l, y, border, width, height, px0, py0, info, linear);
+			}
+		} else if (waterId >= 0) {
+			for (int l = 0; l < lanes; l++) {
+				double u = minU + (gx0 + l + sampleX) * unitsPerPixel;
+				this.surfaceLight = -1;
+				this.outWater = 0;
+				this.outBlockLight = 0;
+				this.hitSolid = false;
+				this.groundZ = waterBz;
+				this.outDepth = depthVal;
+				this.outR = 0;
+				this.outG = 0;
+				this.outB = 0;
+				this.mixWater(waterId, x, waterBy, waterBz, u, y0, z0, waterT, waterT + 64, sample);
+				if (this.cave) {
+					this.surfaceLight = this.waterLight(x, waterBy, waterBz, y0 - waterT * sin);
+				}
+				this.recordLane(l, sample, xStart + l, y, border, width, height, px0, py0, info, linear);
+			}
+		} else {
+			for (int l = 0; l < lanes; l++) {
+				this.surfaceLight = -1;
+				this.outWater = 0;
+				this.outBlockLight = 0;
+				this.hitSolid = false;
+				this.groundZ = Integer.MIN_VALUE;
+				this.outDepth = depthVal;
+				this.outR = 0.01F;
+				this.outG = 0.01F;
+				this.outB = 0.015F;
+				this.recordLane(l, sample, xStart + l, y, border, width, height, px0, py0, info, linear);
+			}
+		}
+	}
+
+	/** Continues one horizontal lane from a partial-shape cell with the shared DDA state. */
+	private boolean finishLaneFrom(
+		int x, double u, double v, double fx, double y0, double z0, int by, int bz, double tMaxY, double tMaxZ, double t, boolean enteredTop,
+		boolean skippingRock, float overR, float overG, float overB, float through, int waterId, double waterT, int waterBy, int waterBz, int sample
+	) {
+		final double sin = this.sin;
+		final double cos = this.cos;
+		final double tDeltaY = this.invSin;
+		final double tDeltaZ = this.invCos;
+		this.hitSolid = false;
+		this.groundZ = Integer.MIN_VALUE;
+		this.outBlockLight = 0;
+		boolean firstCell = true;
+
+		while (by >= this.limitY && !(skippingRock && by < this.rockLimit)) {
+			if (!firstCell) {
+				boolean cutAway = this.caveCut != null && by >= this.caveCut.at(x, bz);
+				skippingRock |= cutAway;
+				if (skippingRock) {
+					int solid = cutAway ? 1 : this.reader.solid(x, by, bz);
+					if (solid == VoxelReader.UNKNOWN) {
+						return false;
+					}
+					if (solid > 0 || this.lifted && by + 1 < this.startY && this.reader.pocket(x, by, bz)) {
+						if (tMaxY < tMaxZ) {
+							by--;
+							t = tMaxY;
+							tMaxY += tDeltaY;
+							enteredTop = true;
+						} else {
+							bz--;
+							t = tMaxZ;
+							tMaxZ += tDeltaZ;
+							enteredTop = false;
+						}
+						continue;
+					}
+					skippingRock = false;
+				}
+			}
+			firstCell = false;
+			int id = this.reader.state(x, by, bz);
+			if (id == VoxelReader.UNKNOWN) {
+				if (!this.passesMissing(x, by, bz) && !TileSpots.passedWhenSaved(this.key, this.savedSpots, x, by, bz)) {
+					return false;
+				}
+				id = VoxelReader.AIR_ID;
+			}
+			byte kind = this.looks.kind[id];
+			int shape = kind == BlockLooks.SOLID || kind == BlockLooks.GLASS ? this.looks.shape[id] : 0;
+			boolean partial = shape != 0;
+			if (partial) {
+				int wet = this.looks.wetShape[id];
+				if (wet >= 0 && waterId < 0) {
+					this.surfaceLight = -1;
+					this.outWater = 0;
+					return this.trace(u, v, sample);
+				}
+				double tIn = t;
+				boolean hit = this.enterShape(this.looks.shapes[shape], fx, y0, z0, by, bz, t, Math.min(tMaxY, tMaxZ), enteredTop);
+				if (hit) {
+					t = this.shapeT;
+					enteredTop = this.shapeTop;
+				} else {
+					kind = BlockLooks.AIR;
+				}
+			}
+
+			switch (kind) {
+				case BlockLooks.SOLID, BlockLooks.LAVA -> {
+					if ((this.lifted || this.depthLook) && kind == BlockLooks.SOLID && this.reader.ceilingUnderside(x, by, bz, this.lid(x, bz), this.limitY)) {
+						break;
+					}
+					if (this.fogOfWar && !this.source.isSeen(x, by, bz)
+						&& !(enteredTop ? this.source.isSeen(x, by + 1, bz) : this.source.isSeen(x, by, bz + 1))) {
+						return false;
+					}
+					double hitY = y0 - t * sin;
+					double hitZ = z0 - t * cos;
+					this.groundZ = waterId >= 0 ? waterBz : bz;
+					this.hitSolid = kind == BlockLooks.SOLID;
+					this.hitId = id;
+					this.hitTop = enteredTop;
+					this.hitX = x;
+					this.hitY = by;
+					this.hitZ = bz;
+					this.hitFx = fx;
+					this.hitFz = hitZ - bz;
+					this.outDepth = (float) (-(sin * hitY + cos * hitZ) - this.depthOrigin);
+					this.shade(id, x, by, bz, fx, hitY, hitZ, enteredTop, partial, sample);
+					if (through < 1) {
+						float light = luminance(this.outR, this.outG, this.outB) / Math.max(0.05F, luminance(this.albedoR, this.albedoG, this.albedoB));
+						this.outR = this.outR * through + overR * light;
+						this.outG = this.outG * through + overG * light;
+						this.outB = this.outB * through + overB * light;
+					}
+					if (waterId >= 0) {
+						this.mixWater(waterId, x, waterBy, waterBz, u, y0, z0, waterT, t, sample);
+						if (this.cave) {
+							this.surfaceLight = this.waterLight(x, waterBy, waterBz, y0 - waterT * sin);
+						}
+					}
+					return true;
+				}
+				case BlockLooks.WATER -> {
+					if (waterId < 0) {
+						waterId = id;
+						waterT = t;
+						waterBy = by;
+						waterBz = bz;
+					}
+				}
+				case BlockLooks.PLANT, BlockLooks.GLASS -> {
+					float w = kind == BlockLooks.PLANT ? 0.4F : 0.25F;
+					this.albedo(id, x, bz, true);
+					overR += through * w * this.albedoR;
+					overG += through * w * this.albedoG;
+					overB += through * w * this.albedoB;
+					through *= 1 - w;
+				}
+				default -> {
+				}
+			}
+
+			if (tMaxY < tMaxZ) {
+				by--;
+				t = tMaxY;
+				tMaxY += tDeltaY;
+				enteredTop = true;
+			} else {
+				bz--;
+				t = tMaxZ;
+				tMaxZ += tDeltaZ;
+				enteredTop = false;
+			}
+		}
+
+		if (this.fogOfWar && (skippingRock || waterId < 0 || !this.source.isSeen(x, waterBy, waterBz))) {
+			return false;
+		}
+		this.outDepth = (float) (-(sin * (y0 - t * sin) + cos * (z0 - t * cos)) - this.depthOrigin);
+		if (skippingRock) {
+			float[] cut = this.depthLook ? Lighting.CAVE_CUT : Lighting.CAVE_CUT_DARK;
+			this.outR = cut[0];
+			this.outG = cut[1];
+			this.outB = cut[2];
+		} else if (waterId >= 0) {
+			this.groundZ = waterBz;
+			this.outR = 0;
+			this.outG = 0;
+			this.outB = 0;
+			this.mixWater(waterId, x, waterBy, waterBz, u, y0, z0, waterT, waterT + 64, sample);
+			if (this.cave) {
+				this.surfaceLight = this.waterLight(x, waterBy, waterBz, y0 - waterT * sin);
+			}
+		} else {
+			this.outR = 0.01F;
+			this.outG = 0.01F;
+			this.outB = 0.015F;
+		}
+		return true;
 	}
 
 	/** The {@link Overlays} bits for the block the last trace stopped on. */
@@ -911,8 +1861,24 @@ public final class TileBaker {
 		if (seed != null) {
 			int cx = this.hitX >> 4;
 			int cz = this.hitZ >> 4;
-			dev.diorama.Facing facing = Projection.facing();
-			if (this.slimeChunks.computeIfAbsent(((long) cx << 32) | (cz & 0xFFFFFFFFL), k -> Overlays.slimeChunk(seed, facing.worldBlockX(cx, cz), facing.worldBlockZ(cx, cz)))) {
+			boolean isSlime;
+			if (cx == this.slimeLastCx && cz == this.slimeLastCz) {
+				isSlime = this.slimeLast;
+			} else {
+				long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+				byte cached = this.slimeChunks.get(key);
+				if (cached == 0) {
+					dev.diorama.Facing facing = Projection.facing();
+					isSlime = Overlays.slimeChunk(seed, facing.worldBlockX(cx, cz), facing.worldBlockZ(cx, cz));
+					this.slimeChunks.put(key, isSlime ? (byte) 2 : (byte) 1);
+				} else {
+					isSlime = cached == 2;
+				}
+				this.slimeLastCx = cx;
+				this.slimeLastCz = cz;
+				this.slimeLast = isSlime;
+			}
+			if (isSlime) {
 				bits |= Overlays.SLIME;
 			}
 		}
@@ -921,13 +1887,22 @@ public final class TileBaker {
 		// By day the sky light there must be low too; at night any sky light is dark enough.
 		if (this.overlays.spawnSpots() && this.hitTop && this.looks.spawnOn[this.hitId]
 			&& this.hitFx >= 0.3 && this.hitFx < 0.7 && this.hitFz >= 0.3 && this.hitFz < 0.7) {
-			int feet = this.reader.state(this.hitX, this.hitY + 1, this.hitZ);
-			int head = this.reader.state(this.hitX, this.hitY + 2, this.hitZ);
-			if (feet != VoxelReader.UNKNOWN && head != VoxelReader.UNKNOWN && this.looks.spawnIn[feet] && this.looks.spawnIn[head]
-				&& this.reader.blockLight(this.hitX, this.hitY + 1, this.hitZ) == 0) {
-				int sky = this.reader.skyLight(this.hitX, this.hitY + 1, this.hitZ);
-				bits |= sky <= Overlays.DAYLIGHT_SPAWN_LIMIT ? Overlays.SPAWN_ANY_TIME : Overlays.SPAWN_AT_NIGHT;
+			if (this.hitX != this.spawnCacheX || this.hitY != this.spawnCacheY || this.hitZ != this.spawnCacheZ || this.hitId != this.spawnCacheId) {
+				this.spawnCacheX = this.hitX;
+				this.spawnCacheY = this.hitY;
+				this.spawnCacheZ = this.hitZ;
+				this.spawnCacheId = this.hitId;
+				int sBits = 0;
+				int feet = this.reader.state(this.hitX, this.hitY + 1, this.hitZ);
+				int head = this.reader.state(this.hitX, this.hitY + 2, this.hitZ);
+				if (feet != VoxelReader.UNKNOWN && head != VoxelReader.UNKNOWN && this.looks.spawnIn[feet] && this.looks.spawnIn[head]
+					&& this.reader.blockLight(this.hitX, this.hitY + 1, this.hitZ) == 0) {
+					int sky = this.reader.skyLight(this.hitX, this.hitY + 1, this.hitZ);
+					sBits = sky <= Overlays.DAYLIGHT_SPAWN_LIMIT ? Overlays.SPAWN_ANY_TIME : Overlays.SPAWN_AT_NIGHT;
+				}
+				this.spawnCacheBits = sBits;
 			}
+			bits |= this.spawnCacheBits;
 		}
 		return bits;
 	}
@@ -1202,7 +2177,12 @@ public final class TileBaker {
 		};
 	}
 
-	private void shade(int id, int x, int by, int bz, double fx, double hitY, double hitZ, boolean top, boolean partial, int sample) {
+	private void loadFaceCache(int id, int x, int by, int bz, boolean top) {
+		this.faceCacheX = x;
+		this.faceCacheY = by;
+		this.faceCacheZ = bz;
+		this.faceCacheId = id;
+		this.faceCacheTop = top;
 		this.albedo(id, x, bz, top);
 		float variation = this.style.blockVariation();
 		if (variation > 0) {
@@ -1212,14 +2192,6 @@ public final class TileBaker {
 			this.albedoG *= nudge;
 			this.albedoB *= nudge;
 		}
-		// The open cell in front of the face the ray hit; for a face inset in a smaller block,
-		// the cell in front of where a full cube's face would be.
-		int frontY = top ? by + 1 : by;
-		int frontZ = top ? bz : bz + 1;
-		float ao = top
-			? this.ambientOcclusionTop(x, by + 1, bz, fx, hitZ - bz)
-			: this.ambientOcclusionSouth(x, by, bz + 1, fx, hitY - by);
-		float emission = this.looks.emission[id] / 15.0F;
 		if (this.looks.kind[id] == BlockLooks.LAVA) {
 			// In the Nether's fog a lava sea reads as one glow rather than a field of speckles.
 			float crust = 1 + (this.lifted ? 0.1F : 0.3F) * blockNoise(x, by, bz);
@@ -1227,6 +2199,91 @@ public final class TileBaker {
 			this.albedoG *= crust * crust;
 			this.albedoB *= crust;
 		}
+		this.faceAlbedoR = this.albedoR;
+		this.faceAlbedoG = this.albedoG;
+		this.faceAlbedoB = this.albedoB;
+		int frontY = top ? by + 1 : by;
+		int frontZ = top ? bz : bz + 1;
+		if (top) {
+			boolean n = this.occludes(x, frontY, bz - 1);
+			boolean s = this.occludes(x, frontY, bz + 1);
+			boolean w = this.occludes(x - 1, frontY, bz);
+			boolean e = this.occludes(x + 1, frontY, bz);
+			this.faceAo00 = corner(w, n, this.occludes(x - 1, frontY, bz - 1));
+			this.faceAo10 = corner(e, n, this.occludes(x + 1, frontY, bz - 1));
+			this.faceAo01 = corner(w, s, this.occludes(x - 1, frontY, bz + 1));
+			this.faceAo11 = corner(e, s, this.occludes(x + 1, frontY, bz + 1));
+		} else {
+			boolean up = this.occludes(x, by + 1, frontZ);
+			boolean down = this.occludes(x, by - 1, frontZ);
+			boolean w = this.occludes(x - 1, by, frontZ);
+			boolean e = this.occludes(x + 1, by, frontZ);
+			this.faceAo00 = corner(w, up, this.occludes(x - 1, by + 1, frontZ));
+			this.faceAo10 = corner(e, up, this.occludes(x + 1, by + 1, frontZ));
+			this.faceAo01 = corner(w, down, this.occludes(x - 1, by - 1, frontZ));
+			this.faceAo11 = corner(e, down, this.occludes(x + 1, by - 1, frontZ));
+		}
+		this.faceBlockLight = this.reader.blockLight(x, frontY, frontZ);
+		if (this.lit && !this.lifted) {
+			this.faceSkyLight = this.reader.skyLight(x, frontY, frontZ);
+			this.faceWallFade = this.depthLook && !top ? WALL_FADE_LUT[this.wallDepth(x, by, bz)] : 1;
+		}
+		this.faceSkyLoaded = false;
+		if (this.lifted || (!this.lit && this.style.skyOcclusion() > 0)) {
+			if (top) {
+				this.faceSky00 = this.skyAt(x, frontY, bz);
+				this.faceSky10 = this.skyAt(x + 1, frontY, bz);
+				this.faceSky01 = this.skyAt(x, frontY, bz + 1);
+				this.faceSky11 = this.skyAt(x + 1, frontY, bz + 1);
+			} else {
+				this.faceSky00 = this.skyAt(x, by + 1, frontZ);
+				this.faceSky10 = this.skyAt(x + 1, by + 1, frontZ);
+				this.faceSky01 = this.skyAt(x, by, frontZ);
+				this.faceSky11 = this.skyAt(x + 1, by, frontZ);
+			}
+			this.faceSkyLoaded = true;
+		}
+		if (!this.lit && !this.lifted) {
+			this.faceShadowState = this.evalFaceShadow(
+				x, x + 1.0,
+				top ? by + 1 + 1e-4 : by,
+				top ? by + 1 + 1e-4 : by + 1.0,
+				top ? bz : bz + 1 + 1e-4,
+				top ? bz + 1.0 : bz + 1 + 1e-4,
+				top
+			);
+			this.faceShadowMinY = this.evalMinHitY;
+			this.faceShadowMaxY = this.evalMaxHitY;
+			boolean uniform = !this.surfaceOnly && top && this.faceShadowState != FACE_SHADOW_MIXED
+				&& this.faceAo00 == this.faceAo10 && this.faceAo00 == this.faceAo01 && this.faceAo00 == this.faceAo11
+				&& (!this.faceSkyLoaded || (this.faceSky00 == this.faceSky10 && this.faceSky00 == this.faceSky01 && this.faceSky00 == this.faceSky11));
+			this.faceUniformSurface = uniform;
+			if (uniform) {
+				this.lighting.surface(1.0, this.faceShadowState == FACE_SHADOW_ALL_SHADOWED, this.faceAo00,
+					this.faceSkyLoaded ? this.faceSky00 : 1.0F, this.looks.emission[id] / 15.0F, 1.0F, by + 1, this.light);
+				this.faceUniR = this.faceAlbedoR * this.light[0];
+				this.faceUniG = this.faceAlbedoG * this.light[1];
+				this.faceUniB = this.faceAlbedoB * this.light[2];
+				this.faceUniBlockLight = Math.max(this.faceBlockLight, this.looks.emission[id]);
+			}
+		} else {
+			this.faceShadowState = FACE_SHADOW_MIXED;
+			this.faceUniformSurface = false;
+		}
+	}
+
+	private void shade(int id, int x, int by, int bz, double fx, double hitY, double hitZ, boolean top, boolean partial, int sample) {
+		if (x != this.faceCacheX || by != this.faceCacheY || bz != this.faceCacheZ || top != this.faceCacheTop || id != this.faceCacheId) {
+			this.loadFaceCache(id, x, by, bz, top);
+		} else {
+			this.albedoR = this.faceAlbedoR;
+			this.albedoG = this.faceAlbedoG;
+			this.albedoB = this.faceAlbedoB;
+		}
+
+		double fy = top ? hitZ - bz : 1 - (hitY - by);
+		float ao = bilinear(this.faceAo00, this.faceAo10, this.faceAo01, this.faceAo11, fx, fy);
+		float emission = this.looks.emission[id] / 15.0F;
 
 		// Shade in corners and creases dims the sunlight too as far as the style asks, and the sky
 		// light by at least as much as always.
@@ -1249,20 +2306,20 @@ public final class TileBaker {
 				double ox = x + fx;
 				double oy = top ? by + 1 + 1e-4 : hitY;
 				double oz = top ? hitZ : bz + 1 + 1e-4;
-				direct = this.inShadow(ox, oy, oz, sx, sy, sz) ? 0 : (float) (LID_KEY * lambert) * aoSun;
+				direct = this.inShadow(ox, oy, oz, sx, sy, sz, sample) ? 0 : (float) (LID_KEY * lambert) * aoSun;
 			}
-			float sky = top ? this.skyTop(x, by + 1, bz, fx, hitZ - bz) : this.skySouth(x, by, bz + 1, fx, hitY - by);
+			float sky = bilinear(this.faceSky00, this.faceSky10, this.faceSky01, this.faceSky11, fx, fy);
 			float ambient = LID_AMBIENT * aoSky * (1 - this.style.skyOcclusion() * (1 - (0.15F + 0.85F * sky)));
-			float warm = (float) Math.pow(this.reader.blockLight(x, frontY, frontZ) / 15.0F, 1.5) * LID_GLOW;
+			float warm = LID_GLOW_LUT[this.faceBlockLight & 15];
 			lr = ambient * LID_FILL_TINT[0] + direct * LID_KEY_TINT[0] + warm * 0.9F * ao;
 			lg = ambient * LID_FILL_TINT[1] + direct * LID_KEY_TINT[1] + warm * 0.75F * ao;
 			lb = ambient * LID_FILL_TINT[2] + direct * LID_KEY_TINT[2] + warm * 0.5F * ao;
 		} else if (this.lit) {
 			// A cave slice (under a roof the light is lifted, above). Deeper below the cut reads darker.
-			int blockLight = this.reader.blockLight(x, frontY, frontZ);
-			int skyLight = this.reader.skyLight(x, frontY, frontZ);
+			int blockLight = this.faceBlockLight;
+			int skyLight = this.faceSkyLight;
 			float fade = !this.depthLook ? 1 - Math.min(0.5F, (float) (this.startY - hitY) / 60.0F)
-				: this.caveFade(hitY) * (top ? 1 : (float) Math.exp(-this.wallDepth(x, by, bz) / CAVE_WALL_FADE));
+				: this.caveFade(hitY) * (top ? 1 : this.faceWallFade);
 			// In the depth look, lower ground fades toward slate rather than black.
 			float slate = this.depthLook ? 1 - fade : 0;
 			Lighting.cave(blockLight, skyLight, ao, fade, emission, top ? 1 : SIDE, this.light);
@@ -1280,13 +2337,22 @@ public final class TileBaker {
 			// Relative to a top face, so tops stay as bright whatever the sun's height.
 			double lambert = top ? 1 : Math.max(0, sz) / sy;
 			// A partial block's face can sit inside its cell; the shadow ray starts on the face.
-			boolean shadowed = lambert > 0 && this.inShadow(
-				x + fx, top ? (partial ? hitY : by + 1) + 1e-4 : hitY, top ? hitZ : (partial ? hitZ : bz + 1) + 1e-4, sx, sy, sz
-			);
-			float sky = this.style.skyOcclusion() > 0 ? (top ? this.skyTop(x, by + 1, bz, fx, hitZ - bz) : this.skySouth(x, by, bz + 1, fx, hitY - by)) : 1;
+			boolean shadowed;
+			if (lambert <= 0) {
+				shadowed = false;
+			} else if (!partial && this.faceShadowState != FACE_SHADOW_MIXED) {
+				shadowed = this.faceShadowState == FACE_SHADOW_ALL_SHADOWED;
+			} else {
+				int minYBound = partial ? Integer.MIN_VALUE : this.faceShadowMinY;
+				int maxYBound = partial ? this.rayTop : this.faceShadowMaxY;
+				shadowed = this.inShadow(
+					x + fx, top ? (partial ? hitY : by + 1) + 1e-4 : hitY, top ? hitZ : (partial ? hitZ : bz + 1) + 1e-4, sx, sy, sz, sample, minYBound, maxYBound
+				);
+			}
+			float sky = this.faceSkyLoaded ? bilinear(this.faceSky00, this.faceSky10, this.faceSky01, this.faceSky11, fx, fy) : 1;
 			this.lighting.surface(lambert, shadowed, ao, sky, emission, top ? 1 : SIDE, hitY, this.light);
 			// A lamp glows at night by its own light, whatever falls on its face.
-			this.outBlockLight = Math.max(this.reader.blockLight(x, frontY, frontZ), this.looks.emission[id]);
+			this.outBlockLight = Math.max(this.faceBlockLight, this.looks.emission[id]);
 			this.outR = this.albedoR * this.light[0];
 			this.outG = this.albedoG * this.light[1];
 			this.outB = this.albedoB * this.light[2];
@@ -1321,24 +2387,59 @@ public final class TileBaker {
 	}
 
 	private void mixWater(int waterId, int x, int by, int bz, double u, double y0, double z0, double tEntry, double tHit, int sample) {
-		this.albedo(waterId, x, bz, true);
-		float wr = this.albedoR;
-		float wg = this.albedoG;
-		float wb = this.albedoB;
+		if (x != this.waterCacheX || by != this.waterCacheY || bz != this.waterCacheZ || waterId != this.waterCacheId) {
+			this.waterCacheX = x;
+			this.waterCacheY = by;
+			this.waterCacheZ = bz;
+			this.waterCacheId = waterId;
+			this.albedo(waterId, x, bz, true);
+			this.waterAlbedoR = this.albedoR;
+			this.waterAlbedoG = this.albedoG;
+			this.waterAlbedoB = this.albedoB;
+			if (this.lit) {
+				this.waterCaveLight = Lighting.caveWater(this.reader.blockLight(x, by + 1, bz), this.reader.skyLight(x, by + 1, bz));
+			} else if (this.style.skyOcclusion() > 0) {
+				int wy = by + 1;
+				this.waterSky00 = this.skyAt(x, wy, bz);
+				this.waterSky10 = this.skyAt(x + 1, wy, bz);
+				this.waterSky01 = this.skyAt(x, wy, bz + 1);
+				this.waterSky11 = this.skyAt(x + 1, wy, bz + 1);
+				this.waterSkyLoaded = true;
+			} else {
+				this.waterSkyLoaded = false;
+			}
+			this.waterTopShadowState = !this.lit && !this.lifted
+				? this.evalFaceShadow(x, x + 1.0, by + 1 + 1e-4, by + 1 + 1e-4, bz, bz + 1.0, true)
+				: FACE_SHADOW_MIXED;
+			this.waterTopShadowMinY = this.evalMinHitY;
+			this.waterTopShadowMaxY = this.evalMaxHitY;
+		}
+		float wr = this.waterAlbedoR;
+		float wg = this.waterAlbedoG;
+		float wb = this.waterAlbedoB;
 		float light;
 		if (this.lit) {
-			light = Lighting.caveWater(this.reader.blockLight(x, by + 1, bz), this.reader.skyLight(x, by + 1, bz)) * (this.depthLook ? this.caveFade(y0 - tEntry * this.sin) : 1);
+			light = this.waterCaveLight * (this.depthLook ? this.caveFade(y0 - tEntry * this.sin) : 1);
 		} else {
 			double sy = this.sunY + SUN_JITTER[sample][1];
 			double ox = u;
 			double oy = y0 - tEntry * this.sin + 1e-4;
 			double oz = z0 - tEntry * this.cos;
-			boolean shadow = this.inShadow(ox, oy, oz, this.sunX, sy, this.sunZ);
+			boolean shadow;
+			if (oy >= by + 1) {
+				if (this.waterTopShadowState != FACE_SHADOW_MIXED) {
+					shadow = this.waterTopShadowState == FACE_SHADOW_ALL_SHADOWED;
+				} else {
+					shadow = this.inShadow(ox, oy, oz, this.sunX, sy, this.sunZ, sample, this.waterTopShadowMinY, this.waterTopShadowMaxY);
+				}
+			} else {
+				shadow = this.inShadow(ox, oy, oz, this.sunX, sy, this.sunZ, sample);
+			}
 			// Lit like the ground around it: the style's light, sky occlusion and height shade.
 			float ambient = this.style.ambient();
 			float occlusion = this.style.skyOcclusion();
-			if (occlusion > 0) {
-				float sky = this.skyTop(x, by + 1, bz, u - x, oz - bz);
+			if (this.waterSkyLoaded) {
+				float sky = bilinear(this.waterSky00, this.waterSky10, this.waterSky01, this.waterSky11, u - x, oz - bz);
 				ambient *= 1 - occlusion * (1 - (0.15F + 0.85F * sky));
 			}
 			light = ambient + (shadow ? 0 : this.style.sunStrength());
@@ -1374,42 +2475,560 @@ public final class TileBaker {
 		this.outB = this.outB * (1 - a) + wb * light * a;
 	}
 
+	/**
+	 * Exact 3-state bitmask-slab test over the jittered sun cone leaving a face box:
+	 * returns {@link #FACE_SHADOW_ALL_LIT} if no solid voxel anywhere in the cone can block any ray,
+	 * {@link #FACE_SHADOW_ALL_SHADOWED} if a full-cube slab completely covers the cone cross-section
+	 * (with no missing chunks before it), or {@link #FACE_SHADOW_MIXED} otherwise.
+	 */
+	private int evalFaceShadow(double minOx, double maxOx, double minOy, double maxOy, double minOz, double maxOz, boolean allowAllShadowed) {
+		final double sxMin = this.sunX - 0.03;
+		final double sxMax = this.sunX + 0.03;
+		final double sy = this.sunY;
+		final double invSy = 1.0 / sy;
+		final double szMin = this.sunZ - 0.03;
+		final double szMax = this.sunZ + 0.03;
+		final int top = this.rayTop;
+		final int minY = this.reader.minY();
+		final int maxY = this.source.maxY();
+		final int wyStart = (int) Math.floor(minOy);
+		if (wyStart >= top || wyStart >= maxY) {
+			return FACE_SHADOW_ALL_LIT;
+		}
+		final int wyEnd = Math.min(top - 1, Math.min(maxY - 1, (int) Math.floor(maxOy + sy * SHADOW_DISTANCE) + 1));
+		final VoxelReader reader = this.reader;
+		int firstHitY = Integer.MAX_VALUE;
+		int lastHitY = Integer.MIN_VALUE;
+		boolean sawMissing = false;
+		boolean missingBeforeFirst = false;
+
+		for (int wy = Math.max(minY, wyStart); wy <= wyEnd; wy++) {
+			double t0 = Math.max(0.0, (wy - maxOy) * invSy);
+			double t1 = Math.min(SHADOW_DISTANCE + 1.5, (wy + 1 - minOy) * invSy);
+			int xLo = (int) Math.floor(minOx + sxMin * t1 - 1e-5);
+			int xHi = (int) Math.floor(maxOx + sxMax * t0 + 1e-5);
+			int zLo = (int) Math.floor(minOz + szMin * t0 - 1e-5);
+			int zHi = (int) Math.floor(maxOz + szMax * t1 + 1e-5);
+			int cx0 = xLo >> 4;
+			int cx1 = xHi >> 4;
+			int cz0 = zLo >> 4;
+			int cz1 = zHi >> 4;
+			int ly = wy & 15;
+			int lyBase = ly << 2;
+			boolean layerHit = false;
+			for (int cx = cx0; cx <= cx1; cx++) {
+				int lx0 = Math.max(0, xLo - (cx << 4));
+				int lx1 = Math.min(15, xHi - (cx << 4));
+				long xBits = ((1L << (lx1 - lx0 + 1)) - 1L) << lx0;
+				for (int cz = cz0; cz <= cz1; cz++) {
+					VoxelReader.Decoded ch = reader.rayChunk(cx, cz);
+					if (ch == null) {
+						sawMissing = true;
+						if (firstHitY == Integer.MAX_VALUE) {
+							missingBeforeFirst = true;
+						}
+						continue;
+					}
+					if (reader.chunkSolidTop(ch) <= wy) {
+						continue;
+					}
+					int sIdx = (wy >> 4) - ch.minSectionY;
+					if (sIdx < 0 || sIdx >= ch.sectionCount) {
+						continue;
+					}
+					long[] mask = reader.solidMask(ch, sIdx);
+					if (ly > reader.sectionMaxLy(ch, sIdx)) {
+						continue;
+					}
+					if (mask == VoxelReader.ALL_SOLID) {
+						layerHit = true;
+						continue;
+					}
+					int lz0 = Math.max(0, zLo - (cz << 4));
+					int lz1 = Math.min(15, zHi - (cz << 4));
+					int qz0 = lz0 >> 2;
+					int qz1 = lz1 >> 2;
+					for (int qz = qz0; qz <= qz1; qz++) {
+						long w = mask[lyBase | qz];
+						if (w == 0L) {
+							continue;
+						}
+						int r0 = Math.max(0, lz0 - (qz << 2));
+						int r1 = Math.min(3, lz1 - (qz << 2));
+						if ((w & (xBits * Z_REPL[(r0 << 2) | r1])) != 0L) {
+							layerHit = true;
+						}
+					}
+				}
+			}
+
+			if (layerHit) {
+				if (firstHitY == Integer.MAX_VALUE) {
+					firstHitY = wy;
+				}
+				lastHitY = wy;
+				if (allowAllShadowed && !sawMissing) {
+					double tMid = (wy + 0.5 - minOy) * invSy;
+					if (tMid > 1e-4 && tMid < SHADOW_DISTANCE - 1.0) {
+						int mxLo = (int) Math.floor(minOx + sxMin * tMid - 1e-5);
+						int mxHi = (int) Math.floor(maxOx + sxMax * tMid + 1e-5);
+						int mzLo = (int) Math.floor(minOz + szMin * tMid - 1e-5);
+						int mzHi = (int) Math.floor(maxOz + szMax * tMid + 1e-5);
+						int mcx0 = mxLo >> 4;
+						int mcx1 = mxHi >> 4;
+						int mcz0 = mzLo >> 4;
+						int mcz1 = mzHi >> 4;
+						boolean allFull = true;
+						for (int cx = mcx0; cx <= mcx1 && allFull; cx++) {
+							int lx0 = Math.max(0, mxLo - (cx << 4));
+							int lx1 = Math.min(15, mxHi - (cx << 4));
+							long xBits = ((1L << (lx1 - lx0 + 1)) - 1L) << lx0;
+							for (int cz = mcz0; cz <= mcz1 && allFull; cz++) {
+								VoxelReader.Decoded ch = reader.rayChunk(cx, cz);
+								if (ch == null || reader.chunkSolidTop(ch) <= wy) {
+									allFull = false;
+									break;
+								}
+								int sIdx = (wy >> 4) - ch.minSectionY;
+								if (sIdx < 0 || sIdx >= ch.sectionCount) {
+									allFull = false;
+									break;
+								}
+								long[] mask = reader.solidMask(ch, sIdx);
+								if (ly > reader.sectionMaxLy(ch, sIdx)) {
+									allFull = false;
+									break;
+								}
+								long[] partial = reader.partialMask(ch, sIdx);
+								if (mask == VoxelReader.ALL_SOLID && partial == VoxelReader.NOTHING_SOLID) {
+									continue;
+								}
+								int lz0 = Math.max(0, mzLo - (cz << 4));
+								int lz1 = Math.min(15, mzHi - (cz << 4));
+								int qz0 = lz0 >> 2;
+								int qz1 = lz1 >> 2;
+								for (int qz = qz0; qz <= qz1; qz++) {
+									int r0 = Math.max(0, lz0 - (qz << 2));
+									int r1 = Math.min(3, lz1 - (qz << 2));
+									long rectMask = xBits * Z_REPL[(r0 << 2) | r1];
+									long full = partial == VoxelReader.NOTHING_SOLID ? mask[lyBase | qz] : (mask[lyBase | qz] & ~partial[lyBase | qz]);
+									if ((full & rectMask) != rectMask) {
+										allFull = false;
+										break;
+									}
+								}
+							}
+						}
+						if (allFull) {
+							int bCx0 = Math.min(mcx0, ((int) Math.floor(minOx)) >> 4);
+							int bCx1 = Math.max(mcx1, ((int) Math.floor(maxOx)) >> 4);
+							int bCz0 = Math.min(mcz0, ((int) Math.floor(minOz)) >> 4);
+							int bCz1 = Math.max(mcz1, ((int) Math.floor(maxOz)) >> 4);
+							for (int cx = bCx0; cx <= bCx1 && allFull; cx++) {
+								for (int cz = bCz0; cz <= bCz1; cz++) {
+									if (reader.rayChunk(cx, cz) == null) {
+										allFull = false;
+										break;
+									}
+								}
+							}
+							if (allFull) {
+								return FACE_SHADOW_ALL_SHADOWED;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (firstHitY == Integer.MAX_VALUE) {
+			return FACE_SHADOW_ALL_LIT;
+		}
+		this.evalMinHitY = missingBeforeFirst ? Integer.MIN_VALUE : firstHitY;
+		this.evalMaxHitY = lastHitY + 1;
+		return FACE_SHADOW_MIXED;
+	}
+
+	/** Records a full-cube shadow blocker if every chunk between origin and blocker is known present. */
+	private void cacheShadowBlocker(int oxChunk, int ozChunk, int bx, int by, int bz) {
+		int minCx = Math.min(oxChunk, bx >> 4);
+		int maxCx = Math.max(oxChunk, bx >> 4);
+		int minCz = Math.min(ozChunk, bz >> 4);
+		int maxCz = Math.max(ozChunk, bz >> 4);
+		VoxelReader reader = this.reader;
+		for (int cx = minCx; cx <= maxCx; cx++) {
+			for (int cz = minCz; cz <= maxCz; cz++) {
+				if (!reader.tryPeek(cx, cz) || reader.peekedChunk == null) {
+					return;
+				}
+			}
+		}
+		int slot = this.activeShadowSlot;
+		this.shadowBlkValid[slot] = true;
+		this.shadowBlkX[slot] = bx;
+		this.shadowBlkY[slot] = by;
+		this.shadowBlkZ[slot] = bz;
+		this.shadowBlkMinCx[slot] = minCx;
+		this.shadowBlkMaxCx[slot] = maxCx;
+		this.shadowBlkMinCz[slot] = minCz;
+		this.shadowBlkMaxCz[slot] = maxCz;
+	}
+
 	/** Walks from a point toward the sun; true if a solid block is in the way. */
 	private boolean inShadow(double ox, double oy, double oz, double dx, double dy, double dz) {
-		return this.blocked(ox, oy, oz, dx, dy, dz, SHADOW_DISTANCE, SHADOW_STEPS, true);
+		return this.inShadow(ox, oy, oz, dx, dy, dz, 0, Integer.MIN_VALUE, this.rayTop);
 	}
 
-	/** Sky visibility on a top face at {@code y}, blended from its four corners. */
-	private float skyTop(int x, int y, int z, double fx, double fz) {
-		return bilinear(this.skyAt(x, y, z), this.skyAt(x + 1, y, z), this.skyAt(x, y, z + 1), this.skyAt(x + 1, y, z + 1), fx, fz);
+	private boolean inShadow(double ox, double oy, double oz, double dx, double dy, double dz, int slot) {
+		return this.inShadow(ox, oy, oz, dx, dy, dz, slot, Integer.MIN_VALUE, this.rayTop);
 	}
 
-	/** Sky visibility on a south face at {@code z}, blended from its four corners; {@code fy} runs bottom to top. */
-	private float skySouth(int x, int y, int z, double fx, double fy) {
-		return bilinear(this.skyAt(x, y + 1, z), this.skyAt(x + 1, y + 1, z), this.skyAt(x, y, z), this.skyAt(x + 1, y, z), fx, 1 - fy);
+	private boolean inShadow(double ox, double oy, double oz, double dx, double dy, double dz, int slot, int minHitY, int maxHitY) {
+		this.activeShadowSlot = slot;
+		if (this.shadowBlkValid[slot]) {
+			int ocx = ((int) Math.floor(ox)) >> 4;
+			int ocz = ((int) Math.floor(oz)) >> 4;
+			if (ocx >= this.shadowBlkMinCx[slot] && ocx <= this.shadowBlkMaxCx[slot]
+				&& ocz >= this.shadowBlkMinCz[slot] && ocz <= this.shadowBlkMaxCz[slot]) {
+				// Sun rays always have dx < 0, dy > 0, dz > 0.
+				double ix = 1.0 / dx;
+				double iy = 1.0 / dy;
+				double iz = 1.0 / dz;
+				double tx0 = (this.shadowBlkX[slot] + 1 - ox) * ix;
+				double tx1 = (this.shadowBlkX[slot] - ox) * ix;
+				double ty0 = (this.shadowBlkY[slot] - oy) * iy;
+				double ty1 = (this.shadowBlkY[slot] + 1 - oy) * iy;
+				double tz0 = (this.shadowBlkZ[slot] - oz) * iz;
+				double tz1 = (this.shadowBlkZ[slot] + 1 - oz) * iz;
+				double tNear = Math.max(tx0, Math.max(ty0, tz0));
+				double tFar = Math.min(tx1, Math.min(ty1, tz1));
+				if (tNear > 1e-6 && tNear + 1e-6 < tFar && tNear < SHADOW_DISTANCE - 1e-3) {
+					return true;
+				}
+			}
+		}
+		return this.blocked(ox, oy, oz, dx, dy, dz, SHADOW_DISTANCE, SHADOW_STEPS, true, minHitY, maxHitY);
 	}
 
 	/** Share of the sky seen from a block corner, 0..1, from a few short rays upward. */
 	float skyAt(int x, int y, int z) {
-		long key = ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y + 2048) & 0xFFF);
-		float cached = this.skyAtCorner.getOrDefault(key, -1F);
-		if (cached >= 0) {
-			return cached;
+		// Key is always non-zero (bit 63 set) so 0 marks empty slots in skyKeys.
+		long key = (1L << 63) | (((long) (x & 0x1FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y + 2048) & 0xFFF));
+		long[] keys = this.skyKeys;
+		if (keys == null) {
+			int cap = 2048;
+			this.skyKeys = keys = new long[cap];
+			this.skyVals = new float[cap];
+			this.skyMask = cap - 1;
+			this.skyGrowAt = (cap * 2) / 3;
 		}
-		double open = 0;
-		double total = 0;
-		for (int i = 0; i < SKY_RAYS.length; i++) {
-			double[] d = SKY_RAYS[i];
-			// Start a hair along the ray, so it begins in the block it heads into, not on a boundary.
-			// Sky light is soft and sampled at cube corners anyway: a smaller block blocks it like a cube.
-			if (!this.blocked(x + d[0] * 1e-3, y + d[1] * 1e-3, z + d[2] * 1e-3, d[0], d[1], d[2], SKY_REACH, SKY_REACH * 3, false)) {
-				open += SKY_WEIGHTS[i];
+		int mask = this.skyMask;
+		int slot = ((int) (key ^ (key >>> 32)) * 0x9E3779B9) & mask;
+		while (true) {
+			long k = keys[slot];
+			if (k == key) {
+				return this.skyVals[slot];
 			}
-			total += SKY_WEIGHTS[i];
+			if (k == 0L) {
+				break;
+			}
+			slot = (slot + 1) & mask;
 		}
-		float sky = (float) (open / total);
-		this.skyAtCorner.put(key, sky);
+
+		float sky;
+		if (!this.lifted && this.skyAllOpen(x, y, z)) {
+			sky = 1.0F;
+		} else {
+			double open = 0;
+			int angled = SKY_RAYS.length - 1;
+			boolean fastSky = x != 0 && z != 0;
+			for (int i = 0; i < angled; i++) {
+				if (fastSky) {
+					if (!this.skyRayBlocked(i, x, y, z)) {
+						open += SKY_WEIGHTS[i];
+					}
+				} else {
+					double[] d = SKY_RAYS[i];
+					if (!this.blocked(x + d[0] * 1e-3, y + d[1] * 1e-3, z + d[2] * 1e-3, d[0], d[1], d[2], SKY_REACH, SKY_REACH * 3, false)) {
+						open += SKY_WEIGHTS[i];
+					}
+				}
+			}
+			// Ray 12 goes straight up {0, 1, 0} in column (x, z) for SKY_REACH blocks.
+			if (!this.verticalBlocked(x, y, z, SKY_REACH)) {
+				open += SKY_WEIGHTS[angled];
+			}
+			sky = (float) (open / SKY_TOTAL_WEIGHT);
+		}
+
+		if (this.skySize >= this.skyGrowAt) {
+			this.growSkyCache();
+			keys = this.skyKeys;
+			mask = this.skyMask;
+			slot = ((int) (key ^ (key >>> 32)) * 0x9E3779B9) & mask;
+			while (keys[slot] != 0L) {
+				slot = (slot + 1) & mask;
+			}
+		}
+		keys[slot] = key;
+		this.skyVals[slot] = sky;
+		this.skySize++;
 		return sky;
+	}
+
+	private void growSkyCache() {
+		long[] oldKeys = this.skyKeys;
+		float[] oldVals = this.skyVals;
+		int newCap = oldKeys.length << 1;
+		long[] newKeys = new long[newCap];
+		float[] newVals = new float[newCap];
+		int newMask = newCap - 1;
+		for (int i = 0; i < oldKeys.length; i++) {
+			long k = oldKeys[i];
+			if (k != 0L) {
+				int s = ((int) (k ^ (k >>> 32)) * 0x9E3779B9) & newMask;
+				while (newKeys[s] != 0L) {
+					s = (s + 1) & newMask;
+				}
+				newKeys[s] = k;
+				newVals[s] = oldVals[i];
+			}
+		}
+		this.skyKeys = newKeys;
+		this.skyVals = newVals;
+		this.skyMask = newMask;
+		this.skyGrowAt = (newCap * 2) / 3;
+	}
+
+	/**
+	 * Zero-floating-point exact sky ray check using precomputed integer voxel offsets for ray {@code i}.
+	 */
+	private boolean skyRayBlocked(int ray, int x, int y, int z) {
+		final VoxelReader reader = this.reader;
+		final boolean lifted = this.lifted;
+		final int[] rx = SKY_OFF_X[ray];
+		final int[] ry = SKY_OFF_Y[ray];
+		final int[] rz = SKY_OFF_Z[ray];
+		final int len = rx.length;
+		final int top = lifted ? Math.min(this.rayTop, this.startY) : this.rayTop;
+		final int minY = reader.minY();
+		final int maxY = this.source.maxY();
+
+		// Start cell (k = 0).
+		int wx = x + rx[0];
+		int wy = y + ry[0];
+		int wz = z + rz[0];
+		int chunkX = wx >> 4;
+		int chunkZ = wz >> 4;
+		VoxelReader.Decoded chunk = null;
+		boolean chunkLoaded = false;
+		int chunkTop = Integer.MAX_VALUE;
+		int secY = Integer.MIN_VALUE;
+		long[] mask = null;
+		int secMaxLy = -1;
+		if (wy < this.rayTop && wy >= minY && wy < maxY && (!lifted || wy < this.lid(wx, wz))) {
+			chunk = reader.rayChunk(chunkX, chunkZ);
+			chunkLoaded = true;
+			if (chunk != null) {
+				chunkTop = reader.chunkSolidTop(chunk);
+				if (wy < chunkTop) {
+					secY = wy >> 4;
+					int sIdx = secY - chunk.minSectionY;
+					if (sIdx >= 0 && sIdx < chunk.sectionCount) {
+						mask = reader.solidMask(chunk, sIdx);
+						secMaxLy = reader.sectionMaxLy(chunk, sIdx);
+						int ly = wy & 15;
+						if (ly <= secMaxLy) {
+							int wi = (ly << 2) | ((wz & 15) >> 2);
+							int bit = ((wz & 3) << 4) | (wx & 15);
+							if (((mask[wi] >>> bit) & 1L) != 0L) {
+								return true;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		for (int k = 1; k < len; k++) {
+			wy = y + ry[k];
+			if (wy >= top) {
+				return false;
+			}
+			if (wy < minY) {
+				continue;
+			}
+			if (wy >= maxY) {
+				return false;
+			}
+			wx = x + rx[k];
+			wz = z + rz[k];
+			int ncx = wx >> 4;
+			int ncz = wz >> 4;
+			if (!chunkLoaded || ncx != chunkX || ncz != chunkZ) {
+				chunkX = ncx;
+				chunkZ = ncz;
+				chunk = reader.rayChunk(chunkX, chunkZ);
+				chunkLoaded = true;
+				if (chunk == null) {
+					return false;
+				}
+				chunkTop = reader.chunkSolidTop(chunk);
+				secY = Integer.MIN_VALUE;
+			} else if (chunk == null) {
+				return false;
+			}
+			if (wy >= chunkTop) {
+				continue;
+			}
+			int nsy = wy >> 4;
+			if (nsy != secY) {
+				secY = nsy;
+				int sIdx = secY - chunk.minSectionY;
+				if (sIdx < 0 || sIdx >= chunk.sectionCount) {
+					secMaxLy = -1;
+					continue;
+				}
+				mask = reader.solidMask(chunk, sIdx);
+				secMaxLy = reader.sectionMaxLy(chunk, sIdx);
+			}
+			int ly = wy & 15;
+			if (ly > secMaxLy) {
+				continue;
+			}
+			int wi = (ly << 2) | ((wz & 15) >> 2);
+			int bit = ((wz & 3) << 4) | (wx & 15);
+			if (((mask[wi] >>> bit) & 1L) != 0L) {
+				if (!lifted || wy < this.lid(wx, wz)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Exact fast check: whether every already-loaded chunk/4x4 supercolumn within {@link #SKY_REACH}
+	 * of {@code (x, z)} has all solid blocks strictly below {@code y}. Only inspects already-cached
+	 * chunks so it never loads any chunk that rays wouldn't touch.
+	 */
+	private boolean skyAllOpen(int x, int y, int z) {
+		int x0 = x - 11;
+		int x1 = x + 11;
+		int z0 = z - 11;
+		int z1 = z + 11;
+		int cx0 = x0 >> 4;
+		int cx1 = x1 >> 4;
+		int cz0 = z0 >> 4;
+		int cz1 = z1 >> 4;
+		VoxelReader reader = this.reader;
+		for (int cx = cx0; cx <= cx1; cx++) {
+			int bx0 = Math.max(0, x0 - (cx << 4)) >> 2;
+			int bx1 = Math.min(15, x1 - (cx << 4)) >> 2;
+			for (int cz = cz0; cz <= cz1; cz++) {
+				if (!reader.tryPeek(cx, cz)) {
+					return false;
+				}
+				VoxelReader.Decoded ch = reader.peekedChunk;
+				if (ch == null) {
+					continue;
+				}
+				if (reader.chunkSolidTop(ch) <= y) {
+					continue;
+				}
+				int[] quads = reader.quadSolidTop(ch);
+				int bz0 = Math.max(0, z0 - (cz << 4)) >> 2;
+				int bz1 = Math.min(15, z1 - (cz << 4)) >> 2;
+				for (int qz = bz0; qz <= bz1; qz++) {
+					int row = qz << 2;
+					for (int qx = bx0; qx <= bx1; qx++) {
+						if (quads[row | qx] > y) {
+							return false;
+						}
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	/** Exact replacement for sky ray 12 ({0, 1, 0}): checks column (x, z) from y up to y + reach. */
+	private boolean verticalBlocked(int x, int y, int z, int reach) {
+		VoxelReader reader = this.reader;
+		int minY = reader.minY();
+		int maxY = this.source.maxY();
+		boolean lifted = this.lifted;
+		int lid = lifted ? this.lid(x, z) : Integer.MAX_VALUE;
+		// Start cell y.
+		if (y < this.rayTop && y >= minY && y < maxY && (!lifted || y < lid)) {
+			VoxelReader.Decoded ch = reader.rayChunk(x >> 4, z >> 4);
+			if (ch != null) {
+				if (!lifted && y >= reader.colSolidTop(ch)[((z & 15) << 4) | (x & 15)]) {
+					return false;
+				}
+				int sIdx = (y >> 4) - ch.minSectionY;
+				if (sIdx >= 0 && sIdx < ch.sectionCount) {
+					long[] m = reader.solidMask(ch, sIdx);
+					int bit = ((z & 3) << 4) | (x & 15);
+					if (((m[((y & 15) << 2) | ((z & 15) >> 2)] >>> bit) & 1L) != 0L) {
+						return true;
+					}
+				}
+			}
+		}
+		int top = lifted ? Math.min(this.rayTop, Math.min(this.startY, lid)) : this.rayTop;
+		int yEnd = Math.min(y + reach, top - 1);
+		if (yEnd < y + 1 || yEnd < minY) {
+			return false;
+		}
+		VoxelReader.Decoded ch = reader.rayChunk(x >> 4, z >> 4);
+		if (ch == null) {
+			return false;
+		}
+		if (!lifted) {
+			int colTop = reader.colSolidTop(ch)[((z & 15) << 4) | (x & 15)];
+			if (colTop <= y + 1) {
+				return false;
+			}
+			yEnd = Math.min(yEnd, colTop - 1);
+		}
+		int lz = z & 15;
+		int lx = x & 15;
+		int zWord = lz >> 2;
+		int bit = ((lz & 3) << 4) | lx;
+		int cy = Math.max(y + 1, minY);
+		int secY = Integer.MIN_VALUE;
+		long[] mask = null;
+		int secMaxLy = -1;
+		while (cy <= yEnd) {
+			int nsy = cy >> 4;
+			if (nsy != secY) {
+				secY = nsy;
+				int sIdx = secY - ch.minSectionY;
+				if (sIdx < 0 || sIdx >= ch.sectionCount) {
+					cy = (secY + 1) << 4;
+					continue;
+				}
+				mask = reader.solidMask(ch, sIdx);
+				secMaxLy = reader.sectionMaxLy(ch, sIdx);
+				if (secMaxLy < (cy & 15)) {
+					cy = (secY + 1) << 4;
+					continue;
+				}
+				if (mask == VoxelReader.ALL_SOLID) {
+					return true;
+				}
+			}
+			int ly = cy & 15;
+			if (ly > secMaxLy) {
+				cy = (secY + 1) << 4;
+				continue;
+			}
+			if (((mask[(ly << 2) | zWord] >>> bit) & 1L) != 0L) {
+				return true;
+			}
+			cy++;
+		}
+		return false;
 	}
 
 	/**
@@ -1417,29 +3036,388 @@ public final class TileBaker {
 	 * is in the way. Without {@code shapes}, a block smaller than a cube blocks the way like a cube.
 	 */
 	private boolean blocked(double ox, double oy, double oz, double dx, double dy, double dz, double distance, int steps, boolean shapes) {
+		return this.blocked(ox, oy, oz, dx, dy, dz, distance, steps, shapes, Integer.MIN_VALUE, this.rayTop);
+	}
+
+	private boolean blocked(
+		double ox, double oy, double oz, double dx, double dy, double dz, double distance, int steps, boolean shapes, int minHitY, int maxHitY
+	) {
 		double ix = 1 / dx;
 		double iy = 1 / dy;
 		double iz = 1 / dz;
 		int cx = (int) Math.floor(ox);
 		int cy = (int) Math.floor(oy);
 		int cz = (int) Math.floor(oz);
-		// Under a lifted lid its rock doesn't block light.
-		int start = cy < this.rayTop && !(this.lifted && cy >= this.lid(cx, cz)) ? this.reader.solid(cx, cy, cz) : 0;
-		if (start == 1 || start == 2 && (!shapes || this.meetsShape(cx, cy, cz, ox, oy, oz, dx, dy, dz, ix, iy, iz))) {
-			return true;
+		final VoxelReader reader = this.reader;
+		final boolean lifted = this.lifted;
+		final int top = Math.min(maxHitY, lifted ? Math.min(this.rayTop, this.startY) : this.rayTop);
+		final int minY = reader.minY();
+		final int maxY = this.source.maxY();
+
+		// Starting cell (cx, cy, cz): skip when minHitY proves start cell is strictly below first solid block.
+		int chunkX = cx >> 4;
+		int chunkZ = cz >> 4;
+		VoxelReader.Decoded chunk = null;
+		boolean chunkLoaded = false;
+		int chunkTop = Integer.MAX_VALUE;
+		if (cy >= minHitY && cy < this.rayTop && cy >= minY && cy < maxY && !(lifted && cy >= this.lid(cx, cz))) {
+			chunk = reader.rayChunk(chunkX, chunkZ);
+			chunkLoaded = true;
+			if (chunk != null) {
+				int sIdx = (cy >> 4) - chunk.minSectionY;
+				if (sIdx >= 0 && sIdx < chunk.sectionCount) {
+					long[] m = reader.solidMask(chunk, sIdx);
+					int ly = cy & 15, lz = cz & 15, lx = cx & 15;
+					int wi = (ly << 2) | (lz >> 2);
+					int bit = ((lz & 3) << 4) | lx;
+					if (((m[wi] >>> bit) & 1L) != 0L) {
+						if (!shapes || ((reader.partialMask(chunk, sIdx)[wi] >>> bit) & 1L) == 0L
+							|| this.meetsShape(cx, cy, cz, ox, oy, oz, dx, dy, dz, ix, iy, iz)) {
+							return true;
+						}
+					}
+				}
+			}
 		}
-		// Under a lifted lid nothing above the cut is left to block light.
-		int top = this.lifted ? Math.min(this.rayTop, this.startY) : this.rayTop;
-		if (dy > 0) {
-			// A ray that only climbs can't be blocked once it is above every solid block in the
-			// chunks it can reach, so it stops there instead of walking on through open sky.
-			double ex = ox + dx * distance;
-			double ez = oz + dz * distance;
-			top = Math.min(top, this.reader.solidTop(
-				((int) Math.floor(Math.min(ox, ex)) - 1) >> 4, ((int) Math.floor(Math.min(oz, ez)) - 1) >> 4,
-				((int) Math.floor(Math.max(ox, ex)) + 1) >> 4, ((int) Math.floor(Math.max(oz, ez)) + 1) >> 4
-			));
+
+		if (dy <= 0) {
+			return this.blockedSlow(ox, oy, oz, dx, dy, dz, ix, iy, iz, cx, cy, cz, distance, steps, shapes, top);
 		}
+
+		final int stepX = dx > 0 ? 1 : -1;
+		final int stepZ = dz > 0 ? 1 : -1;
+		final double tDeltaX = dx == 0 ? Double.MAX_VALUE : Math.abs(ix);
+		final double tDeltaY = Math.abs(iy);
+		final double tDeltaZ = dz == 0 ? Double.MAX_VALUE : Math.abs(iz);
+		double tMaxX = dx == 0 ? Double.MAX_VALUE : (dx > 0 ? cx + 1 - ox : ox - cx) * tDeltaX;
+		double tMaxY = (cy + 1 - oy) * tDeltaY;
+		double tMaxZ = dz == 0 ? Double.MAX_VALUE : (dz > 0 ? cz + 1 - oz : oz - cz) * tDeltaZ;
+
+		int stepCount = 0;
+		if (minHitY > cy) {
+			// Exact O(1) jump straight to the first layer with any solid block in the sun cone!
+			int remY = minHitY - cy;
+			double tExitY = tMaxY + (remY - 1) * tDeltaY;
+			if (tExitY > distance) {
+				return false;
+			}
+			int kx = 0;
+			if (dx != 0 && tMaxX < tExitY) {
+				kx = (int) ((tExitY - tMaxX) / tDeltaX) + 1;
+				while (kx > 0 && tMaxX + (kx - 1) * tDeltaX >= tExitY) kx--;
+				while (tMaxX + kx * tDeltaX < tExitY) kx++;
+			}
+			int kz = 0;
+			if (dz != 0 && tMaxZ <= tExitY) {
+				kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+				while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+				while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+			}
+			stepCount = kx + remY + kz;
+			if (stepCount > steps) {
+				return false;
+			}
+			cx += kx * stepX; tMaxX += kx * tDeltaX;
+			cy = minHitY; tMaxY += remY * tDeltaY;
+			cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+		} else {
+			stepCount = 1;
+			if (stepCount > steps) {
+				return false;
+			}
+			if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+				if (tMaxX > distance) return false;
+				cx += stepX;
+				tMaxX += tDeltaX;
+			} else if (tMaxY < tMaxZ) {
+				if (tMaxY > distance) return false;
+				cy++;
+				tMaxY += tDeltaY;
+			} else {
+				if (tMaxZ > distance) return false;
+				cz += stepZ;
+				tMaxZ += tDeltaZ;
+			}
+		}
+		if (cy >= top) {
+			return false;
+		}
+
+		int secY = Integer.MIN_VALUE;
+		long[] mask = null;
+		long[] partial = null;
+		int secMaxLy = -1;
+
+		while (true) {
+			if (cy < minY) {
+				// Below the world: reader.solid returns 0 without consulting chunks.
+				int remY = minY - cy;
+				double tExitY = tMaxY + (remY - 1) * tDeltaY;
+				if (tExitY > distance) return false;
+				int ky = remY;
+				int kx = 0;
+				if (dx != 0 && tMaxX < tExitY) {
+					kx = (int) ((tExitY - tMaxX) / tDeltaX) + 1;
+					while (kx > 0 && tMaxX + (kx - 1) * tDeltaX >= tExitY) kx--;
+					while (tMaxX + kx * tDeltaX < tExitY) kx++;
+				}
+				int kz = 0;
+				if (dz != 0 && tMaxZ <= tExitY) {
+					kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+					while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+					while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+				}
+				stepCount += kx + ky + kz;
+				if (stepCount > steps) return false;
+				cx += kx * stepX; tMaxX += kx * tDeltaX;
+				cy += ky; tMaxY += ky * tDeltaY;
+				cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+				if (cy >= top) return false;
+				continue;
+			}
+			if (cy >= maxY) {
+				return false;
+			}
+
+			int ncx = cx >> 4;
+			int ncz = cz >> 4;
+			if (!chunkLoaded || ncx != chunkX || ncz != chunkZ) {
+				chunkX = ncx;
+				chunkZ = ncz;
+				chunk = reader.rayChunk(chunkX, chunkZ);
+				chunkLoaded = true;
+				if (chunk == null) {
+					return false;
+				}
+				chunkTop = reader.chunkSolidTop(chunk);
+				secY = Integer.MIN_VALUE;
+			} else if (chunk == null) {
+				return false;
+			} else if (chunkTop == Integer.MAX_VALUE) {
+				chunkTop = reader.chunkSolidTop(chunk);
+			}
+
+			// Above every solid block in this chunk: jump straight out of chunk in X/Z in O(1).
+			if (cy >= chunkTop) {
+				if (dx == 0 && dz == 0) {
+					return false;
+				}
+				int remX = dx == 0 ? Integer.MAX_VALUE : (stepX > 0 ? ((chunkX << 4) + 16 - cx) : (cx - (chunkX << 4) + 1));
+				int remZ = dz == 0 ? Integer.MAX_VALUE : (stepZ > 0 ? ((chunkZ << 4) + 16 - cz) : (cz - (chunkZ << 4) + 1));
+				double tExitX = dx == 0 ? Double.MAX_VALUE : tMaxX + (remX - 1) * tDeltaX;
+				double tExitZ = dz == 0 ? Double.MAX_VALUE : tMaxZ + (remZ - 1) * tDeltaZ;
+				if (tExitX < tExitZ) {
+					if (tExitX > distance) return false;
+					int kx = remX;
+					int ky = 0;
+					if (tMaxY <= tExitX) {
+						ky = (int) ((tExitX - tMaxY) / tDeltaY) + 1;
+						while (ky > 0 && tMaxY + (ky - 1) * tDeltaY > tExitX) ky--;
+						while (tMaxY + ky * tDeltaY <= tExitX) ky++;
+					}
+					int kz = 0;
+					if (dz != 0 && tMaxZ <= tExitX) {
+						kz = (int) ((tExitX - tMaxZ) / tDeltaZ) + 1;
+						while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitX) kz--;
+						while (tMaxZ + kz * tDeltaZ <= tExitX) kz++;
+					}
+					stepCount += kx + ky + kz;
+					if (stepCount > steps) return false;
+					cx += kx * stepX; tMaxX += kx * tDeltaX;
+					cy += ky; tMaxY += ky * tDeltaY;
+					cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+				} else {
+					if (tExitZ > distance) return false;
+					int kz = remZ;
+					int kx = 0;
+					if (dx != 0 && tMaxX < tExitZ) {
+						kx = (int) ((tExitZ - tMaxX) / tDeltaX) + 1;
+						while (kx > 0 && tMaxX + (kx - 1) * tDeltaX >= tExitZ) kx--;
+						while (tMaxX + kx * tDeltaX < tExitZ) kx++;
+					}
+					int ky = 0;
+					if (tMaxY < tExitZ) {
+						ky = (int) ((tExitZ - tMaxY) / tDeltaY) + 1;
+						while (ky > 0 && tMaxY + (ky - 1) * tDeltaY >= tExitZ) ky--;
+						while (tMaxY + ky * tDeltaY < tExitZ) ky++;
+					}
+					stepCount += kx + ky + kz;
+					if (stepCount > steps) return false;
+					cx += kx * stepX; tMaxX += kx * tDeltaX;
+					cy += ky; tMaxY += ky * tDeltaY;
+					cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+				}
+				if (cy >= top) return false;
+				continue;
+			}
+
+			int nsy = cy >> 4;
+			if (nsy != secY) {
+				secY = nsy;
+				int sIdx = secY - chunk.minSectionY;
+				if (sIdx < 0) {
+					mask = VoxelReader.NOTHING_SOLID;
+					partial = VoxelReader.NOTHING_SOLID;
+					secMaxLy = -1;
+				} else if (sIdx >= chunk.sectionCount) {
+					return false;
+				} else {
+					mask = reader.solidMask(chunk, sIdx);
+					partial = reader.partialMask(chunk, sIdx);
+					secMaxLy = reader.sectionMaxLy(chunk, sIdx);
+				}
+			}
+
+			// Empty section or above highest solid layer in section: jump straight out of section in O(1).
+			if ((cy & 15) > secMaxLy) {
+				int remX = dx == 0 ? Integer.MAX_VALUE : (stepX > 0 ? ((chunkX << 4) + 16 - cx) : (cx - (chunkX << 4) + 1));
+				int remY = ((secY << 4) + 16) - cy;
+				int remZ = dz == 0 ? Integer.MAX_VALUE : (stepZ > 0 ? ((chunkZ << 4) + 16 - cz) : (cz - (chunkZ << 4) + 1));
+				double tExitX = dx == 0 ? Double.MAX_VALUE : tMaxX + (remX - 1) * tDeltaX;
+				double tExitY = tMaxY + (remY - 1) * tDeltaY;
+				double tExitZ = dz == 0 ? Double.MAX_VALUE : tMaxZ + (remZ - 1) * tDeltaZ;
+				if (tExitX < tExitY && tExitX < tExitZ) {
+					if (tExitX > distance) return false;
+					int kx = remX;
+					int ky = 0;
+					if (tMaxY <= tExitX) {
+						ky = (int) ((tExitX - tMaxY) / tDeltaY) + 1;
+						while (ky > 0 && tMaxY + (ky - 1) * tDeltaY > tExitX) ky--;
+						while (tMaxY + ky * tDeltaY <= tExitX) ky++;
+					}
+					int kz = 0;
+					if (dz != 0 && tMaxZ <= tExitX) {
+						kz = (int) ((tExitX - tMaxZ) / tDeltaZ) + 1;
+						while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitX) kz--;
+						while (tMaxZ + kz * tDeltaZ <= tExitX) kz++;
+					}
+					stepCount += kx + ky + kz;
+					if (stepCount > steps) return false;
+					cx += kx * stepX; tMaxX += kx * tDeltaX;
+					cy += ky; tMaxY += ky * tDeltaY;
+					cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+				} else if (tExitY < tExitZ) {
+					if (tExitY > distance) return false;
+					int ky = remY;
+					int kx = 0;
+					if (dx != 0 && tMaxX < tExitY) {
+						kx = (int) ((tExitY - tMaxX) / tDeltaX) + 1;
+						while (kx > 0 && tMaxX + (kx - 1) * tDeltaX >= tExitY) kx--;
+						while (tMaxX + kx * tDeltaX < tExitY) kx++;
+					}
+					int kz = 0;
+					if (dz != 0 && tMaxZ <= tExitY) {
+						kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+						while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+						while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+					}
+					stepCount += kx + ky + kz;
+					if (stepCount > steps) return false;
+					cx += kx * stepX; tMaxX += kx * tDeltaX;
+					cy += ky; tMaxY += ky * tDeltaY;
+					cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+				} else {
+					if (tExitZ > distance) return false;
+					int kz = remZ;
+					int kx = 0;
+					if (dx != 0 && tMaxX < tExitZ) {
+						kx = (int) ((tExitZ - tMaxX) / tDeltaX) + 1;
+						while (kx > 0 && tMaxX + (kx - 1) * tDeltaX >= tExitZ) kx--;
+						while (tMaxX + kx * tDeltaX < tExitZ) kx++;
+					}
+					int ky = 0;
+					if (tMaxY < tExitZ) {
+						ky = (int) ((tExitZ - tMaxY) / tDeltaY) + 1;
+						while (ky > 0 && tMaxY + (ky - 1) * tDeltaY >= tExitZ) ky--;
+						while (tMaxY + ky * tDeltaY < tExitZ) ky++;
+					}
+					stepCount += kx + ky + kz;
+					if (stepCount > steps) return false;
+					cx += kx * stepX; tMaxX += kx * tDeltaX;
+					cy += ky; tMaxY += ky * tDeltaY;
+					cz += kz * stepZ; tMaxZ += kz * tDeltaZ;
+				}
+				if (cy >= top) return false;
+				continue;
+			}
+
+			if (mask == VoxelReader.ALL_SOLID && !lifted && (!shapes || partial == VoxelReader.NOTHING_SOLID)) {
+				if (shapes) {
+					this.cacheShadowBlocker(((int) Math.floor(ox)) >> 4, ((int) Math.floor(oz)) >> 4, cx, cy, cz);
+				}
+				return true;
+			}
+
+			// Tight section-local bitmask DDA loop.
+			int lx = cx & 15;
+			int ly = cy & 15;
+			int lz = cz & 15;
+			final int baseX = chunkX << 4;
+			final int baseY = secY << 4;
+			final int baseZ = chunkZ << 4;
+			final boolean hasPartial = shapes && partial != VoxelReader.NOTHING_SOLID;
+			while (true) {
+				int wi = (ly << 2) | (lz >> 2);
+				int bit = ((lz & 3) << 4) | lx;
+				if (((mask[wi] >>> bit) & 1L) != 0L) {
+					int wx = baseX + lx;
+					int wy = baseY + ly;
+					int wz = baseZ + lz;
+					if (!lifted || wy < this.lid(wx, wz)) {
+						boolean isFull = !hasPartial || ((partial[wi] >>> bit) & 1L) == 0L;
+						if (isFull || this.meetsShape(wx, wy, wz, ox, oy, oz, dx, dy, dz, ix, iy, iz)) {
+							if (shapes && isFull) {
+								this.cacheShadowBlocker(((int) Math.floor(ox)) >> 4, ((int) Math.floor(oz)) >> 4, wx, wy, wz);
+							}
+							return true;
+						}
+					}
+				}
+				if (++stepCount > steps) {
+					return false;
+				}
+				if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+					if (tMaxX > distance) return false;
+					lx += stepX;
+					tMaxX += tDeltaX;
+					if ((lx & ~15) != 0) {
+						cx = baseX + lx;
+						cy = baseY + ly;
+						cz = baseZ + lz;
+						break;
+					}
+				} else if (tMaxY < tMaxZ) {
+					if (tMaxY > distance) return false;
+					ly++;
+					tMaxY += tDeltaY;
+					int wy = baseY + ly;
+					if (wy >= top) return false;
+					if (ly > secMaxLy || wy >= chunkTop) {
+						cx = baseX + lx;
+						cy = wy;
+						cz = baseZ + lz;
+						break;
+					}
+				} else {
+					if (tMaxZ > distance) return false;
+					lz += stepZ;
+					tMaxZ += tDeltaZ;
+					if ((lz & ~15) != 0) {
+						cx = baseX + lx;
+						cy = baseY + ly;
+						cz = baseZ + lz;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	/** General fallback when dy <= 0 (not used by sun or sky rays). */
+	private boolean blockedSlow(
+		double ox, double oy, double oz, double dx, double dy, double dz, double ix, double iy, double iz,
+		int cx, int cy, int cz, double distance, int steps, boolean shapes, int top
+	) {
 		int stepX = dx > 0 ? 1 : -1;
 		int stepY = dy > 0 ? 1 : -1;
 		int stepZ = dz > 0 ? 1 : -1;
@@ -1536,10 +3514,10 @@ public final class TileBaker {
 			if (fx < boxes[i] || fx >= boxes[i + 3]) {
 				continue;
 			}
-			double tTop = (y0 - by - boxes[i + 4]) * this.invSin;
-			double tSouth = (z0 - bz - boxes[i + 5]) * this.invCos;
+			double tTop = (y0 - by - boxes[i + 4]) / this.sin;
+			double tSouth = (z0 - bz - boxes[i + 5]) / this.cos;
 			double enter = Math.max(tIn, Math.max(tTop, tSouth));
-			double exit = Math.min(tOut, Math.min((y0 - by - boxes[i + 1]) * this.invSin, (z0 - bz - boxes[i + 2]) * this.invCos));
+			double exit = Math.min(tOut, Math.min((y0 - by - boxes[i + 1]) / this.sin, (z0 - bz - boxes[i + 2]) / this.cos));
 			if (enter < exit && enter < best) {
 				best = enter;
 				// A box flush with the cell's side is met where the ray came into the cell.
@@ -1552,32 +3530,6 @@ public final class TileBaker {
 
 	boolean occludes(int x, int y, int z) {
 		return this.reader.solid(x, y, z) > 0;
-	}
-
-	/** Smooth corner occlusion on a top face, from the eight blocks around the cell above it. */
-	private float ambientOcclusionTop(int x, int y, int z, double fx, double fz) {
-		boolean n = this.occludes(x, y, z - 1);
-		boolean s = this.occludes(x, y, z + 1);
-		boolean w = this.occludes(x - 1, y, z);
-		boolean e = this.occludes(x + 1, y, z);
-		float nw = corner(w, n, this.occludes(x - 1, y, z - 1));
-		float ne = corner(e, n, this.occludes(x + 1, y, z - 1));
-		float sw = corner(w, s, this.occludes(x - 1, y, z + 1));
-		float se = corner(e, s, this.occludes(x + 1, y, z + 1));
-		return bilinear(nw, ne, sw, se, fx, fz);
-	}
-
-	/** Same for a south face; {@code z} is the open layer in front of it, {@code fy} runs bottom to top. */
-	private float ambientOcclusionSouth(int x, int y, int z, double fx, double fy) {
-		boolean up = this.occludes(x, y + 1, z);
-		boolean down = this.occludes(x, y - 1, z);
-		boolean w = this.occludes(x - 1, y, z);
-		boolean e = this.occludes(x + 1, y, z);
-		float tw = corner(w, up, this.occludes(x - 1, y + 1, z));
-		float te = corner(e, up, this.occludes(x + 1, y + 1, z));
-		float bw = corner(w, down, this.occludes(x - 1, y - 1, z));
-		float be = corner(e, down, this.occludes(x + 1, y - 1, z));
-		return bilinear(tw, te, bw, be, fx, 1 - fy);
 	}
 
 	static float corner(boolean side1, boolean side2, boolean diagonal) {

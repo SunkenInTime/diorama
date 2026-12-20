@@ -18,15 +18,52 @@ final class Lighting {
 	/** The rock a cave slice cuts through when it sees through rock: near-black, so open ground stands out. */
 	static final float[] CAVE_CUT_DARK = {0.0065F, 0.0068F, 0.0085F};
 	private static final float CAVE_CEILING = 0.8F;
+	private static final float[] BLOCK_POW15 = new float[16];
+	private static final float[] SKY_POW15 = new float[16];
+	private static final float[] CAVE_WATER_LUT = new float[256];
 
-	private final MapStyle style;
+	static {
+		for (int i = 0; i < 16; i++) {
+			BLOCK_POW15[i] = (float) Math.pow(i / 15.0F, 1.5);
+			SKY_POW15[i] = (float) Math.pow(i / 15.0F * 0.8F, 1.5);
+		}
+		for (int bl = 0; bl < 16; bl++) {
+			for (int sl = 0; sl < 16; sl++) {
+				CAVE_WATER_LUT[(bl << 4) | sl] = 0.42F + (float) Math.pow(Math.max(bl, sl * 0.8F) / 15.0F, 1.5) * 0.8F;
+			}
+		}
+	}
+
+	final float cornerOcc;
+	final float sunStrength;
+	final float ambient;
+	final float skyOcc;
+	final float skyTintR;
+	final float skyTintG;
+	final float skyTintB;
+	final float sunTintR;
+	final float sunTintG;
+	final float sunTintB;
+	final float heightShade;
 	/** Toward the sun, as a unit vector. */
 	final double sunX;
 	final double sunY;
 	final double sunZ;
 
 	Lighting(MapStyle style) {
-		this.style = style;
+		this.cornerOcc = style.cornerOcclusion();
+		this.sunStrength = style.sunStrength();
+		this.ambient = style.ambient();
+		this.skyOcc = style.skyOcclusion();
+		float[] st = style.shadowTint();
+		this.skyTintR = st[0];
+		this.skyTintG = st[1];
+		this.skyTintB = st[2];
+		float[] su = style.sunTint();
+		this.sunTintR = su[0];
+		this.sunTintG = su[1];
+		this.sunTintB = su[2];
+		this.heightShade = style.heightShade();
 		double[] sun = CraftShadow.sun(style);
 		this.sunX = sun[0];
 		this.sunY = sun[1];
@@ -43,27 +80,24 @@ final class Lighting {
 	 * the sun: what a shadow falling on it takes away. Only crafts ask, so tiles don't pay for it.
 	 */
 	void surface(double lambert, boolean shadowed, float ao, float sky, float emission, float facing, double y, float[] out) {
-		MapStyle style = this.style;
 		// Shade in corners and creases dims the sunlight too as far as the style asks, and the sky
 		// light by at least as much as always.
-		float aoSun = Math.max(0, 1 - style.cornerOcclusion() * (1 - ao));
+		float aoSun = Math.max(0, 1 - this.cornerOcc * (1 - ao));
 		float aoSky = Math.min(ao, aoSun);
-		float direct = lambert > 0 && !shadowed ? (float) (style.sunStrength() * lambert) * aoSun : 0;
+		float direct = lambert > 0 && !shadowed ? (float) (this.sunStrength * lambert) * aoSun : 0;
 		// The surface map is a daytime view lit only by the sun and the sky, so it depends on
 		// blocks alone and light updates never make its colours stale.
-		float ambient = style.ambient() * aoSky;
-		float occlusion = style.skyOcclusion();
+		float ambient = this.ambient * aoSky;
+		float occlusion = this.skyOcc;
 		if (occlusion > 0) {
 			// Less sky overhead, less ambient light: under trees, down in valleys and at the
 			// foot of walls. This is what makes the levels of the world read apart.
 			ambient *= 1 - occlusion * (1 - (0.15F + 0.85F * sky));
 		}
-		float[] skyTint = style.shadowTint();
-		float[] sunTint = style.sunTint();
-		float r = ambient * skyTint[0] + direct * sunTint[0];
-		float g = ambient * skyTint[1] + direct * sunTint[1];
-		float b = ambient * skyTint[2] + direct * sunTint[2];
-		float heightShade = style.heightShade();
+		float r = ambient * this.skyTintR + direct * this.sunTintR;
+		float g = ambient * this.skyTintG + direct * this.sunTintG;
+		float b = ambient * this.skyTintB + direct * this.sunTintB;
+		float heightShade = this.heightShade;
 		if (heightShade != 0) {
 			// High ground a little brighter, low ground darker, so hills and valleys still read
 			// apart when zoomed out too far to see their shadows.
@@ -74,17 +108,22 @@ final class Lighting {
 			b *= f;
 		}
 		boolean wantSun = out.length > 3;
-		float lit = wantSun ? luminance(r, g, b) : 0;
-		float sun = wantSun ? luminance(direct * sunTint[0], direct * sunTint[1], direct * sunTint[2]) / Math.max(1e-6F, luminance(ambient * skyTint[0] + direct * sunTint[0], ambient * skyTint[1] + direct * sunTint[1], ambient * skyTint[2] + direct * sunTint[2])) : 0;
-		if (emission > 0) {
+		if (wantSun) {
+			float lit = luminance(r, g, b);
+			float sun = luminance(direct * this.sunTintR, direct * this.sunTintG, direct * this.sunTintB)
+				/ Math.max(1e-6F, luminance(ambient * this.skyTintR + direct * this.sunTintR, ambient * this.skyTintG + direct * this.sunTintG, ambient * this.skyTintB + direct * this.sunTintB));
+			if (emission > 0) {
+				float glow = 0.35F + emission * 0.85F;
+				r = Math.max(r, glow);
+				g = Math.max(g, glow);
+				b = Math.max(b, glow);
+			}
+			out[3] = emission > 0 ? sun * Math.min(1, lit / Math.max(1e-6F, luminance(r, g, b))) : sun;
+		} else if (emission > 0) {
 			float glow = 0.35F + emission * 0.85F;
 			r = Math.max(r, glow);
 			g = Math.max(g, glow);
 			b = Math.max(b, glow);
-		}
-		if (wantSun) {
-			// Where the block's own glow outshines the daylight, a shadow takes less away.
-			out[3] = emission > 0 ? sun * Math.min(1, lit / Math.max(1e-6F, luminance(r, g, b))) : sun;
 		}
 		out[0] = r * facing;
 		out[1] = g * facing;
@@ -92,8 +131,18 @@ final class Lighting {
 	}
 
 	/** How bright block and sky light make water in a cave slice; it takes no tint or ceiling. */
+	static float caveWater(int blockLight, int skyLight) {
+		return CAVE_WATER_LUT[((blockLight & 15) << 4) | (skyLight & 15)];
+	}
+
+	/** How bright block and sky light make water in a cave slice; it takes no tint or ceiling. */
 	static float caveWater(float blockLight, int skyLight) {
 		return 0.42F + (float) Math.pow(Math.max(blockLight, skyLight * 0.8F) / 15.0F, 1.5) * 0.8F;
+	}
+
+	/** Fast integer-light overload using precomputed {@code pow(level/15, 1.5)} tables. */
+	static void cave(int blockLight, int skyLight, float ao, float fade, float emission, float facing, float[] out) {
+		caveFromPowers(BLOCK_POW15[blockLight & 15], SKY_POW15[skyLight & 15], ao, fade, emission, facing, out);
 	}
 
 	/**
@@ -104,22 +153,26 @@ final class Lighting {
 	 * how much its side is darkened (1 for a top).
 	 */
 	static void cave(float blockLight, int skyLight, float ao, float fade, float emission, float facing, float[] out) {
-		float bl = blockLight / 15.0F;
-		float sl = skyLight / 15.0F * 0.8F;
-		float warm = (float) Math.pow(bl, 1.5);
-		float cool = (float) Math.pow(sl, 1.5);
+		float warm = (float) Math.pow(blockLight / 15.0F, 1.5);
+		float cool = SKY_POW15[skyLight & 15];
+		caveFromPowers(warm, cool, ao, fade, emission, facing, out);
+	}
+
+	private static void caveFromPowers(float warm, float cool, float ao, float fade, float emission, float facing, float[] out) {
 		// Unlit caves stay readable; torches, lava and daylight make them glow.
 		float base = 0.42F;
-		float r = (base * 0.92F + warm * 0.9F + cool * 0.6F) * ao * fade;
-		float g = (base * 0.96F + warm * 0.75F + cool * 0.65F) * ao * fade;
-		float b = (base * 1.08F + warm * 0.5F + cool * 0.75F) * ao * fade;
+		float af = ao * fade;
+		float r = (base * 0.92F + warm * 0.9F + cool * 0.6F) * af;
+		float g = (base * 0.96F + warm * 0.75F + cool * 0.65F) * af;
+		float b = (base * 1.08F + warm * 0.5F + cool * 0.75F) * af;
 		// Bright light eases toward a ceiling instead of washing blocks out, keeping its colour.
 		float peak = Math.max(r, Math.max(g, b));
 		if (peak > CAVE_KNEE) {
 			float eased = CAVE_KNEE + (CAVE_CEILING - CAVE_KNEE) * (float) (1 - Math.exp(-(peak - CAVE_KNEE) / (CAVE_CEILING - CAVE_KNEE)));
-			r *= eased / peak;
-			g *= eased / peak;
-			b *= eased / peak;
+			float scale = eased / peak;
+			r *= scale;
+			g *= scale;
+			b *= scale;
 		}
 		if (emission > 0) {
 			float glow = 0.35F + emission * 0.85F;
