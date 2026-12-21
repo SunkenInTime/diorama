@@ -37,6 +37,7 @@ public final class TrackedPlayers {
 	 */
 	private static final Map<UUID, RemotePlayer> STAND_INS = new HashMap<>();
 	private static @Nullable ClientLevel standInLevel;
+	private static int version;
 
 	private TrackedPlayers() {
 	}
@@ -69,6 +70,7 @@ public final class TrackedPlayers {
 			/*PLAYERS.put(id, new Tracked(tag.getDouble("x"), tag.getDouble("y"), tag.getDouble("z"), tag.getString("d")));
 			*///?}
 		}
+		version++;
 	}
 
 	private static @Nullable UUID uuid(CompoundTag tag) {
@@ -112,6 +114,17 @@ public final class TrackedPlayers {
 		FROM_DIORAMA.clear();
 		FROM_DIORAMA.putAll(named);
 		STAND_INS.keySet().removeIf(id -> !FROM_DIORAMA.containsKey(id) && !PLAYERS.containsKey(id));
+		version++;
+	}
+
+	/** Whether any player is tracked by the server. */
+	public static boolean any() {
+		return !PLAYERS.isEmpty() || !FROM_DIORAMA.isEmpty();
+	}
+
+	/** Bumped whenever the tracked player set or positions change. */
+	public static int version() {
+		return version;
 	}
 
 	/**
@@ -131,6 +144,7 @@ public final class TrackedPlayers {
 	static void clearXaero() {
 		PLAYERS.clear();
 		STAND_INS.keySet().removeIf(id -> !FROM_DIORAMA.containsKey(id));
+		version++;
 	}
 
 	/** The player joined or left a server. */
@@ -139,6 +153,7 @@ public final class TrackedPlayers {
 		FROM_DIORAMA.clear();
 		STAND_INS.clear();
 		standInLevel = null;
+		version++;
 	}
 
 	/**
