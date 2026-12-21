@@ -197,7 +197,9 @@ public final class GpuTileBaker {
 	/**
 	 * Whether this GPU's background budget gets through a tile about as soon as the tracer would.
 	 * On a slow GPU it doesn't: a tile that costs the frames too much takes its budget many seconds
-	 * to save up.
+	 * to save up. Asked of the playing share with the game paused or the map open too: the budget is
+	 * larger there, but so is the tracer's, which draws on several workers at once, and tiles a view
+	 * is waiting for come out of the same frames first.
 	 */
 	public static boolean keepsUpInBackground() {
 		return cost() / BACKGROUND_SHARE < TRACE_NANOS;
