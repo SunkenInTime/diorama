@@ -58,6 +58,17 @@ import static dev.diorama.render.gpu.GpuTileBaker.VOXEL_WIDTH;
  * they're used, so a broken shader only sends tiles back to the tracer.
  */
 final class BlazeBakeBackend implements BakeBackend {
+	/**
+	 * Opt-in per-pass GPU timestamp breakdown (upload, sky, shadow, opaque, tint+water, composite,
+	 * readback), logged every 25 tiles when enabled via {@code -Ddiorama.gpuBakeTimings=true} or
+	 * {@code DIORAMA_GPU_TIMINGS=1}. Zero extra timestamp writes or query slots when off.
+	 */
+	private static final boolean PASS_TIMINGS = Boolean.getBoolean("diorama.gpuBakeTimings") || "1".equals(System.getenv("DIORAMA_GPU_TIMINGS"));
+	private static final int PASS_TIMESTAMPS = 8;
+	private static final int TIMESTAMPS_PER_BAKE = PASS_TIMINGS ? PASS_TIMESTAMPS : 2;
+	private static long passSamples;
+	private static final long[] PASS_NANOS = PASS_TIMINGS ? new long[PASS_TIMESTAMPS - 1] : null;
+
 	private @Nullable Targets targets;
 	private long timestampSlot;
 
@@ -354,7 +365,7 @@ final class BlazeBakeBackend implements BakeBackend {
 		GpuDevice device = RenderSystem.getDevice();
 		CommandEncoder encoder = device.createCommandEncoder();
 		Targets t = targets();
-		int slot = (int) (timestampSlot++ % (Targets.TIMESTAMPS / 2)) * 2;
+		int slot = (int) (timestampSlot++ % (Targets.TIMESTAMPS / TIMESTAMPS_PER_BAKE)) * TIMESTAMPS_PER_BAKE;
 		encoder.writeTimestamp(t.timestamps, slot);
 		if (job.voxels != null && job.voxelRows > 0) {
 			//? if >=26.3 {
@@ -412,6 +423,9 @@ final class BlazeBakeBackend implements BakeBackend {
 			long tintedBytes = (long) job.tintedCount * FACE_BYTES;
 			long waterBytes = (long) job.waterCount * FACE_BYTES;
 
+			if (PASS_TIMINGS) {
+				encoder.writeTimestamp(t.timestamps, slot + 1);
+			}
 			if (job.skyCornerCount > 0) {
 				//? if >=26.4 {
 				try (RenderPass pass = encoder.createRenderPass(() -> "Diorama bake sky", SKY_LAYOUT, t.skyView, Optional.empty())) {
@@ -424,6 +438,9 @@ final class BlazeBakeBackend implements BakeBackend {
 					pass.setVertexBuffer(0, data.slice(skyAt, skyBytes));
 					pass.draw(job.skyCornerCount, 1, 0, 0);
 				}
+			}
+			if (PASS_TIMINGS) {
+				encoder.writeTimestamp(t.timestamps, slot + 2);
 			}
 			// A pass with nothing to draw isn't run: the shaders know not to read its target (Has, in bake.glsl).
 			if (job.casterCount > 0) {
@@ -439,6 +456,9 @@ final class BlazeBakeBackend implements BakeBackend {
 					pass.setIndexBuffer(indices, indexType);
 					pass.drawIndexed(6, job.casterCount, 0, 0, 0);
 				}
+			}
+			if (PASS_TIMINGS) {
+				encoder.writeTimestamp(t.timestamps, slot + 3);
 			}
 			try (RenderPass pass = new Pass(() -> "Diorama bake scene")
 				.color(t.sceneColorView, Optional.of(VOID))
@@ -457,6 +477,9 @@ final class BlazeBakeBackend implements BakeBackend {
 					pass.setVertexBuffer(1, data.slice(facesAt, opaqueBytes));
 					pass.drawIndexed(6, job.opaqueCount, 0, 0, 0);
 				}
+			}
+			if (PASS_TIMINGS) {
+				encoder.writeTimestamp(t.timestamps, slot + 4);
 			}
 			if (job.tintedCount > 0) {
 				// Plants and glass have their own pass: blending differently per target needs a
@@ -497,6 +520,9 @@ final class BlazeBakeBackend implements BakeBackend {
 					pass.drawIndexed(6, job.waterCount, 0, 0, 0);
 				}
 			}
+			if (PASS_TIMINGS) {
+				encoder.writeTimestamp(t.timestamps, slot + 5);
+			}
 			try (RenderPass pass = new Pass(() -> "Diorama bake composite")
 				.color(t.outputView, Optional.empty())
 				.color(t.outputInfoView, Optional.empty())
@@ -510,6 +536,9 @@ final class BlazeBakeBackend implements BakeBackend {
 				bind(pass, "WaterColor", t.waterColorView, nearest);
 				bind(pass, "WaterDepth", t.waterDepthView, nearest);
 				pass.draw(3, 1, 0, 0);
+			}
+			if (PASS_TIMINGS) {
+				encoder.writeTimestamp(t.timestamps, slot + 6);
 			}
 
 			int size = Projection.TILE_PIXELS;
@@ -568,7 +597,7 @@ final class BlazeBakeBackend implements BakeBackend {
 			});
 			taken = null;
 			// After the copies, so both clocks count them.
-			encoder.writeTimestamp(t.timestamps, slot + 1);
+			encoder.writeTimestamp(t.timestamps, slot + TIMESTAMPS_PER_BAKE - 1);
 			recorded[0] = System.nanoTime() - start;
 			GpuTileBaker.recorded(recorded[0]);
 		} finally {
@@ -595,11 +624,46 @@ final class BlazeBakeBackend implements BakeBackend {
 	}
 
 	private static long gpuNanos(GpuQueryPool pool, int slot) {
-		OptionalLong[] values = pool.getValues(slot, 2);
-		if (values[0].isEmpty() || values[1].isEmpty()) {
+		OptionalLong[] values = pool.getValues(slot, TIMESTAMPS_PER_BAKE);
+		int last = TIMESTAMPS_PER_BAKE - 1;
+		if (values[0].isEmpty() || values[last].isEmpty()) {
 			return -1;
 		}
-		return (long) ((values[1].getAsLong() - values[0].getAsLong()) * (double) RenderSystem.getDevice().getDeviceInfo().timestampPeriod());
+		double period = RenderSystem.getDevice().getDeviceInfo().timestampPeriod();
+		long total = (long) ((values[last].getAsLong() - values[0].getAsLong()) * period);
+		if (PASS_TIMINGS && PASS_NANOS != null) {
+			boolean all = true;
+			for (int i = 1; i < last; i++) {
+				if (values[i].isEmpty()) {
+					all = false;
+					break;
+				}
+			}
+			if (all) {
+				for (int i = 0; i < PASS_NANOS.length; i++) {
+					PASS_NANOS[i] += Math.max(0L, (long) ((values[i + 1].getAsLong() - values[i].getAsLong()) * period));
+				}
+				long n = ++passSamples;
+				if (n % 25 == 0) {
+					Diorama.LOGGER.info(
+						"GPU passes avg ms ({} tiles): upload {}, sky {}, shadow {}, opaque {}, tint+water {}, composite {}, readback {}",
+						n,
+						formatPassMs(PASS_NANOS[0], n),
+						formatPassMs(PASS_NANOS[1], n),
+						formatPassMs(PASS_NANOS[2], n),
+						formatPassMs(PASS_NANOS[3], n),
+						formatPassMs(PASS_NANOS[4], n),
+						formatPassMs(PASS_NANOS[5], n),
+						formatPassMs(PASS_NANOS[6], n)
+					);
+				}
+			}
+		}
+		return total;
+	}
+
+	private static String formatPassMs(long nanos, long n) {
+		return String.format(java.util.Locale.ROOT, "%.2f", nanos / (double) n / 1e6);
 	}
 
 	// What a ray that never meets a block shows: the tracer's near-black floor.
@@ -691,7 +755,7 @@ final class BlazeBakeBackend implements BakeBackend {
 
 	/** The textures and buffers every bake reuses. Bakes run one after another in stream order, so one set does. */
 	private static final class Targets {
-		static final int TIMESTAMPS = 128;
+		static final int TIMESTAMPS = PASS_TIMINGS ? 256 : 128;
 		final GpuTexture shadow;
 		final GpuTextureView shadowView;
 		//? if <26.3 {
