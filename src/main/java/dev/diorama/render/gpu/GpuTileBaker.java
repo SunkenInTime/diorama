@@ -56,11 +56,6 @@ public final class GpuTileBaker {
 	 * next one may: the same long frames, closer together, and the map filled in sooner.
 	 */
 	private static final double MAP_OPEN_SHARE = Math.max(SHARE, Math.min(1, Double.parseDouble(System.getProperty("diorama.gpuMapOpenShare", "0.5"))));
-	/**
-	 * How many tiles' worth of budget background tiles may save up then. Each one saved up is drawn
-	 * on the same frame as the last, and that frame is held up by all of them: one, as while playing.
-	 */
-	private static final int MAP_OPEN_BURST = Math.max(1, Integer.getInteger("diorama.gpuMapOpenBurst", 1));
 	/** About what the tracer takes over a tile. */
 	private static final double TRACE_NANOS = 1e9;
 	/** The tile plus a pixel all round, which outlines compare against, at two samples each way. */
@@ -295,9 +290,8 @@ public final class GpuTileBaker {
 		if (lastFrame != 0) {
 			// Never more than a few bakes' worth saved up, so a long pause doesn't buy a burst.
 			budget = Math.min(budget + SHARE * (now - lastFrame), 3 * cost());
-			boolean playing = SavedChunkImport.playing();
-			double backgroundShare = playing ? BACKGROUND_SHARE : MAP_OPEN_SHARE;
-			backgroundBudget = Math.min(backgroundBudget + backgroundShare * (now - lastFrame), (playing ? 1 : MAP_OPEN_BURST) * cost());
+			double backgroundShare = SavedChunkImport.playing() ? BACKGROUND_SHARE : MAP_OPEN_SHARE;
+			backgroundBudget = Math.min(backgroundBudget + backgroundShare * (now - lastFrame), cost());
 		}
 		lastFrame = now;
 		boolean drew = false;
