@@ -133,11 +133,7 @@ public final class TracerExactTest {
 			Diorama.LOGGER.info("Tracer scene {} of {} took {} ms", i + 1, scenes.size(), (System.nanoTime() - start) / 1_000_000);
 		}
 		context.runOnClient(mc -> MapStyle.set(Settings.get().style()));
-		// No tick ran while the scenes had the client, so the server is minutes late, and a server
-		// running late doesn't wait between ticks. Leaving the world then can hang: the client stops
-		// to hand the server a task just after the server has stopped taking them. The server gives up
-		// catching up once 300 ticks have passed since it last did, and is on time from there.
-		context.waitTicks(320);
+		DioramaClientTest.catchUp(context);
 		test.finish();
 	}
 

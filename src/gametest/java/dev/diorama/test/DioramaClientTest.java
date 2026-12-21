@@ -2631,6 +2631,19 @@ public class DioramaClientTest implements FabricClientGameTest {
 		}
 		best.forEach((mode, nanos) -> dev.diorama.Diorama.LOGGER.info("BENCH {}: {} ms per tile", mode, nanos / 9 / 1_000_000));
 		context.runOnClient(mc -> MapStyle.set(Settings.get().style()));
+		catchUp(context);
+	}
+
+	/**
+	 * Lets the server catch up after a section that kept the client busy for seconds on end without
+	 * a tick: no tick ran meanwhile, so the server is that far behind, and a server running late
+	 * doesn't wait between ticks. Leaving the world then can hang the run for good: the client stops
+	 * to hand the server a task just after the server has stopped taking them, and each waits for
+	 * the other. The server gives up catching up once 300 ticks have passed since it last did, and
+	 * is on time from there.
+	 */
+	static void catchUp(ClientGameTestContext context) {
+		context.waitTicks(320);
 	}
 
 	/**
