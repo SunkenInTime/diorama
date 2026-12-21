@@ -178,12 +178,6 @@ public final class Radar {
 		return (team == null || team != self.getTeam()) && !TrackedPlayers.tracks(entity);
 	}
 
-	/**
-	 * Vertical slack added during the per-tick scan so entities moving up to terminal velocity
-	 * (~3.92 blocks/tick) can't cross into the height range between ticks; the per-frame pass
-	 * enforces the exact interpolated height limit.
-	 */
-	private static final double HEIGHT_PAD = 4.0;
 	private static final Kind[] KINDS = Kind.values();
 
 	/** An entity that passed the per-tick visibility, category and rough height filters. */
@@ -213,6 +207,7 @@ public final class Radar {
 	private static WeakReference<LocalPlayer> cachedSelf = new WeakReference<>(null);
 	private static WeakReference<Entity> cachedViewer = new WeakReference<>(null);
 	private static double cachedViewerY;
+	private static double cachedViewerOldY;
 	private static boolean cachedSpectator;
 	private static int cachedServerVersion;
 	private static long cachedConfigStamp;
@@ -220,7 +215,7 @@ public final class Radar {
 	/** Called at the end of each client tick to advance the candidate cache and drop stale level refs. */
 	public static void tick(Minecraft mc) {
 		clientTick++;
-		if (mc.level == null && cacheValid) {
+		if (cacheValid && mc.level != cachedLevel.get()) {
 			clearCache();
 		}
 	}
@@ -267,6 +262,7 @@ public final class Radar {
 
 	private static void ensureCandidates(ClientLevel level, LocalPlayer self, Entity viewer, Settings settings) {
 		double viewerY = viewer.getY();
+		double viewerOldY = viewer.yo;
 		boolean spectator = self.isSpectator();
 		int entityCount = level.getEntityCount();
 		int serverVersion = ServerFilters.version() + ServerRadar.version() + TrackedPlayers.version();
@@ -274,10 +270,10 @@ public final class Radar {
 		if (cacheValid && cachedTick == clientTick && cachedEntityCount == entityCount && cachedLevel.get() == level
 			&& cachedSelf.get() == self && cachedViewer.get() == viewer && cachedSpectator == spectator
 			&& cachedServerVersion == serverVersion && cachedConfigStamp == configStamp
-			&& Math.abs(viewerY - cachedViewerY) <= 2.0) {
+			&& viewerY == cachedViewerY && viewerOldY == cachedViewerOldY) {
 			return;
 		}
-		refreshCandidates(level, self, viewer, viewerY, settings);
+		refreshCandidates(level, self, viewer, viewerY, viewerOldY, settings);
 		cachedTick = clientTick;
 		cachedEntityCount = entityCount;
 		if (cachedLevel.get() != level) {
@@ -290,13 +286,14 @@ public final class Radar {
 			cachedViewer = new WeakReference<>(viewer);
 		}
 		cachedViewerY = viewerY;
+		cachedViewerOldY = viewerOldY;
 		cachedSpectator = spectator;
 		cachedServerVersion = serverVersion;
 		cachedConfigStamp = configStamp;
 		cacheValid = true;
 	}
 
-	private static void refreshCandidates(ClientLevel level, LocalPlayer self, Entity viewer, double viewerY, Settings settings) {
+	private static void refreshCandidates(ClientLevel level, LocalPlayer self, Entity viewer, double viewerY, double viewerOldY, Settings settings) {
 		for (List<Candidate> bucket : CANDIDATES) {
 			bucket.clear();
 		}
@@ -327,13 +324,13 @@ public final class Radar {
 		}
 
 		boolean hasTracked = TrackedPlayers.any();
-		collectCandidates(level.entitiesForRendering(), self, viewer, viewerY, kindShown, kindReach, hasCustom, hasTracked);
+		collectCandidates(level.entitiesForRendering(), self, viewer, viewerY, viewerOldY, kindShown, kindReach, hasCustom, hasTracked);
 		if (hasTracked && kindShown[Kind.PLAYER.ordinal()]) {
-			collectCandidates(TrackedPlayers.unloaded(level), self, viewer, viewerY, kindShown, kindReach, hasCustom, true);
+			collectCandidates(TrackedPlayers.unloaded(level), self, viewer, viewerY, viewerOldY, kindShown, kindReach, hasCustom, true);
 		}
 	}
 
-	private static void collectCandidates(Iterable<? extends Entity> entities, LocalPlayer self, Entity viewer, double viewerY,
+	private static void collectCandidates(Iterable<? extends Entity> entities, LocalPlayer self, Entity viewer, double viewerY, double viewerOldY,
 		boolean[] kindShown, double[] kindReach, boolean hasCustom, boolean hasTracked) {
 		for (Entity entity : entities) {
 			// The one the map follows is the arrow in its middle.
@@ -362,8 +359,14 @@ public final class Radar {
 				reach = category.reach();
 			}
 			boolean tracked = kind == Kind.PLAYER && hasTracked && TrackedPlayers.tracks(entity);
-			if (!tracked && Math.abs(entity.getY() - viewerY) > reach + HEIGHT_PAD) {
-				continue;
+			if (!tracked) {
+				// Interpolated relative height moves linearly from dy0 to dy1 across the tick, so skip
+				// only when the whole interval lies outside [-reach, reach].
+				double dy0 = entity.yo - viewerOldY;
+				double dy1 = entity.getY() - viewerY;
+				if (dy0 > reach && dy1 > reach || dy0 < -reach && dy1 < -reach) {
+					continue;
+				}
 			}
 			if (!entity.isAlive() || hidden(entity, self)) {
 				continue;
