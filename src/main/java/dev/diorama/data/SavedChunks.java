@@ -32,7 +32,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.visitors.CollectFields;
@@ -357,7 +356,7 @@ public final class SavedChunks implements ChunkSave {
 		if (!(fields.getResult() instanceof CompoundTag tag) || tag.isEmpty()) {
 			return null;
 		}
-		if (NbtUtils.getDataVersion(tag, -1) < ChunkTags.dataVersion()) {
+		if (ChunkTags.fromOlderVersion(tag)) {
 			// Saved by an older version: its fields only mean what they say once it's upgraded.
 			SavedChunk chunk = this.read(chunkX, chunkZ);
 			return chunk == null ? null : chunk.finished() ? ChunkTags.summaryOf(chunk.surface(), chunk.solid()) : ChunkTags.Summary.UNFINISHED;
@@ -431,13 +430,9 @@ public final class SavedChunks implements ChunkSave {
 			if (tag == null) {
 				return null;
 			}
-			// A chunk already at this version goes as it is. On 1.20.1 it has to: a chunk the server has
-			// yet to write is answered with the very tag waiting to be written, shared with every other
-			// read of it, and the upgrader there puts its context into the tag and takes it out again
-			// even with nothing to upgrade. The storage thread then failed halfway through writing or
-			// scanning that tag, and left the chunk cut short in its region file. A chunk from an older
-			// version always comes from the file, so that tag is this read's own.
-			if (NbtUtils.getDataVersion(tag, -1) < ChunkTags.dataVersion()) {
+			// Only a chunk from an older version: on 1.20.1 this tag can be the one waiting to be written,
+			// shared with every other read of it, which the upgrader mustn't touch.
+			if (ChunkTags.fromOlderVersion(tag)) {
 				synchronized (this.upgradeLock) {
 					tag = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
 				}
