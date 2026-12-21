@@ -220,6 +220,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 			if (tests.contains("bench")) {
 				bench(context);
 			}
+			if (tests.contains("tracer-exact")) {
+				TracerExactTest.run(context);
+			}
 			if (tests.contains("gpu-bake")) {
 				gpuBake(context, world);
 			}
