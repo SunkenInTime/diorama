@@ -46,9 +46,21 @@ public final class GpuTileBaker {
 	/**
 	 * The same for background tiles, which nobody is waiting for: they only draw with no other tile
 	 * queued, out of a smaller budget of their own, so a long fill doesn't weigh on the game. With
-	 * the game paused or the map open they get {@link #SHARE}.
+	 * the game paused or the map open they get {@link #MAP_OPEN_SHARE}.
 	 */
 	private static final double BACKGROUND_SHARE = Math.max(0.001, Math.min(1, Double.parseDouble(System.getProperty("diorama.gpuBackgroundShare", "0.03"))));
+	/**
+	 * Background tiles' share with the game paused or the map open: there's no game to keep smooth,
+	 * and the player is looking at what the fill draws. Never less than {@link #SHARE}. A bake can't
+	 * be cut short, so the share doesn't change how long a tile holds a frame up, only how soon the
+	 * next one may: the same long frames, closer together, and the map filled in sooner.
+	 */
+	private static final double MAP_OPEN_SHARE = Math.max(SHARE, Math.min(1, Double.parseDouble(System.getProperty("diorama.gpuMapOpenShare", "0.5"))));
+	/**
+	 * How many tiles' worth of budget background tiles may save up then. Each one saved up is drawn
+	 * on the same frame as the last, and that frame is held up by all of them: one, as while playing.
+	 */
+	private static final int MAP_OPEN_BURST = Math.max(1, Integer.getInteger("diorama.gpuMapOpenBurst", 1));
 	/** About what the tracer takes over a tile. */
 	private static final double TRACE_NANOS = 1e9;
 	/** The tile plus a pixel all round, which outlines compare against, at two samples each way. */
@@ -283,8 +295,9 @@ public final class GpuTileBaker {
 		if (lastFrame != 0) {
 			// Never more than a few bakes' worth saved up, so a long pause doesn't buy a burst.
 			budget = Math.min(budget + SHARE * (now - lastFrame), 3 * cost());
-			double backgroundShare = SavedChunkImport.playing() ? BACKGROUND_SHARE : SHARE;
-			backgroundBudget = Math.min(backgroundBudget + backgroundShare * (now - lastFrame), cost());
+			boolean playing = SavedChunkImport.playing();
+			double backgroundShare = playing ? BACKGROUND_SHARE : MAP_OPEN_SHARE;
+			backgroundBudget = Math.min(backgroundBudget + backgroundShare * (now - lastFrame), (playing ? 1 : MAP_OPEN_BURST) * cost());
 		}
 		lastFrame = now;
 		boolean drew = false;
