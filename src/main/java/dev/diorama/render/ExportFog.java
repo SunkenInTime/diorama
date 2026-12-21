@@ -310,7 +310,8 @@ public final class ExportFog implements ImageExport.Finish {
 			float h = this.fogHeight * (1 - (i + 0.5F + jitter * 0.6F) / LAYERS);
 			double gv = v + h * COS_PITCH;
 			float th = this.thickness(u, gv, p);
-			float a = smoothstep(h - 1.4F, h + 1.4F, th);
+			// No thickness, no fog, as fog.fsh has it: known ground is left as the tiles show it.
+			float a = smoothstep(h - 1.4F, h + 1.4F, th) * smoothstep(0, 0.15F, th);
 			if (a <= 0.002F) {
 				continue;
 			}
