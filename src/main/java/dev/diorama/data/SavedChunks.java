@@ -70,8 +70,8 @@ import org.jspecify.annotations.Nullable;
  * 1.21.2, starts on its light and points of interest as it goes.
  *
  * <p>All reads block, so call them off the render thread. Concurrent reads from the fill's worker
- * threads are safe: cache and height tables take short locks, while disk reads and tag parsing run
- * in parallel.
+ * threads are safe: cache and height tables take short locks, and the tags read are parsed in
+ * parallel. The reads themselves still take turns, on the server's one storage thread.
  */
 public final class SavedChunks implements ChunkSave {
 	private static final Pattern REGION_FILE = Pattern.compile("r\\.(-?\\d{1,8})\\.(-?\\d{1,8})\\.mca");
@@ -108,7 +108,7 @@ public final class SavedChunks implements ChunkSave {
 	private int cacheEpoch;
 	/** Each chunk's highest block by {@link #regionKey}, indexed {@code (z << 5) | x}; see {@link #top}. */
 	private final Map<Long, short[]> tops = new HashMap<>();
-	/** Serialises vanilla's chunk tag upgrader, which isn't thread-safe; reads and tag parsing run concurrently. */
+	/** One chunk from an older version through vanilla's tag upgrader at a time; see {@link #load}. */
 	private final Object upgradeLock = new Object();
 	/** Set when the map stops reading: reads waiting on a server that's shutting down give up. */
 	private volatile boolean closed;
@@ -431,11 +431,18 @@ public final class SavedChunks implements ChunkSave {
 			if (tag == null) {
 				return null;
 			}
-			CompoundTag upgraded;
-			synchronized (this.upgradeLock) {
-				upgraded = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+			// A chunk already at this version goes as it is. On 1.20.1 it has to: a chunk the server has
+			// yet to write is answered with the very tag waiting to be written, shared with every other
+			// read of it, and the upgrader there puts its context into the tag and takes it out again
+			// even with nothing to upgrade. The storage thread then failed halfway through writing or
+			// scanning that tag, and left the chunk cut short in its region file. A chunk from an older
+			// version always comes from the file, so that tag is this read's own.
+			if (NbtUtils.getDataVersion(tag, -1) < ChunkTags.dataVersion()) {
+				synchronized (this.upgradeLock) {
+					tag = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+				}
 			}
-			return this.tags.read(chunkX, chunkZ, upgraded);
+			return this.tags.read(chunkX, chunkZ, tag);
 		} catch (ChunkSave.Late e) {
 			throw e;
 		} catch (RuntimeException e) {
