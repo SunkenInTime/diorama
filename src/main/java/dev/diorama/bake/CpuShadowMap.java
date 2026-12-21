@@ -42,6 +42,13 @@ final class CpuShadowMap {
 	private final float[] jL = new float[4];
 
 	private final int bottom;
+	/**
+	 * A corner of the tile, which every x and z is taken from before it's turned to face the sun.
+	 * Depths along the sun are kept as floats, and a float holds a position 20 million blocks out
+	 * only to the nearest two blocks: without this, shadows far from the world's middle came and
+	 * went in streaks. From here they're a few hundred blocks at most.
+	 */
+	private final int originX, originZ;
 	private final double u0, v0;
 	private final float scale;
 	private final float invScale;
@@ -59,6 +66,8 @@ final class CpuShadowMap {
 		TileBaker baker, int xStart, int xEnd, int zMin, int zMax, int bottom, int topY
 	) {
 		this.bottom = bottom;
+		this.originX = xStart;
+		this.originZ = zMin;
 		MapStyle style = baker.style;
 		double elevation = Math.toRadians(style.sunElevation());
 		double rawLx = Math.cos(elevation) * TileBaker.SUN_AZIMUTH_X;
@@ -105,9 +114,9 @@ final class CpuShadowMap {
 		int by0 = bottom - 2, by1 = topY + 2;
 		int bz0 = zMin - 2, bz1 = zMax + 2;
 		for (int c = 0; c < 8; c++) {
-			double px = (c & 1) == 0 ? bx0 : bx1;
+			double px = ((c & 1) == 0 ? bx0 : bx1) - this.originX;
 			double py = (c & 2) == 0 ? by0 : by1;
-			double pz = (c & 4) == 0 ? bz0 : bz1;
+			double pz = ((c & 4) == 0 ? bz0 : bz1) - this.originZ;
 			double su = px * this.ux + pz * this.uz;
 			double sv = px * this.vx + py * this.vy + pz * this.vz;
 			if (su < uMin) uMin = su;
@@ -125,9 +134,9 @@ final class CpuShadowMap {
 		int cz0 = zMin - 2, cz1 = zMax + reachZ + 2;
 		int cy0 = bottom - 2, cy1 = topY + reachY + 2;
 		for (int c = 0; c < 8; c++) {
-			double px = (c & 1) == 0 ? cx0 : cx1;
+			double px = ((c & 1) == 0 ? cx0 : cx1) - this.originX;
 			double py = (c & 2) == 0 ? cy0 : cy1;
-			double pz = (c & 4) == 0 ? cz0 : cz1;
+			double pz = ((c & 4) == 0 ? cz0 : cz1) - this.originZ;
 			double sd = px * this.lx + py * this.ly + pz * this.lz;
 			if (sd < dMinD) dMinD = sd;
 			if (sd > dMaxD) dMaxD = sd;
@@ -179,6 +188,8 @@ final class CpuShadowMap {
 		return this.dMin + (s - 1) * this.shortToD;
 	}
 
+	// A shape's boxes are added to its block as doubles: an int and a float add as floats, which
+	// far from the world's middle have no room for the part of a block a box's edge is at.
 	private boolean rasterizeCasters(
 		TileBaker baker, int xStart, int xEnd, int zMin, int zMax, int bottom, int topY,
 		int reachX, int reachZ, int reachY
@@ -238,8 +249,8 @@ final class CpuShadowMap {
 									}
 									float[] boxes = looks.shapes[looks.shape[id]];
 									for (int b = 0; b < boxes.length; b += 6) {
-										double x0 = x + boxes[b], y0 = y + boxes[b + 1], z0 = z + boxes[b + 2];
-										double x1 = x + boxes[b + 3], y1 = y + boxes[b + 4], z1 = z + boxes[b + 5];
+										double x0 = x + (double) boxes[b], y0 = y + (double) boxes[b + 1], z0 = z + (double) boxes[b + 2];
+										double x1 = x + (double) boxes[b + 3], y1 = y + (double) boxes[b + 4], z1 = z + (double) boxes[b + 5];
 										this.rasterTop(zb, x0, x1, y1, z0, z1);
 										this.rasterWest(zb, x0, y0, y1, z0, z1);
 										this.rasterSouth(zb, x0, x1, y0, y1, z1);
@@ -285,8 +296,8 @@ final class CpuShadowMap {
 									if (sh != 0) {
 										float[] boxes = looks.shapes[sh];
 										for (int b = 0; b < boxes.length; b += 6) {
-											double x0 = x + boxes[b], y0 = y + boxes[b + 1], z0 = z + boxes[b + 2];
-											double x1 = x + boxes[b + 3], y1 = y + boxes[b + 4], z1 = z + boxes[b + 5];
+											double x0 = x + (double) boxes[b], y0 = y + (double) boxes[b + 1], z0 = z + (double) boxes[b + 2];
+											double x1 = x + (double) boxes[b + 3], y1 = y + (double) boxes[b + 4], z1 = z + (double) boxes[b + 5];
 											this.rasterTop(zb, x0, x1, y1, z0, z1);
 											this.rasterWest(zb, x0, y0, y1, z0, z1);
 											this.rasterSouth(zb, x0, x1, y0, y1, z1);
@@ -317,6 +328,10 @@ final class CpuShadowMap {
 	}
 
 	private void rasterTop(short[] zbuf, double x0, double x1, double y1, double z0, double z1) {
+		x0 -= this.originX;
+		x1 -= this.originX;
+		z0 -= this.originZ;
+		z1 -= this.originZ;
 		double yVy = y1 * this.vy;
 		double vLo = x0 * this.vx + yVy + z1 * this.vz - SEAM_EPS;
 		double vHi = x1 * this.vx + yVy + z0 * this.vz + SEAM_EPS;
@@ -363,6 +378,9 @@ final class CpuShadowMap {
 	}
 
 	private void rasterWest(short[] zbuf, double x0, double y0, double y1, double z0, double z1) {
+		x0 -= this.originX;
+		z0 -= this.originZ;
+		z1 -= this.originZ;
 		double x0Ux = x0 * this.ux;
 		double uLo = x0Ux + z1 * this.uz - SEAM_EPS;
 		double uHi = x0Ux + z0 * this.uz + SEAM_EPS;
@@ -404,6 +422,9 @@ final class CpuShadowMap {
 	}
 
 	private void rasterSouth(short[] zbuf, double x0, double x1, double y0, double y1, double z1) {
+		x0 -= this.originX;
+		x1 -= this.originX;
+		z1 -= this.originZ;
 		double z1Uz = z1 * this.uz;
 		double uLo = x1 * this.ux + z1Uz - SEAM_EPS;
 		double uHi = x0 * this.ux + z1Uz + SEAM_EPS;
@@ -520,8 +541,10 @@ final class CpuShadowMap {
 		double cx = x + 0.5;
 		// O(1) height-envelope early-out for flat top faces above all nearby casters
 		if (top) {
-			double su = cx * this.ux + cz * this.uz;
-			double sv = cx * this.vx + cy * this.vy + cz * this.vz;
+			double ox = cx - this.originX;
+			double oz = cz - this.originZ;
+			double su = ox * this.ux + oz * this.uz;
+			double sv = ox * this.vx + cy * this.vy + oz * this.vz;
 			int iu = (int) Math.floor((su - this.u0) * this.scale);
 			int iv = (int) Math.floor((sv - this.v0) * this.scale);
 			if (iu >= 0 && iu < this.width && iv >= 0 && iv < this.height) {
@@ -565,9 +588,9 @@ final class CpuShadowMap {
 		if (!this.hasCasters) {
 			return false;
 		}
-		double qx = px;
+		double qx = px - this.originX;
 		double qy = top ? py + 0.02 : py;
-		double qz = top ? pz : pz + 0.02;
+		double qz = (top ? pz : pz + 0.02) - this.originZ;
 		double su = qx * this.ux + qz * this.uz;
 		double sv = qx * this.vx + qy * this.vy + qz * this.vz;
 		double sdD = qx * this.lx + qy * this.ly + qz * this.lz;
