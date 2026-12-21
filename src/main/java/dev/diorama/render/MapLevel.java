@@ -1129,9 +1129,9 @@ public final class MapLevel implements ChunkSource {
 	}
 
 	/**
-	 * Takes up to {@code most} finished bakes, oldest first. Frames take one each between updates,
-	 * so a tile's upload doesn't land on the same frame as the next one's, or as the tick's work;
-	 * {@link #update} takes whatever is left. Render thread.
+	 * Takes up to {@code most} finished bakes, oldest first, then tiles drawn from the save. Frames
+	 * take one each between updates, so a tile's upload doesn't land on the same frame as the next
+	 * one's, or as the tick's work; {@link #update} takes whatever is left. Render thread.
 	 */
 	public void takeFinished(int most) {
 		TileImage image;
