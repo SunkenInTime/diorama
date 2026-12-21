@@ -161,10 +161,11 @@ final class Lighting {
 	private static void caveFromPowers(float warm, float cool, float ao, float fade, float emission, float facing, float[] out) {
 		// Unlit caves stay readable; torches, lava and daylight make them glow.
 		float base = 0.42F;
-		float af = ao * fade;
-		float r = (base * 0.92F + warm * 0.9F + cool * 0.6F) * af;
-		float g = (base * 0.96F + warm * 0.75F + cool * 0.65F) * af;
-		float b = (base * 1.08F + warm * 0.5F + cool * 0.75F) * af;
+		// By ao, then by fade, each time: multiplying the two together first rounds differently, and
+		// now and then that is a pixel one level off from what this drew before.
+		float r = (base * 0.92F + warm * 0.9F + cool * 0.6F) * ao * fade;
+		float g = (base * 0.96F + warm * 0.75F + cool * 0.65F) * ao * fade;
+		float b = (base * 1.08F + warm * 0.5F + cool * 0.75F) * ao * fade;
 		// Bright light eases toward a ceiling instead of washing blocks out, keeping its colour.
 		float peak = Math.max(r, Math.max(g, b));
 		if (peak > CAVE_KNEE) {

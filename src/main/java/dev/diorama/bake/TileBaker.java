@@ -2748,7 +2748,7 @@ public final class TileBaker {
 			this.skyGrowAt = (cap * 2) / 3;
 		}
 		int mask = this.skyMask;
-		int slot = ((int) (key ^ (key >>> 32)) * 0x9E3779B9) & mask;
+		int slot = skySlot(key, mask);
 		while (true) {
 			long k = keys[slot];
 			if (k == key) {
@@ -2790,7 +2790,7 @@ public final class TileBaker {
 			this.growSkyCache();
 			keys = this.skyKeys;
 			mask = this.skyMask;
-			slot = ((int) (key ^ (key >>> 32)) * 0x9E3779B9) & mask;
+			slot = skySlot(key, mask);
 			while (keys[slot] != 0L) {
 				slot = (slot + 1) & mask;
 			}
@@ -2799,6 +2799,16 @@ public final class TileBaker {
 		this.skyVals[slot] = sky;
 		this.skySize++;
 		return sky;
+	}
+
+	/**
+	 * Where a corner's key starts in a table of {@code mask + 1} slots: the top bits of its product
+	 * with the golden ratio, which every bit of the key moves. The low bits of a product only move
+	 * with the low bits of the key, which are y and a little of x, so corners that differ in z all
+	 * started in the same few slots and each lookup walked past the rest.
+	 */
+	private static int skySlot(long key, int mask) {
+		return (int) (key * 0x9E3779B97F4A7C15L >>> 40) & mask;
 	}
 
 	private void growSkyCache() {
@@ -2811,7 +2821,7 @@ public final class TileBaker {
 		for (int i = 0; i < oldKeys.length; i++) {
 			long k = oldKeys[i];
 			if (k != 0L) {
-				int s = ((int) (k ^ (k >>> 32)) * 0x9E3779B9) & newMask;
+				int s = skySlot(k, newMask);
 				while (newKeys[s] != 0L) {
 					s = (s + 1) & newMask;
 				}
