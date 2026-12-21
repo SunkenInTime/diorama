@@ -194,18 +194,13 @@ public final class GpuTileBaker {
 		};
 	}
 
-	/** The share of frame time background tiles may take right now; see {@link #BACKGROUND_SHARE}. */
-	private static double backgroundShare() {
-		return SavedChunkImport.playing() ? BACKGROUND_SHARE : SHARE;
-	}
-
 	/**
 	 * Whether this GPU's background budget gets through a tile about as soon as the tracer would.
 	 * On a slow GPU it doesn't: a tile that costs the frames too much takes its budget many seconds
 	 * to save up.
 	 */
 	public static boolean keepsUpInBackground() {
-		return cost() / backgroundShare() < TRACE_NANOS;
+		return cost() / BACKGROUND_SHARE < TRACE_NANOS;
 	}
 
 	/**
@@ -286,7 +281,8 @@ public final class GpuTileBaker {
 		if (lastFrame != 0) {
 			// Never more than a few bakes' worth saved up, so a long pause doesn't buy a burst.
 			budget = Math.min(budget + SHARE * (now - lastFrame), 3 * cost());
-			backgroundBudget = Math.min(backgroundBudget + backgroundShare() * (now - lastFrame), cost());
+			double backgroundShare = SavedChunkImport.playing() ? BACKGROUND_SHARE : SHARE;
+			backgroundBudget = Math.min(backgroundBudget + backgroundShare * (now - lastFrame), cost());
 		}
 		lastFrame = now;
 		boolean drew = false;
