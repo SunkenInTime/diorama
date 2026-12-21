@@ -141,7 +141,7 @@ public final class TileBaker {
 	/** Faces that aren't up read darker, the way Minecraft shades its own block sides. */
 	static final float SIDE = 0.82F;
 	/** Outlines on the floor under water fade with the water in front: a third left after this many blocks of it. */
-	private static final float OUTLINE_WATER_FADE = 6;
+	static final float OUTLINE_WATER_FADE = 6;
 	/** How much nearer a neighbouring pixel has to be, in blocks, before an outline is drawn. */
 	private static final float OUTLINE_DEPTH = 1.5F;
 	private static final float CAVE_OUTLINE_DEPTH = 3;
@@ -179,7 +179,7 @@ public final class TileBaker {
 	public static final int SHADOW_REACH_Y = (int) Math.ceil(SHADOW_DISTANCE * Math.sin(Math.toRadians(dev.diorama.MapStyle.MAX_SUN_ELEVATION))) + 1;
 
 	static final float[] SRGB_TO_LINEAR = new float[256];
-	private static final int[] LINEAR_TO_SRGB = new int[4096];
+	static final int[] LINEAR_TO_SRGB = new int[4096];
 
 	static {
 		for (int i = 0; i < 256; i++) {
@@ -193,8 +193,8 @@ public final class TileBaker {
 		}
 	}
 
-	private final TileKey key;
-	private final Looks looks;
+	final TileKey key;
+	final Looks looks;
 	final VoxelReader reader;
 	final boolean cave;
 	/** The sky view of a dimension with a roof: it starts under the roof and skips rock. */
@@ -226,7 +226,7 @@ public final class TileBaker {
 	/** Cave slice that may only show blocks the player has seen. */
 	final boolean fogOfWar;
 	/** What to record for the overlays, or null to record nothing. */
-	private final @Nullable Overlays overlays;
+	final @Nullable Overlays overlays;
 	private final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap slimeChunks = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
 	private int slimeLastCx = Integer.MIN_VALUE;
 	private int slimeLastCz = Integer.MIN_VALUE;
@@ -236,21 +236,21 @@ public final class TileBaker {
 	private int spawnCacheZ;
 	private int spawnCacheId;
 	private int spawnCacheBits;
-	private final ChunkSource source;
-	private final MapStyle style;
-	private final Lighting lighting;
+	final ChunkSource source;
+	final MapStyle style;
+	final Lighting lighting;
 	/** Three long, or four in a surface pass, where crafts also want the sun's share (see {@link Lighting#surface}). */
 	private float[] light = new float[3];
 	private final float[] unlit = new float[3];
 	// The camera angle when this bake started; a change mid-bake makes the result stale anyway.
-	private final double sin;
-	private final double cos;
-	private final double invSin;
-	private final double invCos;
+	final double sin;
+	final double cos;
+	final double invSin;
+	final double invCos;
 	// Direction toward the sun for this style.
-	private final double sunX;
-	private final double sunY;
-	private final double sunZ;
+	final double sunX;
+	final double sunY;
+	final double sunZ;
 	/**
 	 * In a dimension with a roof, the sky view and cave slices alike: light falls in from above as
 	 * if the rock over the first open space were lifted off, and the biome's fog thickens the lower
@@ -301,7 +301,7 @@ public final class TileBaker {
 	 */
 	private int groundZ = Integer.MIN_VALUE;
 	/** Each pixel's {@link #groundZ}, for {@link #reference(TileKey, ChunkSource, Looks, int[])}; null when not asked for. */
-	private int @Nullable [] groundOut;
+	int @Nullable [] groundOut;
 	/** Where across the block the ray landed, 0..1: east-west, and north-south on a top face. */
 	private double hitFx;
 	private double hitFz;
@@ -309,16 +309,16 @@ public final class TileBaker {
 	 * Camera depth of this tile's top-left ray start. Depths are kept relative to it so they stay
 	 * small enough for float precision anywhere in the world.
 	 */
-	private final double depthOrigin;
+	final double depthOrigin;
 
 	/** Four samples per pixel even when the Quality setting asks for one: see {@link #reference}. */
-	private boolean fourSamples;
+	boolean fourSamples;
 
 	/**
 	 * The saved tile's {@link TileSpots}, in the sky view only: where a ray meets a chunk the map
 	 * has no data for above where its saved ray stood, the cell was open then and counts as open.
 	 */
-	private int @Nullable [] savedSpots;
+	int @Nullable [] savedSpots;
 
 	/** Finds where rays land without lighting them, for {@link #surface}. */
 	private boolean surfaceOnly;
@@ -927,6 +927,18 @@ public final class TileBaker {
 		int @Nullable [] savedSpots,
 		@Nullable Overlays overlays
 	) {
+		return bake(key, source, looks, blocks, fogOfWar, saved, savedLight, savedSpots, overlays, false);
+	}
+
+	/**
+	 * Same, and when {@code wantSpots} is true for a full sky-view bake, also works out the tile's
+	 * {@link TileSpots} during the raster pass so callers don't have to pick them separately.
+	 */
+	public static TileImage bake(
+		TileKey key, ChunkSource source, Looks looks, @Nullable BitSet blocks, boolean fogOfWar, int @Nullable [] saved, byte @Nullable [] savedLight,
+		int @Nullable [] savedSpots,
+		@Nullable Overlays overlays, boolean wantSpots
+	) {
 		TileBaker baker = new TileBaker(key, source, looks, fogOfWar, overlays);
 		baker.useSavedSpots(savedSpots);
 		int size = Projection.TILE_PIXELS;
@@ -934,10 +946,11 @@ public final class TileBaker {
 			int[] pixels = new int[size * size];
 			byte[] info = overlays == null ? null : new byte[size * size];
 			byte[] pixelLight = baker.lit ? null : new byte[size * size];
-			baker.bakePixels(0, 0, size, size, pixels, info, null, pixelLight);
+			int[] rawSpots = baker.bakePixelsWithSpots(0, 0, size, size, pixels, info, null, pixelLight, wantSpots);
 			byte[] blockLight = pixelLight == null ? null : BlockLight.shrink(pixelLight, pixels, saved, savedLight, 0, 0, size);
 			merge(pixels, saved, 0, 0, size);
-			return TileImage.full(key, Mipmaps.build(pixels, size), coverage(pixels, size, size), info).withBlockLight(blockLight);
+			TileImage img = TileImage.full(key, Mipmaps.build(pixels, size), coverage(pixels, size, size), info).withBlockLight(blockLight);
+			return rawSpots != null ? img.withSpots(TileSpots.fromMesh(rawSpots, savedSpots)) : img;
 		}
 		int perRow = size / TileImage.BLOCK;
 		List<TileImage.Patch> patches = new ArrayList<>();
@@ -1035,8 +1048,21 @@ public final class TileBaker {
 	 * (all but a side's darkening), then how strongly an outline darkens it, 0 for none.
 	 */
 	private void bakePixels(int px0, int py0, int width, int height, int[] out, byte @Nullable [] info, float @Nullable [] linear, byte @Nullable [] blockLight) {
+		this.bakePixelsWithSpots(px0, py0, width, height, out, info, linear, blockLight, false);
+	}
+
+	private int @Nullable [] bakePixelsWithSpots(
+		int px0, int py0, int width, int height, int[] out, byte @Nullable [] info, float @Nullable [] linear, byte @Nullable [] blockLight, boolean wantSpots
+	) {
 		if (this.startY <= this.limitY) {
-			return;
+			return null;
+		}
+		if (!this.lit && linear == null && this.tall == null && !this.fourSamples && this.groundOut == null
+			&& this.key.lod() == 0
+			&& px0 == 0 && py0 == 0 && width == Projection.TILE_PIXELS && height == Projection.TILE_PIXELS
+			&& this.limitY >= Short.MIN_VALUE + 16 && this.rayTop <= Short.MAX_VALUE - 16
+			&& this.looks.kind[VoxelReader.AIR_ID] == BlockLooks.AIR) {
+			return CpuRasterBaker.bakeSky(this, px0, py0, width, height, out, info, blockLight, wantSpots);
 		}
 		// Outlines compare each pixel with its neighbours, so bake a one-pixel border around the area.
 		int border = this.style.outline() > 0 ? 1 : 0;
@@ -1140,7 +1166,7 @@ public final class TileBaker {
 			}
 		}
 		if (border == 0) {
-			return;
+			return null;
 		}
 		for (int y = 0; y < height; y++) {
 			for (int x = 0; x < width; x++) {
@@ -1159,6 +1185,7 @@ public final class TileBaker {
 				out[y * width + x] = pixel;
 			}
 		}
+		return null;
 	}
 
 	/**
@@ -1858,29 +1885,8 @@ public final class TileBaker {
 			bits |= Overlays.CHUNK_NORTH;
 		}
 		Long seed = this.overlays.slimeSeed();
-		if (seed != null) {
-			int cx = this.hitX >> 4;
-			int cz = this.hitZ >> 4;
-			boolean isSlime;
-			if (cx == this.slimeLastCx && cz == this.slimeLastCz) {
-				isSlime = this.slimeLast;
-			} else {
-				long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
-				byte cached = this.slimeChunks.get(key);
-				if (cached == 0) {
-					dev.diorama.Facing facing = Projection.facing();
-					isSlime = Overlays.slimeChunk(seed, facing.worldBlockX(cx, cz), facing.worldBlockZ(cx, cz));
-					this.slimeChunks.put(key, isSlime ? (byte) 2 : (byte) 1);
-				} else {
-					isSlime = cached == 2;
-				}
-				this.slimeLastCx = cx;
-				this.slimeLastCz = cz;
-				this.slimeLast = isSlime;
-			}
-			if (isSlime) {
-				bits |= Overlays.SLIME;
-			}
+		if (seed != null && this.isSlimeChunk(this.hitX >> 4, this.hitZ >> 4, seed)) {
+			bits |= Overlays.SLIME;
 		}
 		// A dot in the middle of each top face a monster could spawn on: a block it can stand on,
 		// two blocks of room above, and no block light, the rule for most monsters since 1.18.
@@ -1905,6 +1911,26 @@ public final class TileBaker {
 			bits |= this.spawnCacheBits;
 		}
 		return bits;
+	}
+
+	boolean isSlimeChunk(int cx, int cz, long seed) {
+		if (cx == this.slimeLastCx && cz == this.slimeLastCz) {
+			return this.slimeLast;
+		}
+		long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+		byte cached = this.slimeChunks.get(key);
+		boolean isSlime;
+		if (cached == 0) {
+			dev.diorama.Facing facing = Projection.facing();
+			isSlime = Overlays.slimeChunk(seed, facing.worldBlockX(cx, cz), facing.worldBlockZ(cx, cz));
+			this.slimeChunks.put(key, isSlime ? (byte) 2 : (byte) 1);
+		} else {
+			isSlime = cached == 2;
+		}
+		this.slimeLastCx = cx;
+		this.slimeLastCz = cz;
+		this.slimeLast = isSlime;
+		return isSlime;
 	}
 
 	/** True if the neighbour is a much nearer surface, so this pixel sits just behind an edge. */
@@ -3462,7 +3488,7 @@ public final class TileBaker {
 	 * Whether a ray from (ox, oy, oz) along (dx, dy, dz) meets the solid block in this cell: always
 	 * for a full cube, and for a smaller block only if it crosses one of its boxes.
 	 */
-	private boolean meetsShape(int cx, int cy, int cz, double ox, double oy, double oz, double dx, double dy, double dz, double ix, double iy, double iz) {
+	boolean meetsShape(int cx, int cy, int cz, double ox, double oy, double oz, double dx, double dy, double dz, double ix, double iy, double iz) {
 		int id = this.reader.state(cx, cy, cz);
 		int shape = id < 0 ? 0 : this.looks.shape[id];
 		if (shape == 0) {

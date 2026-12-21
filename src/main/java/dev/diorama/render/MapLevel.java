@@ -1338,7 +1338,7 @@ public final class MapLevel implements ChunkSource {
 				long start = System.nanoTime();
 				TileStore.Saved saved = saveTo == null ? null : saveTo.readSaved(key);
 				ChunkSource source = this.sourceFor(store);
-				TileImage image = TileBaker.bake(key, source, looks, blocks, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays);
+				TileImage image = TileBaker.bake(key, source, looks, blocks, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays, blocks == null && store != null);
 				long spots = System.nanoTime();
 				this.finished.add(this.withSpots(image, source, looks, fog, store).withGeneration(generation));
 				logBakeTime(System.nanoTime() - start, System.nanoTime() - spots, blocks == null);
@@ -1475,7 +1475,7 @@ public final class MapLevel implements ChunkSource {
 	 * read, so the right-click menu still works there once they're gone. Baker threads.
 	 */
 	private TileImage withSpots(TileImage image, ChunkSource source, BlockLooks looks, boolean fog, @Nullable TileStore store) {
-		if (store == null) {
+		if (store == null || image.spots() != null) {
 			return image;
 		}
 		return image.withSpots(TileSpots.pick(image, source, looks, fog, store.spots(image.key())));
@@ -2142,7 +2142,10 @@ public final class MapLevel implements ChunkSource {
 		try {
 			TileStore.Saved saved = store.readSaved(key);
 			TileImage image = this.drawFromSave(key, source, looks, saved);
-			image = image.withSpots(TileSpots.pick(image, source, looks, false, store.spots(key))).withGeneration(generation);
+			if (image.spots() == null) {
+				image = image.withSpots(TileSpots.pick(image, source, looks, false, store.spots(key)));
+			}
+			image = image.withGeneration(generation);
 			// Saved is what the map shows: live bakes reach the store as they're shown, and one
 			// finishing from here on has the tile drawn again (see tileFromSave).
 			boolean asSaved = saved != null && image.isFull() && Arrays.equals(image.mips()[0], saved.pixels())
@@ -2201,7 +2204,7 @@ public final class MapLevel implements ChunkSource {
 				dev.diorama.render.gpu.GpuBakeCheck.drawn(false);
 			}
 		}
-		return TileBaker.bake(key, source, looks, null, false, pixelsOf(saved), lightOf(saved), spotsOf(saved), null);
+		return TileBaker.bake(key, source, looks, null, false, pixelsOf(saved), lightOf(saved), spotsOf(saved), null, true);
 	}
 
 	private static int @Nullable [] pixelsOf(TileStore.@Nullable Saved saved) {
