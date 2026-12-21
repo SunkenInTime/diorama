@@ -1,6 +1,5 @@
 package dev.diorama.render;
 
-import com.google.common.collect.Iterables;
 import dev.diorama.Diorama;
 import dev.diorama.MapSession;
 import dev.diorama.Projection;
@@ -174,6 +173,8 @@ public final class Radar {
 		return (team == null || team != self.getTeam()) && !TrackedPlayers.tracks(entity);
 	}
 
+	private static final Comparator<Blip> BY_KIND = Comparator.comparingInt(b -> b.kind().ordinal());
+
 	/** Everything the radar can show inside the view, players last. */
 	public static List<Blip> collect(MapViewport.View view, float partialTick, boolean fullscreen) {
 		Minecraft mc = Minecraft.getInstance();
@@ -192,7 +193,17 @@ public final class Radar {
 		// opening the map. Mobs start at Player list and players at Fullscreen map, which names them on Tab
 		// too; a category set to Never isn't named (#515).
 		boolean listing = !fullscreen && mc.options.keyPlayerList.isDown();
-		for (Entity entity : Iterables.concat(level.entitiesForRendering(), TrackedPlayers.unloaded(level))) {
+		collectFrom(level.entitiesForRendering(), view, partialTick, fullscreen, self, viewer, selfY, settings, margin, listing, blips);
+		collectFrom(TrackedPlayers.unloaded(level), view, partialTick, fullscreen, self, viewer, selfY, settings, margin, listing, blips);
+		if (blips.size() > 1) {
+			blips.sort(BY_KIND);
+		}
+		return blips;
+	}
+
+	private static void collectFrom(Iterable<? extends Entity> entities, MapViewport.View view, float partialTick, boolean fullscreen,
+		LocalPlayer self, Entity viewer, double selfY, Settings settings, float margin, boolean listing, List<Blip> blips) {
+		for (Entity entity : entities) {
 			// The one the map follows is the arrow in its middle.
 			if (entity == self || entity == viewer || !entity.isAlive() || hidden(entity, self)) {
 				continue;
@@ -223,8 +234,6 @@ public final class Radar {
 			boolean named = category.hasNames() && category.names().shows(fullscreen, listing);
 			blips.add(new Blip(entity, kind, x, y, pos.y - selfY, size(kind, percent / 100.0F, view.zoom(), fullscreen), named));
 		}
-		blips.sort(Comparator.comparingInt(b -> b.kind().ordinal()));
-		return blips;
 	}
 
 	private static float size(Kind kind, float scale, double zoom, boolean fullscreen) {
@@ -243,6 +252,10 @@ public final class Radar {
 	 * hide one. Mobs draw batched, since a farm can put hundreds on screen.
 	 */
 	public static void draw(GuiGraphicsExtractor graphics, MapViewport.View view, List<Blip> blips, boolean fullscreen, boolean players) {
+		// They're sorted with the players last, so the ends say whether this pass has anything to draw.
+		if (blips.isEmpty() || (players ? blips.get(blips.size() - 1).kind() != Kind.PLAYER : blips.get(0).kind() == Kind.PLAYER)) {
+			return;
+		}
 		graphics.enableScissor(view.x(), view.y(), view.x() + view.width(), view.y() + view.height());
 		IconBatch icons = players ? IconBatch.direct(graphics) : IconBatch.batched(graphics);
 		Settings settings = Settings.get();

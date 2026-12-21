@@ -101,6 +101,22 @@ public final class MinimapHud implements HudElement {
 	private boolean showing;
 	/** When the minimap started holding the old slice, or -1 when it isn't. */
 	private long holdStart = -1;
+	/** The waypoints within the distance limit, made again in place each frame the limit is on. */
+	private final List<Waypoint> nearWaypoints = new ArrayList<>();
+	/** The last {@link #infoLines}, kept while the block stood on, the clock's minute, the darkness, the level, the language and the settings stay the same. */
+	private final List<InfoLine> cachedInfo = new ArrayList<>(3);
+	private boolean infoCacheValid;
+	private int infoX;
+	private int infoY;
+	private int infoZ;
+	private java.lang.ref.WeakReference<Object> infoLevel = new java.lang.ref.WeakReference<>(null);
+	private boolean infoCoords;
+	private boolean infoBiome;
+	private boolean infoChunkLoaded;
+	private Settings.@Nullable GameTime infoTimeFormat;
+	private long infoClockMinute;
+	private boolean infoDark;
+	private @Nullable Object infoLanguage;
 
 	@Override
 	//? if >=26.4 && fabric {
@@ -309,7 +325,17 @@ public final class MinimapHud implements HudElement {
 		}
 		WaypointStore store = WaypointStore.get();
 		if (store != null && settings.waypointsOnMap) {
-			List<Waypoint> near = store.shownIn(mc.level.dimension().identifier().toString()).stream().filter(w -> WaypointStore.isNear(w, viewer)).toList();
+			List<Waypoint> near = store.shownIn(mc.level.dimension().identifier().toString());
+			if (settings.waypointDistance > 0) {
+				// Only with a distance limit set is any waypoint left out (see WaypointStore.isNear).
+				this.nearWaypoints.clear();
+				for (Waypoint waypoint : near) {
+					if (WaypointStore.isNear(waypoint, viewer)) {
+						this.nearWaypoints.add(waypoint);
+					}
+				}
+				near = this.nearWaypoints;
+			}
 			WaypointOverlay.draw(graphics, view, WaypointOverlay.layout(view, near, false), false, null);
 		}
 		Radar.draw(graphics, view, blips, false, true);
@@ -510,25 +536,69 @@ public final class MinimapHud implements HudElement {
 	}
 
 	private List<InfoLine> infoLines(Settings settings, Entity viewer, Minecraft mc) {
-		List<InfoLine> lines = new ArrayList<>();
+		boolean showCoords = settings.coordinates;
+		boolean showBiome = settings.biome;
+		Settings.GameTime timeFormat = settings.gameTime;
+		if (!showCoords && !showBiome && timeFormat == Settings.GameTime.OFF) {
+			this.cachedInfo.clear();
+			this.infoCacheValid = false;
+			return this.cachedInfo;
+		}
 		BlockPos pos = viewer.blockPosition();
-		if (settings.coordinates) {
-			lines.add(new InfoLine(pos.getX() + ", " + pos.getY() + ", " + pos.getZ(), INFO_COLOR));
-		}
-		if (settings.biome) {
-			mc.level.getBiome(pos).unwrapKey().ifPresent(key ->
-				lines.add(new InfoLine(Component.translatable(key.identifier().toLanguageKey("biome")).getString(), INFO_COLOR)));
-		}
-		if (settings.gameTime != Settings.GameTime.OFF) {
+		int x = pos.getX();
+		int y = pos.getY();
+		int z = pos.getZ();
+		long clockMinute = 0;
+		boolean dark = false;
+		long clockTicks = 0;
+		if (timeFormat != Settings.GameTime.OFF) {
 			//? if <1.21.2 {
 			/*// Until 1.21.2 the client worked this out only when a level loaded.
 			mc.level.updateSkyBrightness();
 			*///?}
+			clockTicks = mc.level.getOverworldClockTime();
+			long sinceMidnight = clockTicks + 6000;
+			long day = Math.floorDiv(sinceMidnight, 24000);
+			int inDay = Math.floorMod(sinceMidnight, 24000);
+			clockMinute = day * 1440L + (inDay / 1000) * 60L + (inDay % 1000 * 60 / 1000);
+			dark = mc.level.isDarkOutside();
+		}
+		boolean chunkLoaded = !showBiome || mc.level.hasChunk(x >> 4, z >> 4);
+		Object language = net.minecraft.locale.Language.getInstance();
+		if (this.infoCacheValid && this.infoX == x && this.infoY == y && this.infoZ == z
+			&& this.infoLevel.get() == mc.level && this.infoCoords == showCoords && this.infoBiome == showBiome
+			&& this.infoChunkLoaded == chunkLoaded && this.infoTimeFormat == timeFormat
+			&& this.infoClockMinute == clockMinute && this.infoDark == dark && this.infoLanguage == language) {
+			return this.cachedInfo;
+		}
+		this.cachedInfo.clear();
+		if (showCoords) {
+			this.cachedInfo.add(new InfoLine(x + ", " + y + ", " + z, INFO_COLOR));
+		}
+		if (showBiome) {
+			mc.level.getBiome(pos).unwrapKey().ifPresent(key ->
+				this.cachedInfo.add(new InfoLine(Component.translatable(key.identifier().toLanguageKey("biome")).getString(), INFO_COLOR)));
+		}
+		if (timeFormat != Settings.GameTime.OFF) {
 			// The Overworld's clock in every dimension, as Xaero's Minimap reads it: the Nether and
 			// the End have no day of their own, and this is when the player's bed would work.
-			lines.add(new InfoLine(gameTime(settings.gameTime, mc.level.getOverworldClockTime()), mc.level.isDarkOutside() ? BED_TIME_COLOR : INFO_COLOR));
+			this.cachedInfo.add(new InfoLine(gameTime(timeFormat, clockTicks), dark ? BED_TIME_COLOR : INFO_COLOR));
 		}
-		return lines;
+		this.infoX = x;
+		this.infoY = y;
+		this.infoZ = z;
+		if (this.infoLevel.get() != mc.level) {
+			this.infoLevel = new java.lang.ref.WeakReference<>(mc.level);
+		}
+		this.infoCoords = showCoords;
+		this.infoBiome = showBiome;
+		this.infoChunkLoaded = chunkLoaded;
+		this.infoTimeFormat = timeFormat;
+		this.infoClockMinute = clockMinute;
+		this.infoDark = dark;
+		this.infoLanguage = language;
+		this.infoCacheValid = true;
+		return this.cachedInfo;
 	}
 
 	/**

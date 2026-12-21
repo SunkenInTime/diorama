@@ -28,7 +28,6 @@ import java.util.regex.Pattern;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
@@ -141,7 +140,7 @@ final class ServerSave implements ChunkSave {
 		if (tag == null) {
 			return null;
 		}
-		if (NbtUtils.getDataVersion(tag, -1) < ChunkTags.dataVersion()) {
+		if (ChunkTags.fromOlderVersion(tag)) {
 			try {
 				tag = ((ChunkMapInvoker) this.level.getChunkSource().chunkMap).diorama$upgrade(tag);
 			} catch (RuntimeException e) {

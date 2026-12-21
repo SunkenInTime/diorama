@@ -7,6 +7,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.util.Mth;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.Level;
@@ -299,6 +300,18 @@ public final class ChunkTags {
 	private static @Nullable DataLayer light(CompoundTag section, String name) {
 		byte[] bytes = Nbt.bytes(section, name);
 		return bytes == null || bytes.length != DataLayer.SIZE ? null : new DataLayer(bytes);
+	}
+
+	/**
+	 * Whether an older version saved this chunk, so it goes through the game's upgrader before it's
+	 * read. One at this version must not: the upgrader has nothing to do for it, and on 1.20.1 it
+	 * still writes its context into the tag and takes it out again. A chunk the server has yet to
+	 * write is read there as the very tag waiting to be written, so that change lands under the
+	 * storage thread as it writes the tag, which fails halfway and leaves the chunk cut short in its
+	 * region file. A chunk from an older version always comes from the file: its tag is the read's own.
+	 */
+	public static boolean fromOlderVersion(CompoundTag tag) {
+		return NbtUtils.getDataVersion(tag, -1) < dataVersion();
 	}
 
 	/** This version's chunk data version: older chunks need upgrading before their fields mean what they say. */

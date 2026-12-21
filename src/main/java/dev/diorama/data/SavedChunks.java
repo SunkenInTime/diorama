@@ -32,7 +32,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.visitors.CollectFields;
@@ -69,7 +68,9 @@ import org.jspecify.annotations.Nullable;
  * game's own codecs, rather than the game's chunk loader: that one builds a whole chunk and, before
  * 1.21.2, starts on its light and points of interest as it goes.
  *
- * <p>All reads block, so call them off the render thread, and from one thread at a time.
+ * <p>All reads block, so call them off the render thread. Concurrent reads from the fill's worker
+ * threads are safe: cache and height tables take short locks, and the tags read are parsed in
+ * parallel. The reads themselves still take turns, on the server's one storage thread.
  */
 public final class SavedChunks implements ChunkSave {
 	private static final Pattern REGION_FILE = Pattern.compile("r\\.(-?\\d{1,8})\\.(-?\\d{1,8})\\.mca");
@@ -102,8 +103,12 @@ public final class SavedChunks implements ChunkSave {
 			return this.size() > CACHED_CHUNKS;
 		}
 	};
+	/** Incremented on {@link #clear} so in-flight loads don't repopulate stale entries. Guarded by {@link #cache}. */
+	private int cacheEpoch;
 	/** Each chunk's highest block by {@link #regionKey}, indexed {@code (z << 5) | x}; see {@link #top}. */
 	private final Map<Long, short[]> tops = new HashMap<>();
+	/** One chunk from an older version through vanilla's tag upgrader at a time; see {@link #load}. */
+	private final Object upgradeLock = new Object();
 	/** Set when the map stops reading: reads waiting on a server that's shutting down give up. */
 	private volatile boolean closed;
 
@@ -300,11 +305,14 @@ public final class SavedChunks implements ChunkSave {
 	public ChunkTags.@Nullable Summary summary(int chunkX, int chunkZ) {
 		ChunkTags.Summary summary = this.summarize(chunkX, chunkZ);
 		short top = summary == null || !summary.finished() || summary.maxY() <= this.level.getMinY() ? NONE : (short) summary.maxY();
-		this.tops.computeIfAbsent(regionKey(chunkX >> 5, chunkZ >> 5), k -> {
-			short[] tops = new short[1024];
-			java.util.Arrays.fill(tops, UNKNOWN);
-			return tops;
-		})[((chunkZ & 31) << 5) | (chunkX & 31)] = top;
+		long region = regionKey(chunkX >> 5, chunkZ >> 5);
+		synchronized (this.tops) {
+			this.tops.computeIfAbsent(region, k -> {
+				short[] tops = new short[1024];
+				java.util.Arrays.fill(tops, UNKNOWN);
+				return tops;
+			})[((chunkZ & 31) << 5) | (chunkX & 31)] = top;
+		}
 		return summary;
 	}
 
@@ -315,11 +323,16 @@ public final class SavedChunks implements ChunkSave {
 	 */
 	@Override
 	public int top(int chunkX, int chunkZ) {
-		short[] tops = this.tops.get(regionKey(chunkX >> 5, chunkZ >> 5));
-		short top = tops == null ? UNKNOWN : tops[((chunkZ & 31) << 5) | (chunkX & 31)];
+		long region = regionKey(chunkX >> 5, chunkZ >> 5);
+		int index = ((chunkZ & 31) << 5) | (chunkX & 31);
+		short top;
+		synchronized (this.tops) {
+			short[] tops = this.tops.get(region);
+			top = tops == null ? UNKNOWN : tops[index];
+		}
 		if (top == UNKNOWN) {
-			this.summary(chunkX, chunkZ);
-			top = this.tops.get(regionKey(chunkX >> 5, chunkZ >> 5))[((chunkZ & 31) << 5) | (chunkX & 31)];
+			ChunkTags.Summary summary = this.summary(chunkX, chunkZ);
+			top = summary == null || !summary.finished() || summary.maxY() <= this.level.getMinY() ? NONE : (short) summary.maxY();
 		}
 		return top == NONE ? Integer.MIN_VALUE : top;
 	}
@@ -343,7 +356,7 @@ public final class SavedChunks implements ChunkSave {
 		if (!(fields.getResult() instanceof CompoundTag tag) || tag.isEmpty()) {
 			return null;
 		}
-		if (NbtUtils.getDataVersion(tag, -1) < ChunkTags.dataVersion()) {
+		if (ChunkTags.fromOlderVersion(tag)) {
 			// Saved by an older version: its fields only mean what they say once it's upgraded.
 			SavedChunk chunk = this.read(chunkX, chunkZ);
 			return chunk == null ? null : chunk.finished() ? ChunkTags.summaryOf(chunk.surface(), chunk.solid()) : ChunkTags.Summary.UNFINISHED;
@@ -360,12 +373,20 @@ public final class SavedChunks implements ChunkSave {
 	@Override
 	public @Nullable SavedChunk read(int chunkX, int chunkZ) {
 		long key = ChunkSnapshot.key(chunkX, chunkZ);
-		if (this.cache.containsKey(key)) {
-			return this.cache.get(key);
+		int startEpoch;
+		synchronized (this.cache) {
+			if (this.cache.containsKey(key)) {
+				return this.cache.get(key);
+			}
+			startEpoch = this.cacheEpoch;
 		}
 		SavedChunk chunk = this.load(chunkX, chunkZ);
 		if (!this.closed) {
-			this.cache.put(key, chunk);
+			synchronized (this.cache) {
+				if (this.cacheEpoch == startEpoch) {
+					this.cache.put(key, chunk);
+				}
+			}
 		}
 		return chunk;
 	}
@@ -373,13 +394,18 @@ public final class SavedChunks implements ChunkSave {
 	/** Forgets the region's chunk tops: its file changed. */
 	@Override
 	public void forgetTops(long region) {
-		this.tops.remove(region);
+		synchronized (this.tops) {
+			this.tops.remove(region);
+		}
 	}
 
 	/** Lets go of every chunk kept. */
 	@Override
 	public void clear() {
-		this.cache.clear();
+		synchronized (this.cache) {
+			this.cacheEpoch++;
+			this.cache.clear();
+		}
 	}
 
 	/** Whether the game's server is falling behind, so it needs the disk and the processor more than the map does. */
@@ -404,7 +430,14 @@ public final class SavedChunks implements ChunkSave {
 			if (tag == null) {
 				return null;
 			}
-			return this.tags.read(chunkX, chunkZ, ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag));
+			// Only a chunk from an older version: on 1.20.1 this tag can be the one waiting to be written,
+			// shared with every other read of it, which the upgrader mustn't touch.
+			if (ChunkTags.fromOlderVersion(tag)) {
+				synchronized (this.upgradeLock) {
+					tag = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+				}
+			}
+			return this.tags.read(chunkX, chunkZ, tag);
 		} catch (ChunkSave.Late e) {
 			throw e;
 		} catch (RuntimeException e) {

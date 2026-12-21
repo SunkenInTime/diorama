@@ -19,6 +19,11 @@ public final class SavedChunkSource implements ChunkSource {
 
 	private final ChunkSource live;
 	private final ChunkSave save;
+	/** Guard for non-thread-safe {@link ChunkSave} implementations; {@link SavedChunks} handles its own locking. */
+	private final Object saveLock = new Object();
+	private final boolean concurrentSave;
+	/** Incremented on {@link #allow} and {@link #clear} so in-flight loads don't repopulate stale entries. */
+	private int epoch;
 	/** Says which saved chunks a bake may see, given a chunk's x and z and its top. */
 	private volatile Allowed allowed = (chunkX, chunkZ, top) -> true;
 
@@ -53,6 +58,7 @@ public final class SavedChunkSource implements ChunkSource {
 	private SavedChunkSource(ChunkSource live, ChunkSave save, @Nullable Consumer<List<Portals.Spot>> portals, int blendRadius) {
 		this.live = live;
 		this.save = save;
+		this.concurrentSave = save instanceof SavedChunks;
 		this.portals = portals;
 		this.blendRadius = blendRadius;
 	}
@@ -64,23 +70,50 @@ public final class SavedChunkSource implements ChunkSource {
 	}
 
 	/** Limits what bakes see from here on, and forgets what they saw. */
-	public synchronized void allow(Allowed allowed) {
-		this.allowed = allowed;
-		this.snapshots.clear();
+	public void allow(Allowed allowed) {
+		synchronized (this.snapshots) {
+			this.allowed = allowed;
+			this.epoch++;
+			this.snapshots.clear();
+		}
 	}
 
-	private synchronized @Nullable ChunkSnapshot saved(int chunkX, int chunkZ) {
-		long key = ChunkSnapshot.key(chunkX, chunkZ);
-		if (this.snapshots.containsKey(key)) {
-			return this.snapshots.get(key);
+	private @Nullable SavedChunk readFromSave(int chunkX, int chunkZ) {
+		if (this.concurrentSave) {
+			return this.save.read(chunkX, chunkZ);
 		}
-		SavedChunk chunk = this.save.read(chunkX, chunkZ);
+		synchronized (this.saveLock) {
+			return this.save.read(chunkX, chunkZ);
+		}
+	}
+
+	private int topFromSave(int chunkX, int chunkZ) {
+		if (this.concurrentSave) {
+			return this.save.top(chunkX, chunkZ);
+		}
+		synchronized (this.saveLock) {
+			return this.save.top(chunkX, chunkZ);
+		}
+	}
+
+	private @Nullable ChunkSnapshot saved(int chunkX, int chunkZ) {
+		long key = ChunkSnapshot.key(chunkX, chunkZ);
+		int startEpoch;
+		Allowed allowedNow;
+		synchronized (this.snapshots) {
+			if (this.snapshots.containsKey(key)) {
+				return this.snapshots.get(key);
+			}
+			startEpoch = this.epoch;
+			allowedNow = this.allowed;
+		}
+		SavedChunk chunk = this.readFromSave(chunkX, chunkZ);
 		ChunkSnapshot snapshot = null;
-		if (chunk != null && chunk.finished() && this.allowed.test(chunkX, chunkZ, this.save.top(chunkX, chunkZ))) {
+		if (chunk != null && chunk.finished() && allowedNow.test(chunkX, chunkZ, this.topFromSave(chunkX, chunkZ))) {
 			SavedChunk[] around = new SavedChunk[9];
 			for (int dx = -1; dx <= 1; dx++) {
 				for (int dz = -1; dz <= 1; dz++) {
-					around[(dx + 1) * 3 + dz + 1] = dx == 0 && dz == 0 ? chunk : this.save.read(chunkX + dx, chunkZ + dz);
+					around[(dx + 1) * 3 + dz + 1] = dx == 0 && dz == 0 ? chunk : this.readFromSave(chunkX + dx, chunkZ + dz);
 				}
 			}
 			snapshot = this.blendRadius < 0 ? ChunkSnapshot.fromSave(chunk, around, this.save.level())
@@ -92,7 +125,11 @@ public final class SavedChunkSource implements ChunkSource {
 				}
 			}
 		}
-		this.snapshots.put(key, snapshot);
+		synchronized (this.snapshots) {
+			if (this.epoch == startEpoch) {
+				this.snapshots.put(key, snapshot);
+			}
+		}
 		return snapshot;
 	}
 
@@ -102,10 +139,7 @@ public final class SavedChunkSource implements ChunkSource {
 		if (live != null) {
 			return live.topBelow(ceiling);
 		}
-		int top;
-		synchronized (this) {
-			top = this.save.top(chunkX, chunkZ);
-		}
+		int top = this.topFromSave(chunkX, chunkZ);
 		if (top == Integer.MIN_VALUE || top < ceiling) {
 			return top == Integer.MIN_VALUE ? top : top + 1;
 		}
@@ -115,14 +149,31 @@ public final class SavedChunkSource implements ChunkSource {
 	}
 
 	/** Forgets how tall a region's chunks are: its file changed. */
-	public synchronized void forgetTops(long region) {
-		this.save.forgetTops(region);
+	public void forgetTops(long region) {
+		if (this.concurrentSave) {
+			this.save.forgetTops(region);
+		} else {
+			synchronized (this.saveLock) {
+				this.save.forgetTops(region);
+			}
+		}
 	}
 
 	/** Lets go of everything read: the save may have moved on, and between jobs it's only memory. */
-	public synchronized void clear() {
-		this.snapshots.clear();
-		this.save.clear();
+	public void clear() {
+		// Clear the backing save first so any thread reading a pre-clear chunk holds an older epoch
+		// and won't populate this.snapshots after the bump below.
+		if (this.concurrentSave) {
+			this.save.clear();
+		} else {
+			synchronized (this.saveLock) {
+				this.save.clear();
+			}
+		}
+		synchronized (this.snapshots) {
+			this.epoch++;
+			this.snapshots.clear();
+		}
 	}
 
 	@Override

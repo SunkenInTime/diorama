@@ -156,7 +156,9 @@ public final class SavedBiomes {
 			if (tag == null) {
 				return null;
 			}
-			tag = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+			if (ChunkTags.fromOlderVersion(tag)) {
+				tag = ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+			}
 			// A chunk the world has only begun has no biomes of its own yet: it's asked for again later, like one the save lacks.
 			if (!ChunkTags.hasBiomes(tag)) {
 				return null;

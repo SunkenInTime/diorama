@@ -407,7 +407,9 @@ final class ImageExportTest {
 		if (spread / count < 6) {
 			throw new AssertionError(areaFile.getFileName() + " is one flat colour beside the player: no cave in it?");
 		}
-		if (difference / count > 14) {
+		// Mapped ground has no fog over it, on the map or in the image: with a haze left in the image
+		// alone this was 6/255 (#578).
+		if (difference / count > 2) {
 			throw new AssertionError(areaFile.getFileName() + " isn't the cave slice on the map: off by " + difference / count + "/255 a channel on average");
 		}
 
@@ -665,7 +667,8 @@ final class ImageExportTest {
 
 	/**
 	 * Around the player, the image shows the saved tiles: their pixels, found here from the map
-	 * coordinates alone, match the image's. The fog leaves only a faint veil over mapped ground.
+	 * coordinates alone, are the image's. The fog leaves nothing over mapped ground, as on the map
+	 * (#578).
 	 */
 	private static void matchesTiles(ClientGameTestContext context, Path file, ImageExport.Area area) {
 		BufferedImage image = read(file);
@@ -701,7 +704,7 @@ final class ImageExportTest {
 		if (diff[1] < 20) {
 			throw new AssertionError(file.getFileName() + ": only " + diff[1] + " mapped pixels around the player to compare");
 		}
-		if (diff[0] > 16) {
+		if (diff[0] > 0) {
 			throw new AssertionError(file.getFileName() + " doesn't show the saved map around the player: off by up to " + diff[0] + "/255");
 		}
 	}

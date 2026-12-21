@@ -32,15 +32,15 @@ public final class VoxelReader {
 	 */
 	private static final Section BY_BLOCK = new Section(-1, null, null, null, null);
 	/** The solid mask of a section with nothing solid in it. Shared and never written. */
-	private static final long[] NOTHING_SOLID = new long[64];
+	static final long[] NOTHING_SOLID = new long[64];
 	/**
 	 * The solid mask of a section of a single block that isn't solid. Shared and never written; not
 	 * {@link #NOTHING_SOLID}, which {@link #nothingSolid} tells apart, so the GPU's table holds these
 	 * sections as it always has.
 	 */
-	private static final long[] NONE_OF_ONE = new long[64];
+	static final long[] NONE_OF_ONE = new long[64];
 	/** Every bit set: a section of a single solid block. Shared and never written. */
-	private static final long[] ALL_SOLID = new long[64];
+	static final long[] ALL_SOLID = new long[64];
 
 	static {
 		Arrays.fill(ALL_SOLID, -1L);
@@ -73,11 +73,12 @@ public final class VoxelReader {
 	private final int[] tableZ = new int[1 << (2 * TABLE_BITS)];
 	private final @Nullable Decoded[] tableChunk = new Decoded[1 << (2 * TABLE_BITS)];
 	// The section the last block lookup landed in, in section coordinates, and its ids: null when
-	// its chunk is missing.
+	// its chunk is missing or the section is uniform (in which case sectionSingle holds the id, or UNKNOWN).
 	private int sectionX = Integer.MIN_VALUE;
 	private int sectionY = Integer.MIN_VALUE;
 	private int sectionZ = Integer.MIN_VALUE;
 	private int @Nullable [] sectionIds;
+	private int sectionSingle = UNKNOWN;
 	// The same for the last solid lookup, with its own section: shadow and sky rays interleave
 	// with camera rays. The mask is null when the chunk is missing.
 	private int solidX = Integer.MIN_VALUE;
@@ -123,7 +124,7 @@ public final class VoxelReader {
 			this.enterSection(sx, sy, sz);
 		}
 		int[] ids = this.sectionIds;
-		return ids == null ? UNKNOWN : ids[((y & 15) << 8) | ((z & 15) << 4) | (x & 15)];
+		return ids == null ? this.sectionSingle : ids[((y & 15) << 8) | ((z & 15) << 4) | (x & 15)];
 	}
 
 	private void enterSection(int sx, int sy, int sz) {
@@ -133,8 +134,28 @@ public final class VoxelReader {
 				this.missing.add(ChunkSnapshot.key(sx, sz));
 			}
 			this.sectionIds = null;
+			this.sectionSingle = UNKNOWN;
 		} else {
-			this.sectionIds = chunk.ids(sy - chunk.snapshot.minSectionY, this.unpacked);
+			int idx = sy - chunk.minSectionY;
+			if (idx < 0 || idx >= chunk.sectionCount) {
+				this.sectionIds = null;
+				this.sectionSingle = AIR_ID;
+			} else {
+				int[] ids = chunk.ids[idx];
+				if (ids != null) {
+					this.sectionIds = ids;
+					this.sectionSingle = -1;
+				} else {
+					Section sec = chunk.section(idx);
+					if (sec.single >= 0) {
+						this.sectionIds = null;
+						this.sectionSingle = sec.single;
+					} else {
+						this.sectionIds = chunk.ids(idx, this.unpacked);
+						this.sectionSingle = -1;
+					}
+				}
+			}
 		}
 		this.sectionX = sx;
 		this.sectionY = sy;
@@ -186,8 +207,28 @@ public final class VoxelReader {
 	 */
 	int lid(int x, int z, int startY, int limitY) {
 		int y = startY - 1;
-		while (y >= limitY && (this.solid(x, y, z) > 0 || y + 1 < startY && this.pocket(x, y, z))) {
-			y--;
+		if (y < limitY) {
+			return y + 1;
+		}
+		int cur = this.solid(x, y, z);
+		int prev = 0;
+		while (y >= limitY) {
+			if (cur > 0) {
+				prev = cur;
+				y--;
+				cur = y >= limitY ? this.solid(x, y, z) : 0;
+			} else if (y + 1 < startY && prev > 0) {
+				int below = this.solid(x, y - 1, z);
+				if (below > 0) {
+					prev = cur;
+					y--;
+					cur = below;
+				} else {
+					break;
+				}
+			} else {
+				break;
+			}
 		}
 		return y + 1;
 	}
@@ -397,40 +438,34 @@ public final class VoxelReader {
 		if (chunk == null || chunk.shared == null) {
 			return null;
 		}
-		int[] open = chunk.shared.openFrom;
-		if (open == null) {
-			open = new int[256];
-			java.util.Arrays.fill(open, Integer.MIN_VALUE);
-			int left = 256;
-			byte[] kinds = this.kinds;
-			for (int index = chunk.sections.length - 1; index >= 0 && left > 0; index--) {
-				Section section = chunk.section(index);
-				if (section == AIR_SECTION) {
-					continue;
-				}
-				int y0 = (chunk.snapshot.minSectionY + index) << 4;
-				int[] ids = chunk.ids(index, this.unpacked);
-				for (int column = 0; column < 256; column++) {
-					if (open[column] != Integer.MIN_VALUE) {
-						continue;
-					}
-					for (int y = 15; y >= 0; y--) {
-						if (kinds[ids[(y << 8) | column]] != Looks.AIR) {
-							open[column] = y0 + y + 1;
-							left--;
-							break;
-						}
-					}
-				}
-			}
-			for (int column = 0; column < 256; column++) {
-				if (open[column] == Integer.MIN_VALUE) {
-					open[column] = this.minY;
-				}
-			}
-			chunk.shared.openFrom = open;
+		return chunk.openFrom(this.kinds, this.unpacked, this.minY);
+	}
+
+	int[] stripOpenFrom(Decoded chunk) {
+		int[] s = chunk.stripOpenFrom;
+		return s != null ? s : chunk.stripOpenFrom(this.kinds, this.unpacked, this.minY);
+	}
+
+	/** Returns the section's 4096-entry id array, or null when the section is uniform (read {@link #lastSingleId}). */
+	int lastSingleId;
+
+	int @Nullable [] sectionIdsOrSingle(Decoded chunk, int sectionIndex) {
+		if (sectionIndex < 0 || sectionIndex >= chunk.sectionCount) {
+			this.lastSingleId = AIR_ID;
+			return null;
 		}
-		return open;
+		int[] ids = chunk.ids[sectionIndex];
+		if (ids != null) {
+			this.lastSingleId = -1;
+			return ids;
+		}
+		Section sec = chunk.section(sectionIndex);
+		if (sec.single >= 0) {
+			this.lastSingleId = sec.single;
+			return null;
+		}
+		this.lastSingleId = -1;
+		return chunk.ids(sectionIndex, this.unpacked);
 	}
 
 	/** The {@link ChunkSnapshot#blocksToken} of a chunk as this job reads it, {@link ChunkBakeData#MISSING} where it has none. */
@@ -522,6 +557,10 @@ public final class VoxelReader {
 		if (this.tableX[slot] == chunkX && this.tableZ[slot] == chunkZ) {
 			return this.tableChunk[slot];
 		}
+		return this.chunkSlow(chunkX, chunkZ, slot);
+	}
+
+	private @Nullable Decoded chunkSlow(int chunkX, int chunkZ, int slot) {
 		long key = ChunkSnapshot.key(chunkX, chunkZ);
 		Decoded decoded = this.cache.get(key);
 		if (decoded == null && !this.cache.containsKey(key)) {
@@ -560,8 +599,72 @@ public final class VoxelReader {
 		}
 	}
 
-	private static final class Decoded {
+	/** Chunk handle for tight ray loops in {@link TileBaker}. Null when the chunk is missing. */
+	@Nullable Decoded rayChunk(int chunkX, int chunkZ) {
+		int slot = ((chunkX & TABLE_MASK) << TABLE_BITS) | (chunkZ & TABLE_MASK);
+		if (this.tableX[slot] == chunkX && this.tableZ[slot] == chunkZ) {
+			return this.tableChunk[slot];
+		}
+		return this.chunkSlow(chunkX, chunkZ, slot);
+	}
+
+	/**
+	 * Returns whether {@code (chunkX, chunkZ)} is already known to this reader (present or missing).
+	 * When known, stores the chunk (or null if missing) in {@link #peekedChunk}.
+	 */
+	@Nullable Decoded peekedChunk;
+
+	boolean tryPeek(int chunkX, int chunkZ) {
+		int slot = ((chunkX & TABLE_MASK) << TABLE_BITS) | (chunkZ & TABLE_MASK);
+		if (this.tableX[slot] == chunkX && this.tableZ[slot] == chunkZ) {
+			this.peekedChunk = this.tableChunk[slot];
+			return true;
+		}
+		return this.tryPeekSlow(chunkX, chunkZ);
+	}
+
+	private boolean tryPeekSlow(int chunkX, int chunkZ) {
+		long key = ChunkSnapshot.key(chunkX, chunkZ);
+		if (!this.cache.containsKey(key)) {
+			return false;
+		}
+		this.peekedChunk = this.cache.get(key);
+		return true;
+	}
+
+	long[] solidMask(Decoded chunk, int sectionIndex) {
+		long[] mask = chunk.solid[sectionIndex];
+		return mask != null ? mask : chunk.solid(sectionIndex, this.kinds, this.shapes, this.unpacked);
+	}
+
+	long[] partialMask(Decoded chunk, int sectionIndex) {
+		long[] p = chunk.partial[sectionIndex];
+		return p != null ? p : NOTHING_SOLID;
+	}
+
+	int sectionMaxLy(Decoded chunk, int sectionIndex) {
+		return chunk.sectionMaxLy[sectionIndex];
+	}
+
+	int chunkSolidTop(Decoded chunk) {
+		int st = chunk.solidTop;
+		return st != Integer.MAX_VALUE ? st : chunk.solidTop(this.kinds, this.shapes, this.unpacked);
+	}
+
+	int[] quadSolidTop(Decoded chunk) {
+		int[] q = chunk.quadSolidTop;
+		return q != null ? q : chunk.quadSolidTop(this.kinds, this.shapes, this.unpacked);
+	}
+
+	short[] colSolidTop(Decoded chunk) {
+		short[] c = chunk.colSolidTop;
+		return c != null ? c : chunk.colSolidTop(this.kinds, this.shapes, this.unpacked);
+	}
+
+	static final class Decoded {
 		final ChunkSnapshot snapshot;
+		final int minSectionY;
+		final int sectionCount;
 		final @Nullable Looks looks;
 		final @Nullable Section[] sections;
 		/** Per section, every block's id, indexed {@code (y << 8) | (z << 4) | x}; made when {@link #state} first reads it. */
@@ -570,10 +673,20 @@ public final class VoxelReader {
 		final long[][] solid;
 		/** The same, set where a solid block is smaller than a cube. */
 		final long[][] partial;
+		/** Highest solid local y (0..15) per section, or -1 if empty; -2 until computed. */
+		final byte[] sectionMaxLy;
 		/** See {@link VoxelReader#casterSection}; built when first read. */
 		final long[][] casters;
 		/** See {@link VoxelReader#solidTop}; {@code Integer.MAX_VALUE} until worked out. */
 		int solidTop = Integer.MAX_VALUE;
+		/** Per 4x4 supercolumn {@code (qz << 2) | qx}, one above the highest solid block, or {@link Integer#MIN_VALUE}. */
+		int @Nullable [] quadSolidTop;
+		/** Per column {@code (lz << 4) | lx}, one above the highest solid block, or {@link Short#MIN_VALUE}. */
+		short @Nullable [] colSolidTop;
+		/** Per column {@code (lz << 4) | lx}, lowest y from which every cell up is AIR. */
+		int @Nullable [] openFrom;
+		/** Per x strip (0..15), max of {@link #openFrom} over all 16 z columns. */
+		int @Nullable [] stripOpenFrom;
 
 		/** What earlier bakes worked out from these blocks under these looks, shared with them; null where nothing is shared. */
 		final @Nullable ChunkBakeData shared;
@@ -594,13 +707,17 @@ public final class VoxelReader {
 
 		Decoded(ChunkSnapshot snapshot, @Nullable Looks looks, @Nullable ChunkBakeData shared) {
 			this.snapshot = snapshot;
+			this.minSectionY = snapshot.minSectionY;
+			this.sectionCount = snapshot.sectionCount();
 			this.looks = looks;
 			this.shared = shared;
-			this.sections = new Section[snapshot.sectionCount()];
-			this.ids = new int[snapshot.sectionCount()][];
-			this.solid = new long[snapshot.sectionCount()][];
-			this.partial = new long[snapshot.sectionCount()][];
-			this.casters = new long[snapshot.sectionCount()][];
+			this.sections = new Section[this.sectionCount];
+			this.ids = new int[this.sectionCount][];
+			this.solid = new long[this.sectionCount][];
+			this.partial = new long[this.sectionCount][];
+			this.sectionMaxLy = new byte[this.sectionCount];
+			Arrays.fill(this.sectionMaxLy, (byte) -2);
+			this.casters = new long[this.sectionCount][];
 		}
 
 		/** The section's solid mask, indexed as its ids. */
@@ -610,24 +727,29 @@ public final class VoxelReader {
 			}
 			long[] mask = this.solid[index];
 			if (mask == null && this.shared != null) {
-				// Published after its partial mask, so that is there too, unless the data was emptied since.
+				// Published after its partial mask and sectionMaxLy, so both are visible.
 				long[] solid = this.shared.solid.get(index);
 				long[] partial = solid == null ? null : this.shared.partial.get(index);
 				if (partial != null) {
 					this.partial[index] = partial;
+					this.sectionMaxLy[index] = this.shared.sectionMaxLy[index];
 					this.solid[index] = mask = solid;
 				}
 			}
 			if (mask == null) {
 				long[] partial = NOTHING_SOLID;
+				byte maxLy = -1;
 				Section section = this.section(index);
 				if (section == AIR_SECTION) {
 					mask = NOTHING_SOLID;
 				} else if (section.single >= 0) {
 					int id = section.single;
 					mask = kinds[id] == BlockLooks.SOLID ? ALL_SOLID : NONE_OF_ONE;
-					if (mask == ALL_SOLID && shapes != null && shapes[id] != 0) {
-						partial = ALL_SOLID;
+					if (mask == ALL_SOLID) {
+						maxLy = 15;
+						if (shapes != null && shapes[id] != 0) {
+							partial = ALL_SOLID;
+						}
 					}
 				} else if (section == BY_BLOCK && this.ids[index] == null) {
 					// Straight from the blocks, without numbering every block of the section.
@@ -641,7 +763,10 @@ public final class VoxelReader {
 							last = state;
 							f = solidFlags(this.id(state), kinds, shapes);
 						}
-						mask[i >> 6] |= (long) (f & 1) << i;
+						if ((f & 1) != 0) {
+							mask[i >> 6] |= 1L << i;
+							maxLy = (byte) (i >> 8);
+						}
 						if (f > 1) {
 							if (partial == NOTHING_SOLID) {
 								partial = new long[64];
@@ -679,6 +804,9 @@ public final class VoxelReader {
 							smaller |= (long) (f >> 1) << b;
 						}
 						mask[w] = solid;
+						if (solid != 0) {
+							maxLy = (byte) (w >> 2);
+						}
 						if (smaller != 0) {
 							if (partial == NOTHING_SOLID) {
 								partial = new long[64];
@@ -688,8 +816,10 @@ public final class VoxelReader {
 					}
 				}
 				this.partial[index] = partial;
+				this.sectionMaxLy[index] = maxLy;
 				this.solid[index] = mask;
 				if (this.shared != null) {
+					this.shared.sectionMaxLy[index] = maxLy;
 					this.shared.partial.set(index, partial);
 					this.shared.solid.set(index, mask);
 				}
@@ -711,21 +841,250 @@ public final class VoxelReader {
 
 		int solidTop(byte[] kinds, int @Nullable [] shapes, int[] unpacked) {
 			if (this.solidTop == Integer.MAX_VALUE) {
+				if (this.shared != null) {
+					int st = this.shared.solidTop;
+					if (st != Integer.MAX_VALUE) {
+						this.solidTop = st;
+						return st;
+					}
+				}
 				int top = Integer.MIN_VALUE;
 				for (int index = this.sections.length - 1; index >= 0 && top == Integer.MIN_VALUE; index--) {
+					if (!this.snapshot.hasBlocks(index) && this.snapshot.uniformSection(index) == null) {
+						continue;
+					}
 					long[] mask = this.solid(index, kinds, shapes, unpacked);
-					for (int word = 63; word >= 0; word--) {
-						if (mask[word] != 0) {
-							// Bits run x, then z, then y: 64 bits are a quarter of one y layer.
-							int highest = (word << 6) + 63 - Long.numberOfLeadingZeros(mask[word]);
-							top = ((this.snapshot.minSectionY + index) << 4) + (highest >> 8) + 1;
-							break;
-						}
+					int maxLy = this.sectionMaxLy[index];
+					if (maxLy >= 0) {
+						top = ((this.minSectionY + index) << 4) + maxLy + 1;
 					}
 				}
 				this.solidTop = top;
+				if (this.shared != null) {
+					this.shared.solidTop = top;
+				}
 			}
 			return this.solidTop;
+		}
+
+		private void ensureColumnSolidTops(byte[] kinds, int @Nullable [] shapes, int[] unpacked) {
+			if (this.colSolidTop != null) {
+				return;
+			}
+			if (this.shared != null) {
+				short[] sc = this.shared.colSolidTop;
+				int[] sq = this.shared.quadSolidTop;
+				if (sc != null && sq != null) {
+					this.colSolidTop = sc;
+					this.quadSolidTop = sq;
+					if (this.solidTop == Integer.MAX_VALUE && this.shared.solidTop != Integer.MAX_VALUE) {
+						this.solidTop = this.shared.solidTop;
+					}
+					return;
+				}
+			}
+			short[] cols = new short[256];
+			Arrays.fill(cols, Short.MIN_VALUE);
+			long rem0 = -1L, rem1 = -1L, rem2 = -1L, rem3 = -1L;
+			for (int index = this.sections.length - 1; index >= 0 && (rem0 | rem1 | rem2 | rem3) != 0L; index--) {
+				if (!this.snapshot.hasBlocks(index) && this.snapshot.uniformSection(index) == null) {
+					continue;
+				}
+				long[] mask = this.solid(index, kinds, shapes, unpacked);
+				int maxLy = this.sectionMaxLy[index];
+				if (maxLy < 0) {
+					continue;
+				}
+				int y0 = (this.minSectionY + index) << 4;
+				if (mask == ALL_SOLID) {
+					short topVal = (short) (y0 + 16);
+					for (int col = 0; col < 256; col++) {
+						if (cols[col] == Short.MIN_VALUE) {
+							cols[col] = topVal;
+						}
+					}
+					rem0 = rem1 = rem2 = rem3 = 0L;
+					break;
+				}
+				for (int ly = maxLy; ly >= 0 && (rem0 | rem1 | rem2 | rem3) != 0L; ly--) {
+					int base = ly << 2;
+					short topVal = (short) (y0 + ly + 1);
+					long h0 = mask[base] & rem0;
+					if (h0 != 0L) {
+						rem0 &= ~h0;
+						do {
+							int bit = Long.numberOfTrailingZeros(h0);
+							h0 &= h0 - 1;
+							cols[bit] = topVal;
+						} while (h0 != 0L);
+					}
+					long h1 = mask[base + 1] & rem1;
+					if (h1 != 0L) {
+						rem1 &= ~h1;
+						do {
+							int bit = Long.numberOfTrailingZeros(h1);
+							h1 &= h1 - 1;
+							cols[64 + bit] = topVal;
+						} while (h1 != 0L);
+					}
+					long h2 = mask[base + 2] & rem2;
+					if (h2 != 0L) {
+						rem2 &= ~h2;
+						do {
+							int bit = Long.numberOfTrailingZeros(h2);
+							h2 &= h2 - 1;
+							cols[128 + bit] = topVal;
+						} while (h2 != 0L);
+					}
+					long h3 = mask[base + 3] & rem3;
+					if (h3 != 0L) {
+						rem3 &= ~h3;
+						do {
+							int bit = Long.numberOfTrailingZeros(h3);
+							h3 &= h3 - 1;
+							cols[192 + bit] = topVal;
+						} while (h3 != 0L);
+					}
+				}
+			}
+			int[] quads = new int[16];
+			int chunkMax = Integer.MIN_VALUE;
+			for (int qz = 0; qz < 4; qz++) {
+				for (int qx = 0; qx < 4; qx++) {
+					int qMax = Integer.MIN_VALUE;
+					for (int dz = 0; dz < 4; dz++) {
+						int row = ((qz << 2) + dz) << 4 | (qx << 2);
+						for (int dx = 0; dx < 4; dx++) {
+							short v = cols[row + dx];
+							if (v != Short.MIN_VALUE && v > qMax) {
+								qMax = v;
+							}
+						}
+					}
+					quads[(qz << 2) | qx] = qMax;
+					if (qMax > chunkMax) {
+						chunkMax = qMax;
+					}
+				}
+			}
+			this.colSolidTop = cols;
+			this.quadSolidTop = quads;
+			this.solidTop = chunkMax;
+			if (this.shared != null) {
+				this.shared.quadSolidTop = quads;
+				this.shared.colSolidTop = cols;
+				this.shared.solidTop = chunkMax;
+			}
+		}
+
+		int[] quadSolidTop(byte[] kinds, int @Nullable [] shapes, int[] unpacked) {
+			if (this.quadSolidTop == null) {
+				this.ensureColumnSolidTops(kinds, shapes, unpacked);
+			}
+			return this.quadSolidTop;
+		}
+
+		short[] colSolidTop(byte[] kinds, int @Nullable [] shapes, int[] unpacked) {
+			if (this.colSolidTop == null) {
+				this.ensureColumnSolidTops(kinds, shapes, unpacked);
+			}
+			return this.colSolidTop;
+		}
+
+		private void ensureOpenFrom(byte[] kinds, int[] unpacked, int minY) {
+			if (this.openFrom != null && this.stripOpenFrom != null) {
+				return;
+			}
+			if (this.shared != null) {
+				int[] so = this.shared.openFrom;
+				int[] ss = this.shared.stripOpenFrom;
+				if (so != null && ss != null) {
+					this.openFrom = so;
+					this.stripOpenFrom = ss;
+					return;
+				}
+			}
+			int[] open = this.openFrom;
+			if (open == null && this.shared != null) {
+				open = this.shared.openFrom;
+			}
+			if (open == null) {
+				open = new int[256];
+				Arrays.fill(open, Integer.MIN_VALUE);
+				int left = 256;
+				for (int index = this.sections.length - 1; index >= 0 && left > 0; index--) {
+					if (!this.snapshot.hasBlocks(index) && this.snapshot.uniformSection(index) == null) {
+						continue;
+					}
+					Section section = this.section(index);
+					if (section == AIR_SECTION) {
+						continue;
+					}
+					int y0 = (this.minSectionY + index) << 4;
+					if (section.single >= 0) {
+						if (kinds[section.single] == Looks.AIR) {
+							continue;
+						}
+						int topVal = y0 + 16;
+						for (int column = 0; column < 256; column++) {
+							if (open[column] == Integer.MIN_VALUE) {
+								open[column] = topVal;
+							}
+						}
+						left = 0;
+						break;
+					}
+					int[] ids = this.ids(index, unpacked);
+					for (int column = 0; column < 256; column++) {
+						if (open[column] != Integer.MIN_VALUE) {
+							continue;
+						}
+						for (int y = 15; y >= 0; y--) {
+							if (kinds[ids[(y << 8) | column]] != Looks.AIR) {
+								open[column] = y0 + y + 1;
+								left--;
+								break;
+							}
+						}
+					}
+				}
+				for (int column = 0; column < 256; column++) {
+					if (open[column] == Integer.MIN_VALUE) {
+						open[column] = minY;
+					}
+				}
+			}
+			int[] strip = new int[16];
+			for (int lx = 0; lx < 16; lx++) {
+				int max = minY;
+				for (int lz = 0; lz < 16; lz++) {
+					int v = open[(lz << 4) | lx];
+					if (v > max) {
+						max = v;
+					}
+				}
+				strip[lx] = max;
+			}
+			this.openFrom = open;
+			this.stripOpenFrom = strip;
+			if (this.shared != null) {
+				this.shared.openFrom = open;
+				this.shared.stripOpenFrom = strip;
+			}
+		}
+
+		int[] openFrom(byte[] kinds, int[] unpacked, int minY) {
+			if (this.openFrom == null) {
+				this.ensureOpenFrom(kinds, unpacked, minY);
+			}
+			return this.openFrom;
+		}
+
+		int[] stripOpenFrom(byte[] kinds, int[] unpacked, int minY) {
+			if (this.stripOpenFrom == null) {
+				this.ensureOpenFrom(kinds, unpacked, minY);
+			}
+			return this.stripOpenFrom;
 		}
 
 		/**

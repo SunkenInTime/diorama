@@ -454,6 +454,10 @@ public final class SavedChunkImport {
 					this.source.forgetTops(region.getKey());
 				}
 			}
+			// Clear cached chunks on rescan so everything read during this scan is at least as
+			// recent as scannedAt, while adjacent regions drawn in the same scan reuse border chunks
+			// through the LRU cache instead of re-reading them from disk.
+			this.source.clear();
 			this.pending.clear();
 			int toDo = 0;
 			int inSave = 0;
@@ -558,9 +562,8 @@ public final class SavedChunkImport {
 
 	/** Draws a region, or as much of it as it can before something else needs doing. */
 	private void draw(long region, BlockLooks looks, Path folder, Progress progress) {
-		// Everything read from here on, heights too, is at least this recent, which is what makes a
+		// Everything read since the last scan is at least this recent, which is what makes a
 		// tile drawn below good enough for a chunk saved before then, here or in the region next door.
-		this.source.clear();
 		int readSince = Math.min(this.scannedAt, this.save.now());
 		Plan plan = this.plans.get(region);
 		if (plan == null || plan.onlyRemembered != this.onlyRemembered || plan.facing != Projection.facing()) {

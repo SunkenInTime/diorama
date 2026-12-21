@@ -23,7 +23,6 @@ import java.util.regex.Pattern;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.LongTag;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.visitors.CollectFields;
 import net.minecraft.nbt.visitors.FieldSelector;
@@ -212,7 +211,7 @@ final class RegionTables {
 		try {
 			scan.get(READ_SECONDS, TimeUnit.SECONDS);
 			tag = fields.getResult() instanceof CompoundTag found ? found : null;
-			if (tag != null && NbtUtils.getDataVersion(tag, -1) < ChunkTags.dataVersion()) {
+			if (tag != null && ChunkTags.fromOlderVersion(tag)) {
 				// Saved by an older version: its fields only mean what they say once it's upgraded.
 				tag = this.read(pos);
 			}
@@ -248,15 +247,15 @@ final class RegionTables {
 		return this.chunkMap.read(pos);
 	}
 
-	/** A saved tag brought up to this version. */
+	/** A saved tag brought up to this version; one already there is left alone (see {@link ChunkTags#fromOlderVersion}). */
 	CompoundTag upgrade(CompoundTag tag) {
-		return ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag);
+		return ChunkTags.fromOlderVersion(tag) ? ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(tag) : tag;
 	}
 
 	/** The chunk as saved, brought up to this version, or null if the save has none. Blocks. */
 	@Nullable CompoundTag read(ChunkPos pos) throws Exception {
 		Optional<CompoundTag> read = this.chunkMap.read(pos).get(READ_SECONDS, TimeUnit.SECONDS);
-		return read.isEmpty() ? null : ((ChunkMapInvoker) this.chunkMap).diorama$upgrade(read.get());
+		return read.isEmpty() ? null : this.upgrade(read.get());
 	}
 
 	/** A region file's chunk save times, from its header: 4 KiB of locations, then 4 KiB of times. */
