@@ -1,13 +1,16 @@
 package dev.diorama.render;
 
 import dev.diorama.Diorama;
+import dev.diorama.Facing;
 import dev.diorama.MapSession;
 import dev.diorama.Projection;
 import dev.diorama.RadarCategories;
 import dev.diorama.Settings;
 import dev.diorama.TrackedPlayers;
+import dev.diorama.serverapi.ServerFilters;
+import dev.diorama.serverapi.ServerRadar;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +23,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.TagKey;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
@@ -29,7 +33,6 @@ import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.Team;
 import org.jspecify.annotations.Nullable;
 
@@ -159,11 +162,13 @@ public final class Radar {
 	 * {@link dev.diorama.serverapi.ServerRadar}).
 	 */
 	public static boolean hidden(Entity entity, Player self) {
-		if (entity.isInvisibleTo(self)) {
+		// Entity.isInvisibleTo looks up the entity's scoreboard team before checking isInvisible(),
+		// and always returns false when the entity is visible.
+		if (entity.isInvisible() && entity.isInvisibleTo(self)) {
 			return true;
 		}
 		// A server plugin's filters and radar rules, which no setting of the player's shows again.
-		if (dev.diorama.serverapi.ServerFilters.hides(entity) || entity instanceof Player && dev.diorama.serverapi.ServerRadar.hides(entity.getUUID())) {
+		if (ServerFilters.hides(entity) || entity instanceof Player && ServerRadar.hides(entity.getUUID())) {
 			return true;
 		}
 		if (!entity.isShiftKeyDown()) {
@@ -173,7 +178,200 @@ public final class Radar {
 		return (team == null || team != self.getTeam()) && !TrackedPlayers.tracks(entity);
 	}
 
-	private static final Comparator<Blip> BY_KIND = Comparator.comparingInt(b -> b.kind().ordinal());
+	/**
+	 * Vertical slack added during the per-tick scan so entities moving up to terminal velocity
+	 * (~3.92 blocks/tick) can't cross into the height range between ticks; the per-frame pass
+	 * enforces the exact interpolated height limit.
+	 */
+	private static final double HEIGHT_PAD = 4.0;
+	private static final Kind[] KINDS = Kind.values();
+
+	/** An entity that passed the per-tick visibility, category and rough height filters. */
+	private record Candidate(Entity entity, RadarCategories.Entry category, double reach, boolean tracked) {
+	}
+
+	/**
+	 * Reusable per-kind candidate buckets rebuilt at most once per client tick, as Xaero's Minimap
+	 * scans entities once per tick in {@code RadarStateUpdater} and interpolates positions per frame.
+	 * Keeping one bucket per {@link Kind} yields blips already in drawing order, with no per-frame sort.
+	 */
+	@SuppressWarnings("unchecked")
+	private static final List<Candidate>[] CANDIDATES = new List[KINDS.length];
+
+	static {
+		for (int i = 0; i < KINDS.length; i++) {
+			CANDIDATES[i] = new ArrayList<>();
+		}
+	}
+
+	private static int clientTick;
+	private static boolean cacheValid;
+	private static int cachedTick;
+	private static int cachedEntityCount;
+	private static int cachedCandidateCount;
+	private static WeakReference<ClientLevel> cachedLevel = new WeakReference<>(null);
+	private static WeakReference<LocalPlayer> cachedSelf = new WeakReference<>(null);
+	private static WeakReference<Entity> cachedViewer = new WeakReference<>(null);
+	private static double cachedViewerY;
+	private static boolean cachedSpectator;
+	private static int cachedServerVersion;
+	private static long cachedConfigStamp;
+
+	/** Called at the end of each client tick to advance the candidate cache and drop stale level refs. */
+	public static void tick(Minecraft mc) {
+		clientTick++;
+		if (mc.level == null && cacheValid) {
+			clearCache();
+		}
+	}
+
+	private static void clearCache() {
+		for (List<Candidate> bucket : CANDIDATES) {
+			bucket.clear();
+		}
+		cachedCandidateCount = 0;
+		cacheValid = false;
+		cachedLevel = new WeakReference<>(null);
+		cachedSelf = new WeakReference<>(null);
+		cachedViewer = new WeakReference<>(null);
+	}
+
+	private static long configStamp(Settings settings) {
+		int flags = (settings.radarPlayers ? 1 : 0)
+			| (settings.radarHostile ? 2 : 0)
+			| (settings.radarNeutral ? 4 : 0)
+			| (settings.radarPassive ? 8 : 0)
+			| (settings.radarItems ? 16 : 0);
+		long h = 1469598103934665603L;
+		h = (h ^ flags) * 1099511628211L;
+		h = (h ^ settings.radarRange) * 1099511628211L;
+		h = (h ^ RadarCategories.revision()) * 1099511628211L;
+		Map<String, RadarCategories.KindLook> kinds = settings.radarKinds;
+		if (!kinds.isEmpty()) {
+			for (Kind kind : KINDS) {
+				RadarCategories.KindLook look = kinds.get(kind.name());
+				int range = look == null || look.range == null ? Integer.MIN_VALUE : look.range;
+				h = (h ^ range) * 1099511628211L;
+			}
+		}
+		List<RadarCategories.Category> categories = settings.radarCategories;
+		if (!categories.isEmpty()) {
+			h = (h ^ categories.size()) * 1099511628211L;
+			for (RadarCategories.Category category : categories) {
+				h = (h ^ (category.shown ? 1 : 0)) * 1099511628211L;
+				h = (h ^ category.range) * 1099511628211L;
+			}
+		}
+		return h;
+	}
+
+	private static void ensureCandidates(ClientLevel level, LocalPlayer self, Entity viewer, Settings settings) {
+		double viewerY = viewer.getY();
+		boolean spectator = self.isSpectator();
+		int entityCount = level.getEntityCount();
+		int serverVersion = ServerFilters.version() + ServerRadar.version() + TrackedPlayers.version();
+		long configStamp = configStamp(settings);
+		if (cacheValid && cachedTick == clientTick && cachedEntityCount == entityCount && cachedLevel.get() == level
+			&& cachedSelf.get() == self && cachedViewer.get() == viewer && cachedSpectator == spectator
+			&& cachedServerVersion == serverVersion && cachedConfigStamp == configStamp
+			&& Math.abs(viewerY - cachedViewerY) <= 2.0) {
+			return;
+		}
+		refreshCandidates(level, self, viewer, viewerY, settings);
+		cachedTick = clientTick;
+		cachedEntityCount = entityCount;
+		if (cachedLevel.get() != level) {
+			cachedLevel = new WeakReference<>(level);
+		}
+		if (cachedSelf.get() != self) {
+			cachedSelf = new WeakReference<>(self);
+		}
+		if (cachedViewer.get() != viewer) {
+			cachedViewer = new WeakReference<>(viewer);
+		}
+		cachedViewerY = viewerY;
+		cachedSpectator = spectator;
+		cachedServerVersion = serverVersion;
+		cachedConfigStamp = configStamp;
+		cacheValid = true;
+	}
+
+	private static void refreshCandidates(ClientLevel level, LocalPlayer self, Entity viewer, double viewerY, Settings settings) {
+		for (List<Candidate> bucket : CANDIDATES) {
+			bucket.clear();
+		}
+		cachedCandidateCount = 0;
+
+		boolean[] kindShown = new boolean[KINDS.length];
+		double[] kindReach = new double[KINDS.length];
+		boolean anyShown = false;
+		for (Kind kind : KINDS) {
+			RadarCategories.Entry entry = RadarCategories.kind(kind);
+			boolean shown = entry.shown();
+			kindShown[kind.ordinal()] = shown;
+			kindReach[kind.ordinal()] = entry.reach();
+			anyShown |= shown;
+		}
+		List<RadarCategories.Category> customCategories = settings.radarCategories;
+		boolean hasCustom = !customCategories.isEmpty();
+		if (!anyShown && hasCustom) {
+			for (RadarCategories.Category category : customCategories) {
+				if (category.shown) {
+					anyShown = true;
+					break;
+				}
+			}
+		}
+		if (!anyShown) {
+			return;
+		}
+
+		boolean hasTracked = TrackedPlayers.any();
+		collectCandidates(level.entitiesForRendering(), self, viewer, viewerY, kindShown, kindReach, hasCustom, hasTracked);
+		if (hasTracked && kindShown[Kind.PLAYER.ordinal()]) {
+			collectCandidates(TrackedPlayers.unloaded(level), self, viewer, viewerY, kindShown, kindReach, hasCustom, true);
+		}
+	}
+
+	private static void collectCandidates(Iterable<? extends Entity> entities, LocalPlayer self, Entity viewer, double viewerY,
+		boolean[] kindShown, double[] kindReach, boolean hasCustom, boolean hasTracked) {
+		for (Entity entity : entities) {
+			// The one the map follows is the arrow in its middle.
+			if (entity == self || entity == viewer) {
+				continue;
+			}
+			// Cheap type, category and vertical range checks before SynchedEntityData (isAlive/hidden).
+			Kind kind = kind(entity);
+			if (kind == null) {
+				continue;
+			}
+			int ordinal = kind.ordinal();
+			RadarCategories.Entry category;
+			double reach;
+			if (!hasCustom || kind == Kind.PLAYER || kind == Kind.ITEM) {
+				if (!kindShown[ordinal]) {
+					continue;
+				}
+				category = RadarCategories.kind(kind);
+				reach = kindReach[ordinal];
+			} else {
+				category = RadarCategories.of(entity, kind);
+				if (!category.shown()) {
+					continue;
+				}
+				reach = category.reach();
+			}
+			boolean tracked = kind == Kind.PLAYER && hasTracked && TrackedPlayers.tracks(entity);
+			if (!tracked && Math.abs(entity.getY() - viewerY) > reach + HEIGHT_PAD) {
+				continue;
+			}
+			if (!entity.isAlive() || hidden(entity, self)) {
+				continue;
+			}
+			CANDIDATES[ordinal].add(new Candidate(entity, category, reach, tracked));
+			cachedCandidateCount++;
+		}
+	}
 
 	/** Everything the radar can show inside the view, players last. */
 	public static List<Blip> collect(MapViewport.View view, float partialTick, boolean fullscreen) {
@@ -181,59 +379,106 @@ public final class Radar {
 		ClientLevel level = mc.level;
 		LocalPlayer self = mc.player;
 		Entity viewer = MapSession.viewer();
-		List<Blip> blips = new ArrayList<>();
 		if (level == null || self == null || viewer == null) {
-			return blips;
+			return List.of();
 		}
-		double selfY = viewer.getPosition(partialTick).y;
 		Settings settings = Settings.get();
+		ensureCandidates(level, self, viewer, settings);
+		if (cachedCandidateCount == 0) {
+			return List.of();
+		}
+		double selfY = partialTick == 1.0F ? viewer.getY() : Mth.lerp(partialTick, viewer.yo, viewer.getY());
 		float margin = 12;
 		// Held, the player list key (Tab) names what's set to Player list on the minimap, as it brings out
 		// names and icons on Xaero's: a dot or a face the player doesn't know says what it is without
 		// opening the map. Mobs start at Player list and players at Fullscreen map, which names them on Tab
 		// too; a category set to Never isn't named (#515).
 		boolean listing = !fullscreen && mc.options.keyPlayerList.isDown();
-		collectFrom(level.entitiesForRendering(), view, partialTick, fullscreen, self, viewer, selfY, settings, margin, listing, blips);
-		collectFrom(TrackedPlayers.unloaded(level), view, partialTick, fullscreen, self, viewer, selfY, settings, margin, listing, blips);
-		if (blips.size() > 1) {
-			blips.sort(BY_KIND);
+		double cx = view.x() + view.width() / 2.0;
+		double cy = view.y() + view.height() / 2.0;
+		double centerU = view.centerU();
+		double centerV = view.centerV();
+		double zoom = view.zoom();
+		float turn = view.turn();
+		boolean turned = turn != 0;
+		double turnCos = turned ? Math.cos(turn) : 1.0;
+		double turnSin = turned ? Math.sin(turn) : 0.0;
+		Facing facing = Projection.facing();
+		double projSin = Projection.sin();
+		double projCos = Projection.cos();
+		float minX = view.x() - margin;
+		float minY = view.y() - margin;
+		float maxX = view.x() + view.width() + margin;
+		float maxY = view.y() + view.height() + margin;
+		int defaultScale = settings.radarIconScale;
+
+		List<Blip> blips = new ArrayList<>();
+		for (int i = 0; i < KINDS.length; i++) {
+			List<Candidate> bucket = CANDIDATES[i];
+			if (bucket.isEmpty()) {
+				continue;
+			}
+			Kind kind = KINDS[i];
+			RadarCategories.Entry kindEntry = RadarCategories.kind(kind);
+			int kindPercent = kindEntry.iconScale() == RadarCategories.SAME_SIZE ? defaultScale : kindEntry.iconScale();
+			float kindSize = size(kind, kindPercent / 100.0F, zoom, fullscreen);
+			boolean kindNamed = kindEntry.hasNames() && kindEntry.names().shows(fullscreen, listing);
+			for (int j = 0, n = bucket.size(); j < n; j++) {
+				Candidate candidate = bucket.get(j);
+				Entity entity = candidate.entity();
+				if (entity.isRemoved()) {
+					continue;
+				}
+				double ex;
+				double ey;
+				double ez;
+				if (partialTick == 1.0F) {
+					ex = entity.getX();
+					ey = entity.getY();
+					ez = entity.getZ();
+				} else {
+					ex = Mth.lerp(partialTick, entity.xo, entity.getX());
+					ey = Mth.lerp(partialTick, entity.yo, entity.getY());
+					ez = Mth.lerp(partialTick, entity.zo, entity.getZ());
+				}
+				double dy = ey - selfY;
+				// Entities farther above or below than their category's height range are left off; otherwise
+				// cave mobs crowd the surface view. A player the server reports from afar is one the player is
+				// looking for, at whatever height, and stays on the map as they come near: the caret says which way.
+				if (!candidate.tracked() && Math.abs(dy) > candidate.reach()) {
+					continue;
+				}
+				double u = facing.x(ex, ez);
+				double v = facing.z(ex, ez) * projSin - ey * projCos;
+				float x;
+				float y;
+				if (!turned) {
+					x = (float) (cx + (u - centerU) * zoom);
+					y = (float) (cy + (v - centerV) * zoom);
+				} else {
+					double du = u - centerU;
+					double dv = v - centerV;
+					x = (float) (cx + (du * turnCos - dv * turnSin) * zoom);
+					y = (float) (cy + (du * turnSin + dv * turnCos) * zoom);
+				}
+				if (x < minX || y < minY || x > maxX || y > maxY) {
+					continue;
+				}
+				RadarCategories.Entry category = candidate.category();
+				float blipSize;
+				boolean named;
+				if (category == kindEntry) {
+					blipSize = kindSize;
+					named = kindNamed;
+				} else {
+					int percent = category.iconScale() == RadarCategories.SAME_SIZE ? defaultScale : category.iconScale();
+					blipSize = size(kind, percent / 100.0F, zoom, fullscreen);
+					named = category.hasNames() && category.names().shows(fullscreen, listing);
+				}
+				blips.add(new Blip(entity, kind, x, y, dy, blipSize, named));
+			}
 		}
 		return blips;
-	}
-
-	private static void collectFrom(Iterable<? extends Entity> entities, MapViewport.View view, float partialTick, boolean fullscreen,
-		LocalPlayer self, Entity viewer, double selfY, Settings settings, float margin, boolean listing, List<Blip> blips) {
-		for (Entity entity : entities) {
-			// The one the map follows is the arrow in its middle.
-			if (entity == self || entity == viewer || !entity.isAlive() || hidden(entity, self)) {
-				continue;
-			}
-			Kind kind = kind(entity);
-			if (kind == null) {
-				continue;
-			}
-			RadarCategories.Entry category = RadarCategories.of(entity, kind);
-			if (!category.shown()) {
-				continue;
-			}
-			Vec3 pos = entity.getPosition(partialTick);
-			// Entities farther above or below than their category's height range are left off; otherwise
-			// cave mobs crowd the surface view. A player the server reports from afar is one the player is
-			// looking for, at whatever height, and stays on the map as they come near: the caret says which way.
-			if (Math.abs(pos.y - selfY) > category.reach() && !TrackedPlayers.tracks(entity)) {
-				continue;
-			}
-			double u = Projection.u(pos.x, pos.z);
-			double v = Projection.v(pos.x, pos.y, pos.z);
-			float x = view.screenX(u, v);
-			float y = view.screenY(u, v);
-			if (x < view.x() - margin || y < view.y() - margin || x > view.x() + view.width() + margin || y > view.y() + view.height() + margin) {
-				continue;
-			}
-			int percent = category.iconScale() == RadarCategories.SAME_SIZE ? settings.radarIconScale : category.iconScale();
-			boolean named = category.hasNames() && category.names().shows(fullscreen, listing);
-			blips.add(new Blip(entity, kind, x, y, pos.y - selfY, size(kind, percent / 100.0F, view.zoom(), fullscreen), named));
-		}
 	}
 
 	private static float size(Kind kind, float scale, double zoom, boolean fullscreen) {

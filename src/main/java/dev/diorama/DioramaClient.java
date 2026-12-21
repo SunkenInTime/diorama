@@ -103,6 +103,7 @@ public final class DioramaClient {
 		Waystones.tick();
 		dev.diorama.addon.Addons.tick(mc);
 		MapSession.tick(mc);
+		dev.diorama.render.Radar.tick(mc);
 		Waypoints.watchSleep(mc);
 		Waypoints.watchDeaths(mc);
 		Claims.tick(mc);

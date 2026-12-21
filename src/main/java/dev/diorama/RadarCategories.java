@@ -209,7 +209,8 @@ public final class RadarCategories {
 		}
 
 		private @Nullable KindLook look() {
-			return Settings.get().radarKinds.get(this.kind.name());
+			Map<String, KindLook> kinds = Settings.get().radarKinds;
+			return kinds.isEmpty() ? null : kinds.get(this.kind.name());
 		}
 
 		private KindLook lookToChange() {
@@ -285,6 +286,7 @@ public final class RadarCategories {
 	/** Which of the player's categories each mob type is in; the list itself stands for "none". */
 	private static final Map<EntityType<?>, Object> BY_TYPE = new IdentityHashMap<>();
 	private static @Nullable List<Category> cachedFor;
+	private static int revision;
 
 	private RadarCategories() {
 	}
@@ -336,6 +338,12 @@ public final class RadarCategories {
 	/** After a category's mobs, or the list of categories, changed. */
 	public static void changed() {
 		BY_TYPE.clear();
+		revision++;
+	}
+
+	/** Bumped whenever category definitions or mob lists change. */
+	public static int revision() {
+		return revision;
 	}
 
 	/** Whether an ID fits a list entry, where {@code *} in the entry stands for any run of characters. */

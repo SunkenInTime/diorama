@@ -64,6 +64,7 @@ public final class ServerFilters {
 	private static Set<EntityType<?>> entityTypes = Set.of();
 	private static List<TagKey<EntityType<?>>> entityTags = List.of();
 	private static boolean portals;
+	private static int version;
 	/** Whether any namespace filters by tag, so the tags are worked out again now and then. */
 	private static boolean byTag;
 	private static int ticks;
@@ -163,6 +164,12 @@ public final class ServerFilters {
 		entityTypes = Set.copyOf(types);
 		entityTags = List.copyOf(typeTags);
 		portals = hidePortals;
+		version++;
+	}
+
+	/** Bumped whenever the entity filters change, so the radar's tick cache doesn't wait a tick. */
+	public static int version() {
+		return version;
 	}
 
 	/** The blocks to leave out now, any thread; the block colour table keeps the one it was made with. */

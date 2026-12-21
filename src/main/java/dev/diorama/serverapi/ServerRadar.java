@@ -35,6 +35,7 @@ public final class ServerRadar {
 	private static final Map<String, Set<UUID>> RULES = new TreeMap<>();
 	private static boolean hideAll;
 	private static List<Set<UUID>> lists = List.of();
+	private static int version;
 	private static long lastRequest;
 
 	private ServerRadar() {
@@ -79,6 +80,12 @@ public final class ServerRadar {
 		}
 		hideAll = hide;
 		lists = List.copyOf(all);
+		version++;
+	}
+
+	/** Bumped whenever the server's radar rules change. */
+	public static int version() {
+		return version;
 	}
 
 	/** Whether the server's plugin keeps this player off the radar. */
