@@ -38,7 +38,10 @@ public final class MapViewport {
 	 */
 	private @Nullable MapTexture detailTexture;
 	private final int[] detailPixels = new int[MASK * MASK];
-	private final byte[] softBytes = new byte[MASK * MASK];
+	/** Reusable list of post-lit draw callbacks for {@link #drawTiles}. */
+	private final List<Runnable> above = new ArrayList<>();
+	/** Reusable full-tile UV coordinates to avoid per-tile float[8] allocation. */
+	private static final float[] FULL_UVS = {0, 0, 0, 1, 1, 1, 1, 0};
 	/** What the mask texture was last built from; it only needs building again when this changes. */
 	private @Nullable MaskInputs maskInputs;
 	/** The map the mask was built from. Weak, so a minimap left over after leaving a world doesn't keep its map. */
@@ -52,6 +55,14 @@ public final class MapViewport {
 		boolean sameGeometry(MaskInputs other) {
 			return this.layer == other.layer && this.originU == other.originU && this.originV == other.originV && this.texel == other.texel
 				&& this.rounded == other.rounded && this.scaleSteps == other.scaleSteps && this.fraction == other.fraction && this.fast == other.fast;
+		}
+
+		boolean matches(long coverageVersion, long memoryVersion, int layer, int lod, int memoryLod, double originU, double originV, double texel, boolean rounded, int scaleSteps, int fraction, boolean fast, int nearU, int nearV) {
+			return this.coverageVersion == coverageVersion && this.memoryVersion == memoryVersion
+				&& this.layer == layer && this.lod == lod && this.memoryLod == memoryLod
+				&& this.originU == originU && this.originV == originV && this.texel == texel
+				&& this.rounded == rounded && this.scaleSteps == scaleSteps && this.fraction == fraction
+				&& this.fast == fast && this.nearU == nearU && this.nearV == nearV;
 		}
 	}
 
@@ -369,7 +380,8 @@ public final class MapViewport {
 		// White, as see-through as the map is: the tiles are multiplied by it.
 		int tint = Math.round(this.opacity * 255) << 24 | 0xFFFFFF;
 		// Claims and overlays go over anything lit, so a light doesn't hide them.
-		List<Runnable> above = new ArrayList<>();
+		List<Runnable> above = this.above;
+		above.clear();
 		for (int tu = tu0 - 1; tu <= tu1 + 1; tu++) {
 			for (int tv = tv0 - 1; tv <= tv1 + 1; tv++) {
 				TileKey key = new TileKey(view.layer(), tu, tv, lod);
@@ -436,7 +448,12 @@ public final class MapViewport {
 		if (lit != null) {
 			lit.run();
 		}
-		above.forEach(Runnable::run);
+		if (!above.isEmpty()) {
+			for (int i = 0; i < above.size(); i++) {
+				above.get(i).run();
+			}
+			above.clear();
+		}
 	}
 
 	/**
@@ -513,10 +530,11 @@ public final class MapViewport {
 
 	/** A square of a tile's texture from (u0, v0) to (u1, v1); see the other {@link #drawTile}. */
 	private static void drawTile(MapCanvas canvas, MapTile tile, Sampling sampling, float sx, float sy, float size, float u0, float v0, float u1, float v1, int tint, float night) {
+		float[] uvs = u0 == 0 && v0 == 0 && u1 == 1 && v1 == 1 ? FULL_UVS : new float[] {u0, v0, u0, v1, u1, v1, u1, v0};
 		drawTile(
 			canvas, tile, sampling,
 			new float[] {sx, sy, sx, sy + size, sx + size, sy + size, sx + size, sy},
-			new float[] {u0, v0, u0, v1, u1, v1, u1, v0},
+			uvs,
 			tint, night
 		);
 	}
@@ -641,6 +659,9 @@ public final class MapViewport {
 		float mv0 = (float) ((view.minV() - originV) / span);
 		float mu1 = (float) ((view.minU() + viewW - originU) / span);
 		float mv1 = (float) ((view.minV() + viewH - originV) / span);
+		if (this.viewportClear(mu0, mv0, mu1, mv1)) {
+			return;
+		}
 		int noiseU = Math.floorMod((long) (originU / snap), 8);
 		int noiseV = Math.floorMod((long) (originV / snap), 8);
 		boolean cave = view.layer() != TileKey.SURFACE;
@@ -680,10 +701,31 @@ public final class MapViewport {
 		);
 	}
 
+	/** O(1) check whether every mask texel readable in the visible viewport is clear with no remembered map. */
+	private boolean viewportClear(float mu0, float mv0, float mu1, float mv1) {
+		if (this.uploadedAllClear) {
+			return true;
+		}
+		if (!this.hasUploadedMask) {
+			return false;
+		}
+		int row = MASK + 1;
+		int c0 = Math.max(0, Math.min(MASK - 1, (int) Math.floor(mu0 * MASK) - 1));
+		int r0 = Math.max(0, Math.min(MASK - 1, (int) Math.floor(mv0 * MASK) - 1));
+		int c1 = Math.max(c0 + 1, Math.min(MASK, (int) Math.ceil(mu1 * MASK) + 2));
+		int r1 = Math.max(r0 + 1, Math.min(MASK, (int) Math.ceil(mv1 * MASK) + 2));
+		int[] notClear = this.uploadedNotClear;
+		return notClear[r1 * row + c1] - notClear[r0 * row + c1] - notClear[r1 * row + c0] + notClear[r0 * row + c0] == 0;
+	}
+
+	/** Margin in layer texels rendered around the view so walking and small pans reuse {@link FogLayer}. */
+	private static final int FOG_LAYER_PAD = 32;
+
 	/**
 	 * The fog at half the screen's resolution, scaled up: drawn into {@link FogLayer} when anything it
-	 * shows changes (the mask, the view, the parameters) or a game tick goes by, which moves the
-	 * fog's slow drift on, and otherwise shown again as it is. False if the layer couldn't be drawn.
+	 * shows changes (the mask, the view moving past the padded margin, the parameters) or two game
+	 * ticks go by (10 Hz drift), and otherwise shown again as it is. False if the layer couldn't be
+	 * drawn.
 	 *
 	 * <p>The layer's texels sit on a grid fixed to the map, whole texels from map 0, and the layer is
 	 * shown shifted by where the view starts within a texel. So a pan draws the same fog at the same
@@ -696,28 +738,64 @@ public final class MapViewport {
 		double texelsW = view.width() * scale;
 		double texelsH = view.height() * scale;
 		double texel = 1 / (view.zoom() * scale);
-		// From the grid line a texel before the view's start, so what's shown never blends with a
-		// texel the layer didn't draw; a texel more after its end for the same reason.
-		double startU = (Math.floor(view.minU() / texel) - 1) * texel;
-		double startV = (Math.floor(view.minV() / texel) - 1) * texel;
-		double shiftU = (view.minU() - startU) / texel;
-		double shiftV = (view.minV() - startV) / texel;
-		int width = (int) Math.ceil(shiftU + texelsW) + 1;
-		int height = (int) Math.ceil(shiftV + texelsH) + 1;
-		if (this.fogLayer == null) {
-			this.fogLayer = new FogLayer();
-		}
-		float u0 = (float) ((startU - originU) / span);
-		float v0 = (float) ((startV - originV) / span);
-		float u1 = (float) ((startU + width * texel - originU) / span);
-		float v1 = (float) ((startV + height * texel - originV) / span);
 		var world = Minecraft.getInstance().level;
-		LayerKey key = new LayerKey(this.fogSerial, params, width, height, u0, v0, u1, v1, world == null ? 0 : world.getGameTime());
-		if (!key.equals(this.layerKey) || this.fogLayer.texture() == null) {
+		// Fog drifts ~0.05 noise texels per tick; updating at 10 Hz stays smooth while halving idle redraws.
+		long tick = world == null ? 0 : world.getGameTime() >> 1;
+		double shiftU;
+		double shiftV;
+		boolean reuse = this.layerValid && this.fogLayer != null && this.fogLayer.texture() != null
+			&& this.layerSerial == this.fogSerial && this.layerParams == params
+			&& this.layerTick == tick && this.layerTexel == texel;
+		if (reuse) {
+			shiftU = (view.minU() - this.layerStartU) / texel;
+			shiftV = (view.minV() - this.layerStartV) / texel;
+			reuse = shiftU >= 1.0 && shiftV >= 1.0 && shiftU + texelsW <= this.layerWidth - 1.0 && shiftV + texelsH <= this.layerHeight - 1.0;
+		} else {
+			shiftU = 0;
+			shiftV = 0;
+		}
+		if (!reuse) {
+			if (this.fogLayer == null) {
+				this.fogLayer = new FogLayer();
+			}
+			int pad = FOG_LAYER_PAD;
+			int maxDim = (int) Math.ceil(Math.max(texelsW, texelsH)) + 2;
+			if (maxDim + 2 * pad > FogLayer.MAX_SIZE) {
+				pad = Math.max(1, (FogLayer.MAX_SIZE - maxDim) / 2);
+			}
+			// From the grid line pad texels before the view's start, clamped to the mask's span so we
+			// don't bake out-of-mask texels into the padding, always keeping at least a 1-texel margin.
+			double needStartU = (Math.floor(view.minU() / texel) - 1) * texel;
+			double needStartV = (Math.floor(view.minV() / texel) - 1) * texel;
+			double minStartU = Math.ceil(originU / texel) * texel;
+			double minStartV = Math.ceil(originV / texel) * texel;
+			double startU = Math.min(needStartU, Math.max(minStartU, (Math.floor(view.minU() / texel) - pad) * texel));
+			double startV = Math.min(needStartV, Math.max(minStartV, (Math.floor(view.minV() / texel) - pad) * texel));
+			shiftU = (view.minU() - startU) / texel;
+			shiftV = (view.minV() - startV) / texel;
+			int minW = (int) Math.ceil(shiftU + texelsW) + 1;
+			int minH = (int) Math.ceil(shiftV + texelsH) + 1;
+			int maxW = (int) Math.floor((originU + span - startU) / texel);
+			int maxH = (int) Math.floor((originV + span - startV) / texel);
+			int width = Math.max(minW, Math.min(FogLayer.MAX_SIZE, Math.min(minW + pad - 1, maxW)));
+			int height = Math.max(minH, Math.min(FogLayer.MAX_SIZE, Math.min(minH + pad - 1, maxH)));
+			float u0 = (float) ((startU - originU) / span);
+			float v0 = (float) ((startV - originV) / span);
+			float u1 = (float) ((startU + width * texel - originU) / span);
+			float v1 = (float) ((startV + height * texel - originV) / span);
 			if (!this.fogLayer.render(straight, this.maskTexture, FogTextures.noise(), this.detailTexture, width, height, u0, v0, u1, v1, params | LAYER_CODE << 24)) {
+				this.layerValid = false;
 				return false;
 			}
-			this.layerKey = key;
+			this.layerValid = true;
+			this.layerSerial = this.fogSerial;
+			this.layerParams = params;
+			this.layerTick = tick;
+			this.layerStartU = startU;
+			this.layerStartV = startV;
+			this.layerTexel = texel;
+			this.layerWidth = width;
+			this.layerHeight = height;
 		}
 		MapTexture layer = this.fogLayer.texture();
 		float size = this.fogLayer.size();
@@ -741,12 +819,16 @@ public final class MapViewport {
 	/** In the fog parameters' alpha byte: draw into the layer (fog.fsh writes, rather than discards, where there is none). */
 	private static final int LAYER_CODE = 2;
 
-	/** Everything the layer shows: when it differs from what was drawn, the layer is drawn again. */
-	private record LayerKey(long serial, int params, int width, int height, float u0, float v0, float u1, float v1, long tick) {
-	}
-
 	private @Nullable FogLayer fogLayer;
-	private @Nullable LayerKey layerKey;
+	private boolean layerValid;
+	private long layerSerial;
+	private int layerParams;
+	private long layerTick;
+	private double layerStartU;
+	private double layerStartV;
+	private double layerTexel;
+	private int layerWidth;
+	private int layerHeight;
 	/** Goes up whenever the mask or detail textures change. */
 	private long fogSerial;
 
@@ -766,12 +848,14 @@ public final class MapViewport {
 		int nearV = drawsNear ? (int) Math.floor(view.centerV() / Projection.TILE_UNITS) : Integer.MIN_VALUE;
 		// The memory's level can change with the zoom while the real tiles' doesn't.
 		int memoryLod = memory == null ? -1 : memory.lod(view, lod);
-		MaskInputs inputs = new MaskInputs(level.coverageVersion(), memory == null ? 0 : memory.version(), view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV);
+		long coverageVersion = level.coverageVersion();
+		long memoryVersion = memory == null ? 0 : memory.version();
 		boolean sameLevel = this.maskLevel.get() == level;
 		this.takeFinished();
-		if (sameLevel && inputs.equals(this.maskInputs)) {
+		if (sameLevel && this.maskInputs != null && this.maskInputs.matches(coverageVersion, memoryVersion, view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV)) {
 			return;
 		}
+		MaskInputs inputs = new MaskInputs(coverageVersion, memoryVersion, view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV);
 		boolean later = sameLevel && this.maskInputs != null && inputs.sameGeometry(this.maskInputs);
 		if (this.finishing != null) {
 			if (later) {
@@ -918,58 +1002,129 @@ public final class MapViewport {
 			watch.sampled(level, layer, lod, originU, originV, texel, coarse, drawsNear, nearU, nearV, this.maskPixels);
 		}
 		boolean surface = layer == TileKey.SURFACE;
-		if (surface) {
-			if (memory != null) {
-				// The whole mask, not just the view: the fog reads past the view's edge, and lies low
-				// over the remembered map there too.
-				memory.ask(memoryLod, originU, originV, originU + MASK * texel, originV + MASK * texel);
-				for (int j = 0; j < MASK; j++) {
-					double v = originV + (j + 0.5) * texel;
-					for (int i = 0; i < MASK; i++) {
-						float known = memory.known(memoryLod, originU + (i + 0.5) * texel, v);
-						// A remembered tile not read yet is taken as all known: read a moment later, it
-						// rarely has much less, while taking it for unexplored stands the fog up to full
-						// height until it lands.
-						this.remembered[j * MASK + i] = Float.isNaN(known) ? 1 : known;
+		boolean hasMemory = false;
+		if (surface && memory != null) {
+			// The whole mask, not just the view: the fog reads past the view's edge, and lies low
+			// over the remembered map there too.
+			memory.ask(memoryLod, originU, originV, originU + MASK * texel, originV + MASK * texel);
+			for (int j = 0; j < MASK; j++) {
+				double v = originV + (j + 0.5) * texel;
+				for (int i = 0; i < MASK; i++) {
+					float known = memory.known(memoryLod, originU + (i + 0.5) * texel, v);
+					// A remembered tile not read yet is taken as all known: read a moment later, it
+					// rarely has much less, while taking it for unexplored stands the fog up to full
+					// height until it lands.
+					float value = Float.isNaN(known) ? 1 : known;
+					this.remembered[j * MASK + i] = value;
+					if (value > 0) {
+						hasMemory = true;
 					}
 				}
-				if (watch != null) {
-					watch.remembered(memory, memoryLod, originU, originV, texel, this.remembered);
-				}
-			} else {
-				Arrays.fill(this.remembered, 0);
+			}
+			if (watch != null) {
+				watch.remembered(memory, memoryLod, originU, originV, texel, this.remembered);
 			}
 		}
-		this.finish(() -> this.finishBuild(inputs, rounded, surface), later);
+		boolean buildMemory = hasMemory;
+		this.finish(() -> this.finishBuild(inputs, rounded, surface, buildMemory), later);
 		if (watch != null) {
 			watch.finished();
 		}
 	}
+
+	/** Built on the mask worker (or sync); swapped into {@link #uploadedAllClear} / {@link #uploadedNotClear} on upload. */
+	private boolean builtAllClear;
+	private boolean uploadedAllClear;
+	private boolean hasUploadedMask;
+	private int[] buildNotClear = new int[(MASK + 1) * (MASK + 1)];
+	private int[] uploadedNotClear = new int[(MASK + 1) * (MASK + 1)];
+	private final int[] reachBuf = new int[4];
 
 	/**
 	 * The rest of a mask's build, from the known share read into the mask's pixels (and the
 	 * remembered map into {@link #remembered}) to everything the textures take. Doesn't touch the
 	 * map or the textures, so it can run on {@link #MASK_WORKER}.
 	 */
-	private void finishBuild(MaskInputs inputs, boolean rounded, boolean surface) {
+	private void finishBuild(MaskInputs inputs, boolean rounded, boolean surface, boolean hasMemory) {
 		double texel = inputs.texel();
 		boolean fast = inputs.fast();
+		boolean applyMemory = surface && hasMemory;
+		boolean allKnown = true;
+		boolean allUnknown = true;
+		int[] pixels = this.maskPixels;
+		for (int k = 0; k < MASK * MASK; k++) {
+			int known = pixels[k] & 0xFF;
+			if (known != 0xFF) {
+				allKnown = false;
+			}
+			if (known != 0) {
+				allUnknown = false;
+			}
+			if (!allKnown && !allUnknown) {
+				break;
+			}
+		}
+		if (allKnown) {
+			// Every texel is 255: roundOff, keepOffMapped, writeSoft and markReach are all exact
+			// constants. With no remembered map, the entire mask is clear and needs no GPU upload.
+			if (!applyMemory) {
+				this.builtAllClear = true;
+				return;
+			}
+			Arrays.fill(this.detailPixels, 0xFF0000);
+			int row = MASK + 1;
+			int[] notClear = this.buildNotClear;
+			boolean anyNotClear = false;
+			for (int j = 0; j < MASK; j++) {
+				int lineNotClear = 0;
+				for (int i = 0; i < MASK; i++) {
+					int k = j * MASK + i;
+					int alpha = 255 - Math.round(this.remembered[k] * 255);
+					pixels[k] = 0x0000FFFF | (alpha << 24);
+					if (alpha != 255) {
+						lineNotClear++;
+						anyNotClear = true;
+					}
+					notClear[(j + 1) * row + i + 1] = notClear[j * row + i + 1] + lineNotClear;
+				}
+			}
+			this.builtAllClear = !anyNotClear;
+			return;
+		}
+		if (allUnknown) {
+			// Every texel is 0: roundOff, keepOffMapped, writeSoft and markReach are all exact constants.
+			Arrays.fill(this.detailPixels, 0);
+			if (applyMemory) {
+				for (int k = 0; k < MASK * MASK; k++) {
+					int alpha = 255 - Math.round(this.remembered[k] * 255);
+					pixels[k] = 0x00FF0000 | (alpha << 24);
+				}
+			} else {
+				Arrays.fill(pixels, 0xFFFF0000);
+			}
+			int row = MASK + 1;
+			int[] notClear = this.buildNotClear;
+			for (int j = 0; j < MASK; j++) {
+				int r = (j + 1) * row;
+				int mult = j + 1;
+				for (int i = 0; i < MASK; i++) {
+					notClear[r + i + 1] = mult * (i + 1);
+				}
+			}
+			this.builtAllClear = false;
+			return;
+		}
 		if (rounded) {
 			this.roundOff(Math.max(1, (int) Math.round(10 / texel)));
 		}
 		if (surface && texel >= COARSE_TEXEL) {
 			this.keepOffMapped(COARSE_GROW);
 		}
+		this.computePrefixSums();
 		this.writeSoft(texel, !surface, fast);
 		// The fog at full height (alpha 255), but over a remembered map, whose share alpha is 255
-		// less, so the fog lies low there.
-		this.markReach(fogReach(texel, !surface, fast, inputs.scaleSteps()));
-		if (surface) {
-			for (int k = 0; k < MASK * MASK; k++) {
-				this.maskPixels[k] = this.maskPixels[k] & 0xFFFFFF | 255 - Math.round(this.remembered[k] * 255) << 24;
-			}
-		}
-		this.writeDetail();
+		// less, so the fog lies low there. Reuses the prefix sums computed above.
+		this.markReach(fogReach(texel, !surface, fast, inputs.scaleSteps(), this.reachBuf), applyMemory);
 	}
 
 	/**
@@ -1013,6 +1168,17 @@ public final class MapViewport {
 
 	/** The mask's pixels and the detail texture to the graphics card. Render thread. */
 	private void uploadMask() {
+		this.uploadedAllClear = this.builtAllClear;
+		this.hasUploadedMask = true;
+		if (this.uploadedAllClear) {
+			// Entire mask is clear with no remembered map: drawFog skips rendering fog completely.
+			this.layerValid = false;
+			this.fogSerial++;
+			return;
+		}
+		int[] tmp = this.uploadedNotClear;
+		this.uploadedNotClear = this.buildNotClear;
+		this.buildNotClear = tmp;
 		if (this.maskTexture != null) {
 			this.maskTexture.write(0, 0, 0, MASK, this.maskPixels);
 		}
@@ -1032,7 +1198,7 @@ public final class MapViewport {
 	 * 9 west and 3.6 north times the noise scale. On top of that one texel for linear filtering,
 	 * and half a texel for where in its own texel the pixel sits.
 	 */
-	private static int[] fogReach(double texel, boolean cave, boolean fast, int scaleSteps) {
+	private static int[] fogReach(double texel, boolean cave, boolean fast, int scaleSteps, int[] out) {
 		double fogHeight = cave ? 4 : 10;
 		double blurUnits = cave ? 2.5 : 7;
 		if (blurUnits >= 5 && !fast) {
@@ -1043,63 +1209,104 @@ public final class MapViewport {
 		// The noise scale is below 2^(steps + 1).
 		double sun = fast ? 0 : 9.0 * (1 << (scaleSteps + 1)) / texel;
 		double slack = 1.5;
-		return new int[] {
-			(int) Math.ceil(Math.max(blur, sun) + slack),
-			(int) Math.ceil(blur + slack),
-			(int) Math.ceil(Math.max(blur, sun * 0.4) + slack),
-			(int) Math.ceil(blur + layerShift + slack)
-		};
+		out[0] = (int) Math.ceil(Math.max(blur, sun) + slack);
+		out[1] = (int) Math.ceil(blur + slack);
+		out[2] = (int) Math.ceil(Math.max(blur, sun * 0.4) + slack);
+		out[3] = (int) Math.ceil(blur + layerShift + slack);
+		return out;
 	}
 
-	private final int[] notKnownCounts = new int[(MASK + 1) * (MASK + 1)];
-	private final int[] notUnknownCounts = new int[(MASK + 1) * (MASK + 1)];
+	/**
+	 * Computes {@link #knownShare}, {@link #notFullCounts} and {@link #notEmptyCounts} once per
+	 * mask build; shared by {@link #writeSoft} and {@link #markReach}.
+	 */
+	private void computePrefixSums() {
+		int row = MASK + 1;
+		int[] pixels = this.maskPixels;
+		float[] knownShare = this.knownShare;
+		int[] notFull = this.notFullCounts;
+		int[] notEmpty = this.notEmptyCounts;
+		for (int j = 0; j < MASK; j++) {
+			int lineNotFull = 0;
+			int lineNotEmpty = 0;
+			int base = j * MASK;
+			int dstRow = (j + 1) * row + 1;
+			int prevRow = j * row + 1;
+			for (int i = 0; i < MASK; i++) {
+				int known = pixels[base + i] & 0xFF;
+				knownShare[base + i] = known * (1.0F / 255.0F);
+				lineNotFull += known == 0xFF ? 0 : 1;
+				lineNotEmpty += known == 0 ? 0 : 1;
+				notFull[dstRow + i] = notFull[prevRow + i] + lineNotFull;
+				notEmpty[dstRow + i] = notEmpty[prevRow + i] + lineNotEmpty;
+			}
+		}
+	}
 
 	/**
 	 * Sets the green channel where every texel within reach is fully known, and the blue channel
 	 * where every one is fully unknown. The shader skips its mask reads there, because it knows
 	 * what they would return: over clear ground there is no fog thickness anywhere it looks, so it
 	 * skips the noise too; deep in the fog only the noise is left to read. Texels past the mask's
-	 * edge read as the edge texel, so the reach just stops at the edge.
+	 * edge read as the edge texel, so the reach just stops at the edge. Also applies remembered-map
+	 * alpha and builds the {@link #buildNotClear} prefix sum for O(1) clear-viewport skipping.
 	 */
-	private void markReach(int[] reach) {
+	private void markReach(int[] reach, boolean hasMemory) {
 		int row = MASK + 1;
-		// counts[(j + 1) * row + i + 1]: texels short of fully known (or with any known share) in the
-		// rectangle from (0, 0) to (i, j).
-		int[] notKnown = this.notKnownCounts;
-		int[] notUnknown = this.notUnknownCounts;
+		int[] notKnown = this.notFullCounts;
+		int[] notUnknown = this.notEmptyCounts;
+		int[] pixels = this.maskPixels;
+		int[] notClear = this.buildNotClear;
+		float[] remembered = this.remembered;
+		int rWest = reach[0];
+		int rEast = reach[1];
+		int rNorth = reach[2];
+		int rSouth = reach[3];
+		boolean anyNotClear = false;
 		for (int j = 0; j < MASK; j++) {
-			int lineNotKnown = 0;
-			int lineNotUnknown = 0;
+			int top = Math.max(0, j - rNorth);
+			int bottom = Math.min(MASK - 1, j + rSouth) + 1;
+			int topRow = top * row;
+			int bottomRow = bottom * row;
+			int base = j * MASK;
+			int dstRow = (j + 1) * row + 1;
+			int prevRow = j * row + 1;
+			int lineNotClear = 0;
 			for (int i = 0; i < MASK; i++) {
-				int k = j * MASK + i;
-				int known = this.maskPixels[k] & 0xFF;
-				lineNotKnown += known == 0xFF ? 0 : 1;
-				lineNotUnknown += known == 0 ? 0 : 1;
-				notKnown[(j + 1) * row + i + 1] = notKnown[j * row + i + 1] + lineNotKnown;
-				notUnknown[(j + 1) * row + i + 1] = notUnknown[j * row + i + 1] + lineNotUnknown;
-			}
-		}
-		for (int j = 0; j < MASK; j++) {
-			int top = Math.max(0, j - reach[2]);
-			int bottom = Math.min(MASK - 1, j + reach[3]) + 1;
-			for (int i = 0; i < MASK; i++) {
-				int left = Math.max(0, i - reach[0]);
-				int right = Math.min(MASK - 1, i + reach[1]) + 1;
-				int a = bottom * row + right;
-				int b = top * row + right;
-				int c = bottom * row + left;
-				int d = top * row + left;
-				if (notKnown[a] - notKnown[b] - notKnown[c] + notKnown[d] == 0) {
-					this.maskPixels[j * MASK + i] |= 0xFF00;
+				int left = Math.max(0, i - rWest);
+				int right = Math.min(MASK - 1, i + rEast) + 1;
+				int a = bottomRow + right;
+				int b = topRow + right;
+				int c = bottomRow + left;
+				int d = topRow + left;
+				int k = base + i;
+				int pixel = pixels[k];
+				boolean isClear = notKnown[a] - notKnown[b] - notKnown[c] + notKnown[d] == 0;
+				if (isClear) {
+					pixel |= 0xFF00;
 				} else if (notUnknown[a] - notUnknown[b] - notUnknown[c] + notUnknown[d] == 0) {
-					this.maskPixels[j * MASK + i] |= 0xFF0000;
+					pixel |= 0xFF0000;
 				}
+				int alpha = 255;
+				if (hasMemory) {
+					alpha = 255 - Math.round(remembered[k] * 255);
+					pixel = (pixel & 0xFFFFFF) | (alpha << 24);
+				}
+				pixels[k] = pixel;
+				if (!isClear || alpha != 255) {
+					lineNotClear++;
+					anyNotClear = true;
+				}
+				notClear[dstRow + i] = notClear[prevRow + i] + lineNotClear;
 			}
 		}
+		this.builtAllClear = !anyNotClear;
 	}
 
 	private final float[] blurA = new float[MASK * MASK];
 	private final float[] blurB = new float[MASK * MASK];
+
+	private final float[] blurColSums = new float[MASK];
 
 	/**
 	 * Rounds the known area off so the fog edge follows a smooth line instead of chunk steps.
@@ -1107,18 +1314,21 @@ public final class MapViewport {
 	 * original, so the fog only ever grows over the edge and never uncovers ground with no data.
 	 */
 	private void roundOff(int radius) {
-		for (int i = 0; i < this.maskPixels.length; i++) {
-			this.blurA[i] = (this.maskPixels[i] & 0xFF) / 255.0F;
+		int[] pixels = this.maskPixels;
+		float[] a = this.blurA;
+		float[] b = this.blurB;
+		for (int i = 0; i < pixels.length; i++) {
+			a[i] = (pixels[i] & 0xFF) * (1.0F / 255.0F);
 		}
-		boxBlur(this.blurA, this.blurB, radius, true);
-		boxBlur(this.blurB, this.blurA, radius, false);
-		boxBlur(this.blurA, this.blurB, radius, true);
-		boxBlur(this.blurB, this.blurA, radius, false);
-		for (int i = 0; i < this.maskPixels.length; i++) {
-			float t = Math.max(0, Math.min(1, (this.blurA[i] - 0.5F) / 0.35F));
+		boxBlurHorizontal(a, b, radius);
+		this.boxBlurVertical(b, a, radius);
+		boxBlurHorizontal(a, b, radius);
+		this.boxBlurVertical(b, a, radius);
+		for (int i = 0; i < pixels.length; i++) {
+			float t = Math.max(0, Math.min(1, (a[i] - 0.5F) / 0.35F));
 			float rounded = t * t * (3 - 2 * t);
-			int known = Math.min(this.maskPixels[i] & 0xFF, Math.round(rounded * 255));
-			this.maskPixels[i] = 0xFF000000 | known;
+			int known = Math.min(pixels[i] & 0xFF, Math.round(rounded * 255));
+			pixels[i] = 0xFF000000 | known;
 		}
 	}
 
@@ -1152,26 +1362,60 @@ public final class MapViewport {
 		}
 	}
 
-	private static void boxBlur(float[] from, float[] to, int radius, boolean horizontal) {
+	private static void boxBlurHorizontal(float[] from, float[] to, int radius) {
 		float scale = 1.0F / (2 * radius + 1);
+		int midEnd = MASK - 1 - radius;
 		for (int line = 0; line < MASK; line++) {
-			float sum = 0;
-			for (int k = -radius; k <= radius; k++) {
-				sum += from[index(line, Math.max(0, Math.min(MASK - 1, k)), horizontal)];
+			int base = line * MASK;
+			float first = from[base];
+			float last = from[base + MASK - 1];
+			float sum = first * (radius + 1);
+			for (int k = 1; k <= radius; k++) {
+				sum += from[base + Math.min(MASK - 1, k)];
 			}
-			for (int k = 0; k < MASK; k++) {
-				to[index(line, k, horizontal)] = sum * scale;
+			int k = 0;
+			int leftEnd = Math.min(radius, MASK);
+			for (; k < leftEnd; k++) {
+				to[base + k] = sum * scale;
+				int add = Math.min(MASK - 1, k + radius + 1);
+				sum += from[base + add] - first;
+			}
+			for (; k < midEnd; k++) {
+				to[base + k] = sum * scale;
+				sum += from[base + k + radius + 1] - from[base + k - radius];
+			}
+			for (; k < MASK; k++) {
+				to[base + k] = sum * scale;
 				int add = Math.min(MASK - 1, k + radius + 1);
 				int drop = Math.max(0, k - radius);
-				sum += from[index(line, add, horizontal)] - from[index(line, drop, horizontal)];
+				sum += (add == MASK - 1 ? last : from[base + add]) - from[base + drop];
 			}
 		}
 	}
 
-	/** The soft known share ({@link #writeSoft}) into the detail texture's blue, a texel a mask texel. */
-	private void writeDetail() {
-		for (int k = 0; k < MASK * MASK; k++) {
-			this.detailPixels[k] = (this.softBytes[k] & 0xFF) << 16;
+	/** Row-major vertical box blur: sequential stride-1 access across columns avoids 1 KiB cache-line thrashing. */
+	private void boxBlurVertical(float[] from, float[] to, int radius) {
+		float scale = 1.0F / (2 * radius + 1);
+		float[] sums = this.blurColSums;
+		float firstWeight = radius + 1;
+		for (int x = 0; x < MASK; x++) {
+			sums[x] = from[x] * firstWeight;
+		}
+		for (int k = 1; k <= radius; k++) {
+			int row = Math.min(MASK - 1, k) * MASK;
+			for (int x = 0; x < MASK; x++) {
+				sums[x] += from[row + x];
+			}
+		}
+		for (int y = 0; y < MASK; y++) {
+			int dst = y * MASK;
+			int addRow = Math.min(MASK - 1, y + radius + 1) * MASK;
+			int dropRow = Math.max(0, y - radius) * MASK;
+			for (int x = 0; x < MASK; x++) {
+				float s = sums[x];
+				to[dst + x] = s * scale;
+				sums[x] = s + from[addRow + x] - from[dropRow + x];
+			}
 		}
 	}
 
@@ -1180,12 +1424,13 @@ public final class MapViewport {
 	private final int[] notEmptyCounts = new int[(MASK + 1) * (MASK + 1)];
 
 	/**
-	 * The known share as fog.fsh's knownSoft reads it, at each texel's middle, for the detail
-	 * texture's blue: one blur of nine taps (the middle, four at the radius, four on the diagonals at
-	 * 1.9 times it, each read filtered between texels and clamped at the mask's edge) or, for the
-	 * wide surface fog, half of that and half of the same at 2.4 times the radius. Filtered between
-	 * texels the shader then reads the same as it would have worked out, to well under a step of the
-	 * mask's bytes. Texels whose whole blur reach is all known or all unknown are just that.
+	 * The known share as fog.fsh's knownSoft reads it, at each texel's middle, written directly
+	 * into the detail texture's blue channel: one blur of nine taps (the middle, four at the
+	 * radius, four on the diagonals at 1.9 times it, each read filtered between texels and clamped
+	 * at the mask's edge) or, for the wide surface fog, half of that and half of the same at 2.4
+	 * times the radius. Filtered between texels the shader then reads the same as it would have
+	 * worked out, to well under a step of the mask's bytes. Texels whose whole blur reach is all
+	 * known or all unknown are just that.
 	 */
 	private void writeSoft(double texel, boolean cave, boolean fast) {
 		double units = cave ? 2.5 : 7;
@@ -1194,64 +1439,99 @@ public final class MapViewport {
 		double far = Math.max(units * 2.4 / texel, 1);
 		int reach = (int) Math.ceil(1.9 * (wide ? far : near)) + 2;
 		int row = MASK + 1;
-		for (int j = 0; j < MASK; j++) {
-			int lineNotFull = 0;
-			int lineNotEmpty = 0;
-			for (int i = 0; i < MASK; i++) {
-				int k = j * MASK + i;
-				int known = this.maskPixels[k] & 0xFF;
-				this.knownShare[k] = known / 255.0F;
-				lineNotFull += known == 0xFF ? 0 : 1;
-				lineNotEmpty += known == 0 ? 0 : 1;
-				this.notFullCounts[(j + 1) * row + i + 1] = this.notFullCounts[j * row + i + 1] + lineNotFull;
-				this.notEmptyCounts[(j + 1) * row + i + 1] = this.notEmptyCounts[j * row + i + 1] + lineNotEmpty;
-			}
-		}
+		int[] notFull = this.notFullCounts;
+		int[] notEmpty = this.notEmptyCounts;
+		int[] detail = this.detailPixels;
+		float[] known = this.knownShare;
+		// Precompute integer steps and fractional weights for the constant blur radii once per build
+		// instead of calling Math.floor() 18 times per edge texel.
+		int nRi = (int) Math.floor(near);
+		float nRt = (float) (near - nRi);
+		int nDi = (int) Math.floor(near * 1.9);
+		float nDt = (float) (near * 1.9 - nDi);
+		int fRi = wide ? (int) Math.floor(far) : 0;
+		float fRt = wide ? (float) (far - fRi) : 0;
+		int fDi = wide ? (int) Math.floor(far * 1.9) : 0;
+		float fDt = wide ? (float) (far * 1.9 - fDi) : 0;
 		for (int j = 0; j < MASK; j++) {
 			int t = Math.max(0, j - reach);
 			int b = Math.min(MASK - 1, j + reach) + 1;
+			int tRow = t * row;
+			int bRow = b * row;
+			int base = j * MASK;
 			for (int i = 0; i < MASK; i++) {
 				int l = Math.max(0, i - reach);
 				int r = Math.min(MASK - 1, i + reach) + 1;
-				float soft;
-				if (this.notFullCounts[b * row + r] - this.notFullCounts[t * row + r] - this.notFullCounts[b * row + l] + this.notFullCounts[t * row + l] == 0) {
-					soft = 1;
-				} else if (this.notEmptyCounts[b * row + r] - this.notEmptyCounts[t * row + r] - this.notEmptyCounts[b * row + l] + this.notEmptyCounts[t * row + l] == 0) {
-					soft = 0;
+				int bR = bRow + r;
+				int tR = tRow + r;
+				int bL = bRow + l;
+				int tL = tRow + l;
+				int softByte;
+				if (notFull[bR] - notFull[tR] - notFull[bL] + notFull[tL] == 0) {
+					softByte = 255;
+				} else if (notEmpty[bR] - notEmpty[tR] - notEmpty[bL] + notEmpty[tL] == 0) {
+					softByte = 0;
 				} else {
-					soft = this.blurAt(i + 0.5, j + 0.5, near);
+					float soft = blurAtFast(known, i, j, nRi, nRt, nDi, nDt);
 					if (wide) {
-						soft = 0.5F * soft + 0.5F * this.blurAt(i + 0.5, j + 0.5, far);
+						soft = 0.5F * soft + 0.5F * blurAtFast(known, i, j, fRi, fRt, fDi, fDt);
 					}
+					softByte = Math.round(soft * 255);
 				}
-				this.softBytes[j * MASK + i] = (byte) Math.round(soft * 255);
+				detail[base + i] = softByte << 16;
 			}
 		}
 	}
 
-	/** The known share blurred over {@code r} texels around (x, y), in texels, so chunk-shaped edges melt away. */
-	private float blurAt(double x, double y, double r) {
-		double d = r * 1.9;
-		return this.knownAt(x, y) * 0.2F
-			+ (this.knownAt(x + r, y) + this.knownAt(x - r, y) + this.knownAt(x, y + r) + this.knownAt(x, y - r)) * 0.1F
-			+ (this.knownAt(x + d, y + d) + this.knownAt(x - d, y + d) + this.knownAt(x + d, y - d) + this.knownAt(x - d, y - d)) * 0.1F;
+	/**
+	 * Exact equivalent of 9-tap bilinear blur at texel centre {@code (i + 0.5, j + 0.5)} using
+	 * precomputed integer steps {@code ri}/{@code di} and fractional weights {@code rt}/{@code dt}.
+	 */
+	private static float blurAtFast(float[] known, int i, int j, int ri, float rt, int di, float dt) {
+		int row = j * MASK;
+		float center = known[row + i];
+		// +r horizontal (i + ri + rt, j)
+		int xp0 = clampMask(i + ri);
+		int xp1 = clampMask(i + ri + 1);
+		float hPlus = known[row + xp0] + (known[row + xp1] - known[row + xp0]) * rt;
+		// -r horizontal (i - ri - rt, j) = floor(i - ri - rt)
+		int xm0 = clampMask(rt == 0 ? i - ri : i - ri - 1);
+		int xm1 = clampMask(rt == 0 ? i - ri + 1 : i - ri);
+		float rtm = rt == 0 ? 0 : 1.0F - rt;
+		float hMinus = known[row + xm0] + (known[row + xm1] - known[row + xm0]) * rtm;
+		// +r vertical (i, j + ri + rt)
+		int yp0 = clampMask(j + ri) * MASK;
+		int yp1 = clampMask(j + ri + 1) * MASK;
+		float vPlus = known[yp0 + i] + (known[yp1 + i] - known[yp0 + i]) * rt;
+		// -r vertical (i, j - ri - rt)
+		int ym0 = clampMask(rt == 0 ? j - ri : j - ri - 1) * MASK;
+		int ym1 = clampMask(rt == 0 ? j - ri + 1 : j - ri) * MASK;
+		float vMinus = known[ym0 + i] + (known[ym1 + i] - known[ym0 + i]) * rtm;
+		// 4 diagonals at (±d, ±d)
+		int dxp0 = clampMask(i + di);
+		int dxp1 = clampMask(i + di + 1);
+		int dxm0 = clampMask(dt == 0 ? i - di : i - di - 1);
+		int dxm1 = clampMask(dt == 0 ? i - di + 1 : i - di);
+		int dyp0 = clampMask(j + di) * MASK;
+		int dyp1 = clampMask(j + di + 1) * MASK;
+		int dym0 = clampMask(dt == 0 ? j - di : j - di - 1) * MASK;
+		int dym1 = clampMask(dt == 0 ? j - di + 1 : j - di) * MASK;
+		float dtm = dt == 0 ? 0 : 1.0F - dt;
+		float dPP = bilerp(known, dxp0, dxp1, dyp0, dyp1, dt, dt);
+		float dMP = bilerp(known, dxm0, dxm1, dyp0, dyp1, dtm, dt);
+		float dPM = bilerp(known, dxp0, dxp1, dym0, dym1, dt, dtm);
+		float dMM = bilerp(known, dxm0, dxm1, dym0, dym1, dtm, dtm);
+		return center * 0.2F + (hPlus + hMinus + vPlus + vMinus) * 0.1F + (dPP + dMP + dPM + dMM) * 0.1F;
 	}
 
-	/** The known share at (x, y) in texels, filtered between texel middles and clamped at the edge, as the graphics card reads it. */
-	private float knownAt(double x, double y) {
-		double fx = x - 0.5;
-		double fy = y - 0.5;
-		int i0 = (int) Math.floor(fx);
-		int j0 = (int) Math.floor(fy);
-		float tx = (float) (fx - i0);
-		float ty = (float) (fy - j0);
-		int i1 = Math.min(MASK - 1, Math.max(0, i0 + 1));
-		int j1 = Math.min(MASK - 1, Math.max(0, j0 + 1));
-		i0 = Math.min(MASK - 1, Math.max(0, i0));
-		j0 = Math.min(MASK - 1, Math.max(0, j0));
-		float top = this.knownShare[j0 * MASK + i0] + (this.knownShare[j0 * MASK + i1] - this.knownShare[j0 * MASK + i0]) * tx;
-		float bottom = this.knownShare[j1 * MASK + i0] + (this.knownShare[j1 * MASK + i1] - this.knownShare[j1 * MASK + i0]) * tx;
-		return top + (bottom - top) * ty;
+	private static float bilerp(float[] known, int i0, int i1, int row0, int row1, float tx, float ty) {
+		float top = known[row0 + i0] + (known[row0 + i1] - known[row0 + i0]) * tx;
+		float bot = known[row1 + i0] + (known[row1 + i1] - known[row1 + i0]) * tx;
+		return top + (bot - top) * ty;
+	}
+
+	private static int clampMask(int v) {
+		return v < 0 ? 0 : v >= MASK ? MASK - 1 : v;
 	}
 
 	private static int index(int line, int k, boolean horizontal) {
@@ -1276,7 +1556,9 @@ public final class MapViewport {
 			this.fogLayer.close();
 			this.fogLayer = null;
 		}
-		this.layerKey = null;
+		this.layerValid = false;
+		this.uploadedAllClear = false;
+		this.hasUploadedMask = false;
 		this.maskInputs = null;
 		// The full map or an export preview may have grown the tile table to thousands of keys.
 		MASK_TILES.shrink();
