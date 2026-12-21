@@ -194,13 +194,9 @@ public final class GpuTileBaker {
 		};
 	}
 
-	/**
-	 * The share of frame time background tiles may take right now: {@link #BACKGROUND_SHARE} while
-	 * playing so a long fill doesn't weigh on the game, and a larger share with the game paused or
-	 * the map open, when the player is waiting on what the fill is drawing.
-	 */
+	/** The share of frame time background tiles may take right now; see {@link #BACKGROUND_SHARE}. */
 	private static double backgroundShare() {
-		return SavedChunkImport.playing() ? BACKGROUND_SHARE : Math.max(BACKGROUND_SHARE, Math.max(SHARE, 0.5));
+		return SavedChunkImport.playing() ? BACKGROUND_SHARE : SHARE;
 	}
 
 	/**
@@ -287,12 +283,10 @@ public final class GpuTileBaker {
 	}
 
 	private static boolean drawQueued(long now) {
-		boolean playing = SavedChunkImport.playing();
 		if (lastFrame != 0) {
-			long dt = Math.max(0L, now - lastFrame);
 			// Never more than a few bakes' worth saved up, so a long pause doesn't buy a burst.
-			budget = Math.min(budget + SHARE * dt, 3 * cost());
-			backgroundBudget = Math.min(backgroundBudget + backgroundShare() * dt, (playing ? 1 : 3) * cost());
+			budget = Math.min(budget + SHARE * (now - lastFrame), 3 * cost());
+			backgroundBudget = Math.min(backgroundBudget + backgroundShare() * (now - lastFrame), cost());
 		}
 		lastFrame = now;
 		boolean drew = false;
@@ -354,12 +348,9 @@ public final class GpuTileBaker {
 		return Math.max(renderCost, gpuCost);
 	}
 
-	/** Cap a single sample's effect on the budget EMA so one-off driver or GC stalls don't throttle dozens of tiles. */
-	private static final long MAX_EMA_SAMPLE_NANOS = 50_000_000L;
-
 	/** A backend's word on how long recording a bake took on the render thread. */
 	static void recorded(long nanos) {
-		renderCost = renderCost * 0.9 + Math.min(nanos, MAX_EMA_SAMPLE_NANOS) * 0.1;
+		renderCost = renderCost * 0.9 + nanos * 0.1;
 	}
 
 	private static final AtomicLong STAT_COUNT = new AtomicLong();
@@ -685,7 +676,7 @@ public final class GpuTileBaker {
 				return;
 			}
 			if (gpuNanos > 0) {
-				gpuCost = gpuCost * 0.9 + Math.min(gpuNanos, MAX_EMA_SAMPLE_NANOS) * 0.1;
+				gpuCost = gpuCost * 0.9 + gpuNanos * 0.1;
 			}
 			Timing timing = new Timing(
 				this.mesh.buildNanos, this.packNanos, recordNanos, gpuNanos, System.nanoTime() - this.submitted,
