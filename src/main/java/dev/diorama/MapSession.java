@@ -76,20 +76,6 @@ public final class MapSession {
 	private final Queue<Portals.Spot> savedPortals = new ConcurrentLinkedQueue<>();
 	private final Lights lights;
 	private final Map<Long, Pending> pending = new LinkedHashMap<>();
-	/** Cached {@link #autoLayer} computed once per tick instead of scanning sky light every frame. */
-	private @Nullable Entity cachedAutoViewer;
-	private boolean cachedPreferSurface;
-	private int cachedAutoX = Integer.MIN_VALUE;
-	private int cachedAutoY = Integer.MIN_VALUE;
-	private int cachedAutoZ = Integer.MIN_VALUE;
-	private int cachedAutoLayer = TileKey.SURFACE;
-	private boolean cachedAutoValid;
-	/** Cached overlay settings so {@link #tickSession} doesn't allocate a new {@link Overlays} every tick. */
-	private boolean lastOverlaysOn;
-	private boolean lastSpawnSpots;
-	private @Nullable Long lastSlimeSeed;
-	/** Reusable mutable position for {@link #depthToSky}. */
-	private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
 	/** Last known viewer chunk, kept for flushing {@link #pending} after the client leaves the level. */
 	private int lastPlayerChunkX;
 	private int lastPlayerChunkZ;
@@ -709,18 +695,16 @@ public final class MapSession {
 		String dimension = this.level.dimension().identifier().toString();
 		// Under fog of war only what the player has seen shows, and these aren't that.
 		WaypointStore pins = fog ? null : WaypointStore.get();
-		if (!this.savedPortals.isEmpty()) {
-			List<Portals.Spot> saved = new ArrayList<>();
-			for (Portals.Spot spot; (spot = this.savedPortals.poll()) != null; ) {
-				saved.add(spot);
-			}
-			if (pins != null) {
-				Portals.add(saved, dimension, pins, this.map.roof());
-			}
+		List<Portals.Spot> saved = new ArrayList<>();
+		for (Portals.Spot spot; (spot = this.savedPortals.poll()) != null; ) {
+			saved.add(spot);
 		}
-		if (pins != null && viewer != null && this.ticks % 20 == 0) {
-			BlockPos at = viewer.blockPosition();
-			Portals.playerAt(at.getX(), at.getY(), at.getZ(), dimension, pins, this.map.world());
+		if (pins != null) {
+			Portals.add(saved, dimension, pins, this.map.roof());
+			if (viewer != null && this.ticks % 20 == 0) {
+				BlockPos at = viewer.blockPosition();
+				Portals.playerAt(at.getX(), at.getY(), at.getZ(), dimension, pins, this.map.world());
+			}
 		}
 		int budget = SNAPSHOTS_PER_TICK;
 		Iterator<Map.Entry<Long, Pending>> it = this.pending.entrySet().iterator();
@@ -758,20 +742,7 @@ public final class MapSession {
 		this.map.setDepthCaves(settings.legibleCaves);
 		boolean spawnSpots = settings.spawnSpots != Settings.SpawnSpots.OFF;
 		boolean overlays = settings.chunkGrid || settings.slimeChunks || spawnSpots;
-		if (!overlays) {
-			if (this.lastOverlaysOn) {
-				this.lastOverlaysOn = false;
-				this.map.setOverlays(null);
-			}
-		} else {
-			Long seed = this.slimeSeed();
-			if (!this.lastOverlaysOn || this.lastSpawnSpots != spawnSpots || !java.util.Objects.equals(this.lastSlimeSeed, seed)) {
-				this.lastOverlaysOn = true;
-				this.lastSpawnSpots = spawnSpots;
-				this.lastSlimeSeed = seed;
-				this.map.setOverlays(new Overlays(seed, spawnSpots));
-			}
-		}
+		this.map.setOverlays(overlays ? new Overlays(this.slimeSeed(), spawnSpots) : null);
 		this.map.update();
 		this.crafts.tick(viewer, this.ticks);
 		if (viewer != null) {
@@ -783,9 +754,6 @@ public final class MapSession {
 				this.updateCaveLayer(viewer);
 				this.updateSight(viewer);
 			}
-			this.refreshAutoLayer(viewer);
-		} else {
-			this.cachedAutoValid = false;
 		}
 	}
 
@@ -896,45 +864,17 @@ public final class MapSession {
 		return Math.floorDiv(Mth.floor(feetY) + 7, 4) * 4;
 	}
 
-	/** The layer the minimap should show right now (computed once per tick and reused across frames). */
+	/** The layer the minimap should show right now. */
 	public int autoLayer(Entity viewer) {
 		if (!this.underground) {
 			return TileKey.SURFACE;
 		}
-		boolean preferSurface = Settings.get().preferSurface;
-		int ex = Mth.floor(viewer.getX());
-		int ey = Mth.floor(viewer.getEyeY());
-		int ez = Mth.floor(viewer.getZ());
-		if (this.cachedAutoValid && this.cachedAutoViewer == viewer && this.cachedPreferSurface == preferSurface
-			&& this.cachedAutoX == ex && this.cachedAutoY == ey && this.cachedAutoZ == ez) {
-			return this.cachedAutoLayer;
+		// A roof overhead isn't the same as being in a cave. Unless the player asks for caves
+		// anyway, keep the surface view until there's real rock above them.
+		if (Settings.get().preferSurface && this.depthToSky(BlockPos.containing(viewer.getEyePosition())) < MIN_CAVE_DEPTH) {
+			return TileKey.SURFACE;
 		}
-		return this.refreshAutoLayer(viewer);
-	}
-
-	private int refreshAutoLayer(Entity viewer) {
-		boolean preferSurface = Settings.get().preferSurface;
-		int ex = Mth.floor(viewer.getX());
-		int ey = Mth.floor(viewer.getEyeY());
-		int ez = Mth.floor(viewer.getZ());
-		int layer;
-		if (!this.underground) {
-			layer = TileKey.SURFACE;
-		} else if (preferSurface && this.depthToSky(ex, ey, ez) < MIN_CAVE_DEPTH) {
-			// A roof overhead isn't the same as being in a cave. Unless the player asks for caves
-			// anyway, keep the surface view until there's real rock above them.
-			layer = TileKey.SURFACE;
-		} else {
-			layer = this.caveLayer(viewer);
-		}
-		this.cachedAutoViewer = viewer;
-		this.cachedPreferSurface = preferSurface;
-		this.cachedAutoX = ex;
-		this.cachedAutoY = ey;
-		this.cachedAutoZ = ez;
-		this.cachedAutoLayer = layer;
-		this.cachedAutoValid = true;
-		return layer;
+		return this.caveLayer(viewer);
 	}
 
 	/** The cave slice for where the viewer is, as the minimap shows it underground. */
@@ -951,12 +891,12 @@ public final class MapSession {
 	}
 
 	/** Blocks between the eye and the first place open to the sky, or more than {@link #MAX_SKY_DEPTH}. */
-	private int depthToSky(int eyeX, int eyeY, int eyeZ) {
-		BlockPos.MutableBlockPos pos = this.scratchPos;
-		int top = Math.min(this.level.getMaxY(), eyeY + MAX_SKY_DEPTH);
-		for (int y = eyeY; y <= top; y++) {
-			if (this.level.getBrightness(LightLayer.SKY, pos.set(eyeX, y, eyeZ)) >= 15) {
-				return y - eyeY;
+	private int depthToSky(BlockPos eye) {
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		int top = Math.min(this.level.getMaxY(), eye.getY() + MAX_SKY_DEPTH);
+		for (int y = eye.getY(); y <= top; y++) {
+			if (this.level.getBrightness(LightLayer.SKY, pos.set(eye.getX(), y, eye.getZ())) >= 15) {
+				return y - eye.getY();
 			}
 		}
 		return MAX_SKY_DEPTH + 1;

@@ -266,21 +266,8 @@ public final class Waypoint {
 		return this.name;
 	}
 
-	/** Cached result of {@link #initialsFor} for {@link #cachedInitialsName} so {@link #label} doesn't regex-split every frame. */
-	private transient @org.jspecify.annotations.Nullable String cachedInitialsName;
-	private transient @org.jspecify.annotations.Nullable String cachedInitials;
-
 	public String label() {
-		if (!this.initials.isEmpty()) {
-			return this.initials;
-		}
-		if (this.cachedInitials != null && this.name == this.cachedInitialsName) {
-			return this.cachedInitials;
-		}
-		String computed = initialsFor(this.name);
-		this.cachedInitialsName = this.name;
-		this.cachedInitials = computed;
-		return computed;
+		return this.initials.isEmpty() ? initialsFor(this.name) : this.initials;
 	}
 
 	public double distanceTo(double px, double py, double pz) {

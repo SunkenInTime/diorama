@@ -37,9 +37,6 @@ public final class MinimapFrames {
 	private static final int LARGEST_FILE = 2048;
 	private static final String FOLDER = "textures/gui/minimap_frame/";
 	private static final Map<String, Optional<Picture>> PICTURES = new HashMap<>();
-	/** Fast enum-indexed lookup cache (frame.ordinal() * 2 + (round ? 1 : 0)) to avoid per-frame string allocations. */
-	private static final @Nullable Picture[] FAST_PICTURES = new Picture[Settings.Frame.values().length * 2];
-	private static final boolean[] FAST_LOADED = new boolean[Settings.Frame.values().length * 2];
 
 	private MinimapFrames() {
 	}
@@ -53,15 +50,7 @@ public final class MinimapFrames {
 		if (frame == Settings.Frame.NONE) {
 			return;
 		}
-		int slot = frame.ordinal() * 2 + (round ? 1 : 0);
-		Picture picture;
-		if (FAST_LOADED[slot]) {
-			picture = FAST_PICTURES[slot];
-		} else {
-			picture = picture(frame.name().toLowerCase(Locale.ROOT) + (round ? "_round" : "_square"));
-			FAST_PICTURES[slot] = picture;
-			FAST_LOADED[slot] = true;
-		}
+		Picture picture = picture(frame.name().toLowerCase(Locale.ROOT) + (round ? "_round" : "_square"));
 		if (picture == null) {
 			return;
 		}
@@ -95,9 +84,6 @@ public final class MinimapFrames {
 	public static void reload() {
 		PICTURES.values().forEach(known -> known.ifPresent(picture -> picture.texture.close()));
 		PICTURES.clear();
-		java.util.Arrays.fill(FAST_PICTURES, null);
-		java.util.Arrays.fill(FAST_LOADED, false);
-		last = null;
 	}
 
 	/**

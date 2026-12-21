@@ -77,14 +77,11 @@ public final class MinimapHud implements HudElement {
 	private static int lastBossBars;
 	/** Where the HUD minimap was last drawn: x, y, size, and its height with its lines. Null when it wasn't. */
 	private static int @Nullable [] shown;
-	private static final int[] SHOWN_BUF = new int[4];
 	/**
 	 * What the HUD minimap last covered, for the effect icons to keep clear of: its frame x0, y0,
 	 * x1, y1, then its lines the same way, or 0s with none. Null when it wasn't drawn.
 	 */
 	private static int @Nullable [] covered;
-	private static final int[] COVERED_BUF = new int[8];
-	private static final String[] COMPASS_LETTERS = {"N", "E", "S", "W"};
 	/** How far this frame's effect icons are moved, x and y (see EffectIconsMixin). */
 	private static final int[] effectShift = new int[2];
 	/** A size the position screen keeps the minimap at while it's dragged, or 0. */
@@ -104,13 +101,9 @@ public final class MinimapHud implements HudElement {
 	private boolean showing;
 	/** When the minimap started holding the old slice, or -1 when it isn't. */
 	private long holdStart = -1;
-	/** Reusable per-frame scratch buffers to avoid HUD allocations. */
-	private final int[] placeBuf = new int[3];
-	private final int[] boundsBuf = new int[8];
+	/** The waypoints within the distance limit, made again in place each frame the limit is on. */
 	private final List<Waypoint> nearWaypoints = new ArrayList<>();
-	private @Nullable Object lastDimKey;
-	private String lastDimString = "";
-	/** Cached {@link #infoLines} keyed by position, clock minute, darkness, level, language and settings. */
+	/** The last {@link #infoLines}, kept while the block stood on, the clock's minute, the darkness, the level, the language and the settings stay the same. */
 	private final List<InfoLine> cachedInfo = new ArrayList<>(3);
 	private boolean infoCacheValid;
 	private int infoX;
@@ -167,29 +160,18 @@ public final class MinimapHud implements HudElement {
 		// The enlarge key shows it bigger, growing away from the edges it's placed by.
 		int size = DioramaClient.minimapEnlarged() ? Math.round(settings.minimapSize * settings.minimapEnlarged / 100.0F) : settings.minimapSize;
 		int[] bounds = this.draw(graphics, partialTick, Anchor.of(settings), bossBars, size);
-		SHOWN_BUF[0] = bounds[4];
-		SHOWN_BUF[1] = bounds[5];
-		SHOWN_BUF[2] = bounds[6];
-		SHOWN_BUF[3] = bounds[7];
-		shown = SHOWN_BUF;
+		shown = new int[] {bounds[4], bounds[5], bounds[6], bounds[7]};
 		int x = bounds[4];
 		int y = bounds[5];
 		int mapSize = bounds[6];
 		boolean lines = bounds[3] > y + mapSize + 2;
-		COVERED_BUF[0] = x - 2;
-		COVERED_BUF[1] = y - 2;
-		COVERED_BUF[2] = x + mapSize + 2;
-		COVERED_BUF[3] = y + mapSize + 2;
-		COVERED_BUF[4] = lines ? bounds[0] : 0;
-		COVERED_BUF[5] = lines ? y + mapSize + 2 : 0;
-		COVERED_BUF[6] = lines ? bounds[2] : 0;
-		COVERED_BUF[7] = lines ? bounds[3] : 0;
-		covered = COVERED_BUF;
+		covered = new int[] {x - 2, y - 2, x + mapSize + 2, y + mapSize + 2,
+			lines ? bounds[0] : 0, lines ? y + mapSize + 2 : 0, lines ? bounds[2] : 0, lines ? bounds[3] : 0};
 	}
 
 	/** Where the HUD minimap was drawn this frame: x, y, size, and its height with its lines. Null when it wasn't. */
 	public static int @Nullable [] shown() {
-		return shown == null ? null : shown.clone();
+		return shown;
 	}
 
 	/** What the HUD minimap covered this frame, its frame then its lines (see {@link #covered}), or null when it wasn't drawn. */
@@ -291,7 +273,7 @@ public final class MinimapHud implements HudElement {
 		float text = TextSize.scale(settings.minimapTextSize);
 		// Each line is the game's text and a pixel of its shadow, with a pixel between lines.
 		int infoHeight = (int) Math.ceil(info.size() * 10 * text);
-		int[] placed = place(anchor, heldSize > 0 ? heldSize : wanted, heldSize <= 0, graphics.guiWidth(), graphics.guiHeight(), infoHeight, bossBars, this.placeBuf);
+		int[] placed = place(anchor, heldSize > 0 ? heldSize : wanted, heldSize <= 0, graphics.guiWidth(), graphics.guiHeight(), infoHeight, bossBars);
 		int x = placed[0];
 		int y = placed[1];
 		int size = placed[2];
@@ -301,13 +283,7 @@ public final class MinimapHud implements HudElement {
 		float turn = settings.minimapLockNorth ? 0 : turn(yaw);
 		double centerU = Projection.u(pos.x, pos.z);
 		double centerV = Projection.v(pos.x, pos.y, pos.z);
-		int layer;
-		if (this.showing && wantedLayer == this.shownLayer) {
-			this.holdStart = -1;
-			layer = this.shownLayer;
-		} else {
-			layer = this.layerToShow(session.map(), new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), wantedLayer), wantedLayer));
-		}
+		int layer = this.layerToShow(session.map(), new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), wantedLayer), wantedLayer));
 		float opacity = settings.opacity();
 		float fadeIn = this.fadeStart < 0 ? 1 : (System.currentTimeMillis() - this.fadeStart) / (float) LAYER_FADE_MS;
 		if (fadeIn < 1) {
@@ -323,30 +299,18 @@ public final class MinimapHud implements HudElement {
 		MapViewport.View view = new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), layer), layer, round, true, turn);
 		// What lies on the ground is drawn over all the ground a turned minimap can show, and cut to the minimap.
 		MapViewport.View ground = view.ground();
-		Runnable lit;
-		if (layer == TileKey.SURFACE || session.map().roofless()) {
-			session.lights().close();
-			lit = null;
-		} else {
-			lit = () -> session.lights().draw(graphics, ground, partialTick, shownOpacity, ServerRules.radarAllowed() && settings.radarOnMinimap);
-		}
-		this.viewport.draw(graphics, session.map(), view, 0, Settings.get().claims == Settings.ClaimsShown.ALWAYS, true, lit);
+		this.viewport.draw(graphics, session.map(), view, 0, Settings.get().claims == Settings.ClaimsShown.ALWAYS, true,
+			() -> session.lights().draw(graphics, ground, partialTick, shownOpacity, ServerRules.radarAllowed() && settings.radarOnMinimap));
 		graphics.enableScissor(x, y, x + size, y + size);
 		session.crafts().draw(graphics, ground, partialTick, opacity);
 		if (settings.worldBorder == Settings.WorldBorderShown.ALWAYS) {
 			this.worldBorder.draw(graphics, font, ground, mc.level, viewer);
 		}
-		Object dimKey = mc.level.dimension();
-		if (dimKey != this.lastDimKey) {
-			this.lastDimKey = dimKey;
-			this.lastDimString = mc.level.dimension().identifier().toString();
-		}
-		String dimension = this.lastDimString;
 		DrawingStore drawings = DrawingStore.get();
 		if (drawings != null && settings.drawings == Settings.DrawingsShown.ALWAYS) {
-			this.drawings.draw(graphics, font, ground, drawings.shown(dimension), null, null, false);
+			this.drawings.draw(graphics, font, ground, drawings.shown(mc.level.dimension().identifier().toString()), null, null, false);
 		}
-		DimensionId addonDimension = AddonOverlay.any() ? this.addons.dimension(dimension) : null;
+		DimensionId addonDimension = AddonOverlay.any() ? this.addons.dimension(mc.level.dimension().identifier().toString()) : null;
 		if (addonDimension != null) {
 			// Placed and turned by the overlay itself, so the minimap's own view: what can be seen is all that's cut into pieces.
 			this.addons.drawLines(graphics, view, addonDimension, false);
@@ -361,23 +325,18 @@ public final class MinimapHud implements HudElement {
 		}
 		WaypointStore store = WaypointStore.get();
 		if (store != null && settings.waypointsOnMap) {
-			List<Waypoint> shownWaypoints = store.shownIn(dimension);
-			List<Waypoint> near;
-			if (settings.waypointDistance <= 0) {
-				near = shownWaypoints;
-			} else {
+			List<Waypoint> near = store.shownIn(mc.level.dimension().identifier().toString());
+			if (settings.waypointDistance > 0) {
+				// Only with a distance limit set is any waypoint left out (see WaypointStore.isNear).
 				this.nearWaypoints.clear();
-				for (int i = 0; i < shownWaypoints.size(); i++) {
-					Waypoint w = shownWaypoints.get(i);
-					if (WaypointStore.isNear(w, viewer)) {
-						this.nearWaypoints.add(w);
+				for (Waypoint waypoint : near) {
+					if (WaypointStore.isNear(waypoint, viewer)) {
+						this.nearWaypoints.add(waypoint);
 					}
 				}
 				near = this.nearWaypoints;
 			}
-			if (!near.isEmpty()) {
-				WaypointOverlay.draw(graphics, view, WaypointOverlay.layout(view, near, false), false, null);
-			}
+			WaypointOverlay.draw(graphics, view, WaypointOverlay.layout(view, near, false), false, null);
 		}
 		Radar.draw(graphics, view, blips, false, true);
 		// On a minimap that turns, the arrow points up the screen, which is north on the map's picture.
@@ -392,8 +351,7 @@ public final class MinimapHud implements HudElement {
 		float textY = y + size + 4;
 		float left = x - 2;
 		float textRight = x + size + 2;
-		for (int i = 0; i < info.size(); i++) {
-			InfoLine line = info.get(i);
+		for (InfoLine line : info) {
 			float w = font.width(line.text()) * text;
 			// A line wider than the minimap grows away from the screen edge the minimap is placed by; it stays on screen while it fits.
 			// Centred on a whole GUI pixel, rounded down as the game's own text size always was.
@@ -408,16 +366,7 @@ public final class MinimapHud implements HudElement {
 			textRight = Math.max(textRight, tx + w + 1);
 			textY += 10 * text;
 		}
-		int[] out = this.boundsBuf;
-		out[0] = (int) Math.floor(left);
-		out[1] = y - 2;
-		out[2] = (int) Math.ceil(textRight);
-		out[3] = info.isEmpty() ? y + size + 2 : y + size + 4 + infoHeight;
-		out[4] = x;
-		out[5] = y;
-		out[6] = size;
-		out[7] = size + infoHeight;
-		return out;
+		return new int[] {(int) Math.floor(left), y - 2, (int) Math.ceil(textRight), info.isEmpty() ? y + size + 2 : y + size + 4 + infoHeight, x, y, size, size + infoHeight};
 	}
 
 	/**
@@ -478,10 +427,6 @@ public final class MinimapHud implements HudElement {
 	 * placed, it ends up on screen.
 	 */
 	static int[] place(Anchor anchor, int wanted, boolean avoidHotbar, int width, int height, int infoHeight, int bossBars) {
-		return place(anchor, wanted, avoidHotbar, width, height, infoHeight, bossBars, new int[3]);
-	}
-
-	private static int[] place(Anchor anchor, int wanted, boolean avoidHotbar, int width, int height, int infoHeight, int bossBars, int[] out) {
 		// Enlarged on a tall, narrow window, it would otherwise reach past the far side.
 		int fitted = Math.min(wanted, width - 2 * MARGIN - 4);
 		if (!anchor.top()) {
@@ -505,10 +450,7 @@ public final class MinimapHud implements HudElement {
 		size = Math.max(SMALLEST, Math.min(size, room));
 		int y = anchor.top() ? anchor.dy() : height - anchor.dy() - infoHeight - size;
 		y = Math.max(top, Math.min(y, height - MARGIN - infoHeight - size));
-		out[0] = x(anchor, size, width);
-		out[1] = y;
-		out[2] = size;
-		return out;
+		return new int[] {x(anchor, size, width), y, size};
 	}
 
 	/** The map's left edge at this size, kept on screen. */
@@ -533,7 +475,7 @@ public final class MinimapHud implements HudElement {
 	 * travel round the frame as the player turns, along a square one's edges as on Xaero's Minimap.
 	 */
 	private void turnedCompass(GuiGraphicsExtractor graphics, Font font, int x, int y, int size, float text, boolean round, float turn) {
-		String[] letters = COMPASS_LETTERS;
+		String[] letters = {"N", "E", "S", "W"};
 		int turns = Projection.facing().turns;
 		float half = size / 2.0F;
 		for (int i = 0; i < 4; i++) {
@@ -557,7 +499,7 @@ public final class MinimapHud implements HudElement {
 
 	/** Letters on the frame, by which way the map faces. At another size each grows in from its edge. */
 	private void compass(GuiGraphicsExtractor graphics, Font font, int x, int y, int size, float text) {
-		String[] letters = COMPASS_LETTERS;
+		String[] letters = {"N", "E", "S", "W"};
 		int turns = Projection.facing().turns;
 		for (int i = 0; i < 4; i++) {
 			// The letter's box at the game's text size: a pixel around the letter, two on its left.
