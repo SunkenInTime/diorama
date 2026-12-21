@@ -28,6 +28,12 @@ public final class Mipmaps {
 
 	/** Alpha-weighted average of four ABGR pixels. */
 	public static int average(int p0, int p1, int p2, int p3) {
+		if ((p0 & p1 & p2 & p3 & 0xFF000000) == 0xFF000000) {
+			int r = ((p0 & 0xFF) + (p1 & 0xFF) + (p2 & 0xFF) + (p3 & 0xFF)) >> 2;
+			int g = (((p0 >> 8) & 0xFF) + ((p1 >> 8) & 0xFF) + ((p2 >> 8) & 0xFF) + ((p3 >> 8) & 0xFF)) >> 2;
+			int b = (((p0 >> 16) & 0xFF) + ((p1 >> 16) & 0xFF) + ((p2 >> 16) & 0xFF) + ((p3 >> 16) & 0xFF)) >> 2;
+			return 0xFF000000 | (b << 16) | (g << 8) | r;
+		}
 		int a0 = p0 >>> 24;
 		int a1 = p1 >>> 24;
 		int a2 = p2 >>> 24;

@@ -116,41 +116,133 @@ public final class MapPick {
 	public int pick(double u, double v) {
 		double sin = Projection.sin();
 		double cos = Projection.cos();
+		double tDeltaY = 1 / sin;
+		double tDeltaZ = 1 / cos;
 		int x = (int) Math.floor(u);
 		int top = this.tall == null ? this.startY : this.tall.rayStart(x, v, sin, cos);
 		double z0 = (v + top * cos) / sin;
 		int by = top - 1;
 		int bz = (int) Math.floor(z0);
-		double tMaxY = 1 / sin;
-		double tMaxZ = (z0 - bz) / cos;
+		double tMaxY = tDeltaY;
+		double tMaxZ = (z0 - bz) * tDeltaZ;
 		boolean skippingRock = this.cave || this.roofless;
 		CaveCut cut = this.raised ? new CaveCut(this.reader, this.base, x, (int) Math.floor((v + this.limitY * cos) / sin) - 2, x, bz + 1) : null;
+		VoxelReader reader = this.reader;
+		byte[] kinds = this.looks.kind;
+		int chunkX = x >> 4;
+		int lx = x & 15;
+		int worldMinY = reader.minY();
+		int worldMaxY = this.source.maxY();
+		int chunkZ = Integer.MIN_VALUE;
+		VoxelReader.Decoded chunk = null;
+		int stripTop = Integer.MAX_VALUE;
+		int secY = Integer.MIN_VALUE;
+		int[] secIds = null;
+		int secSingle = -1;
 		while (by >= this.limitY && !(skippingRock && by < this.rockLimit)) {
 			if (cut != null && by >= cut.at(x, bz)) {
 				// Cut away: rock, as the baker has it.
 				skippingRock = true;
 				if (tMaxY < tMaxZ) {
 					by--;
-					tMaxY += 1 / sin;
+					tMaxY += tDeltaY;
 				} else {
 					bz--;
-					tMaxZ += 1 / cos;
+					tMaxZ += tDeltaZ;
 				}
 				continue;
 			}
-			int id = this.reader.state(x, by, bz);
-			if (id == VoxelReader.UNKNOWN) {
-				if ((this.tall == null || by < this.tall.missingTop) && (this.missing == null || !this.missing.passes(x, by, bz) || TileSpots.landedWhenSaved(this.tile, this.savedSpots, x, by, bz)) && !TileSpots.passedWhenSaved(this.tile, this.savedSpots, x, by, bz)) {
-					return UNKNOWN;
-				}
+			int id;
+			if (by < worldMinY || by >= worldMaxY) {
 				id = VoxelReader.AIR_ID;
+			} else {
+				int ncz = bz >> 4;
+				if (ncz != chunkZ) {
+					chunkZ = ncz;
+					chunk = reader.rayChunk(chunkX, chunkZ);
+					stripTop = Integer.MAX_VALUE;
+					secY = Integer.MIN_VALUE;
+				}
+				if (chunk == null) {
+					if ((this.tall == null || by < this.tall.missingTop) && (this.missing == null || !this.missing.passes(x, by, bz) || TileSpots.landedWhenSaved(this.tile, this.savedSpots, x, by, bz)) && !TileSpots.passedWhenSaved(this.tile, this.savedSpots, x, by, bz)) {
+						return UNKNOWN;
+					}
+					id = VoxelReader.AIR_ID;
+				} else {
+					if (!skippingRock && cut == null) {
+						if (stripTop == Integer.MAX_VALUE) {
+							stripTop = reader.stripOpenFrom(chunk)[lx];
+						}
+						if (by >= stripTop) {
+							int targetY = Math.max(stripTop, this.limitY) - 1;
+							int remY = by - targetY;
+							int remZ = bz - (chunkZ << 4) + 1;
+							double tExitY = tMaxY + (remY - 1) * tDeltaY;
+							double tExitZ = tMaxZ + (remZ - 1) * tDeltaZ;
+							if (tExitY < tExitZ) {
+								int kz = 0;
+								if (tMaxZ <= tExitY) {
+									kz = (int) ((tExitY - tMaxZ) / tDeltaZ) + 1;
+									while (kz > 0 && tMaxZ + (kz - 1) * tDeltaZ > tExitY) kz--;
+									while (tMaxZ + kz * tDeltaZ <= tExitY) kz++;
+								}
+								by = targetY;
+								tMaxY += remY * tDeltaY;
+								bz -= kz;
+								tMaxZ += kz * tDeltaZ;
+							} else {
+								int ky = 0;
+								if (tMaxY < tExitZ) {
+									ky = (int) ((tExitZ - tMaxY) / tDeltaY) + 1;
+									while (ky > 0 && tMaxY + (ky - 1) * tDeltaY >= tExitZ) ky--;
+									while (tMaxY + ky * tDeltaY < tExitZ) ky++;
+								}
+								bz -= remZ;
+								tMaxZ += remZ * tDeltaZ;
+								by -= ky;
+								tMaxY += ky * tDeltaY;
+							}
+							continue;
+						}
+					}
+					int nsy = by >> 4;
+					if (nsy != secY) {
+						secY = nsy;
+						secIds = reader.sectionIdsOrSingle(chunk, nsy - chunk.minSectionY);
+						secSingle = reader.lastSingleId;
+					}
+					if (secIds == null) {
+						id = secSingle;
+					} else {
+						id = secIds[((by & 15) << 8) | ((bz & 15) << 4) | lx];
+						if (!skippingRock && cut == null && kinds[id] == BlockLooks.AIR) {
+							int secMinY = Math.max(secY << 4, this.limitY);
+							int chunkMinZ = chunkZ << 4;
+							do {
+								if (tMaxY < tMaxZ) {
+									by--;
+									tMaxY += tDeltaY;
+									if (by < secMinY) break;
+								} else {
+									bz--;
+									tMaxZ += tDeltaZ;
+									if (bz < chunkMinZ) break;
+								}
+								id = secIds[((by & 15) << 8) | ((bz & 15) << 4) | lx];
+							} while (kinds[id] == BlockLooks.AIR);
+							if (by < secMinY || bz < chunkMinZ) {
+								continue;
+							}
+						}
+					}
+				}
 			}
-			byte kind = this.looks.kind[id];
-			if (skippingRock && kind != BlockLooks.SOLID && !(this.underRoof && by + 1 < this.startY && this.reader.pocket(x, by, bz))) {
+			byte kind = kinds[id];
+			if (skippingRock && kind != BlockLooks.SOLID && !(this.underRoof && by + 1 < this.startY && reader.pocket(x, by, bz))) {
 				skippingRock = false;
 			}
 			boolean underside = !skippingRock && (this.underRoof || this.depthLook) && (this.cave || this.roofless) && kind == BlockLooks.SOLID
-				&& this.reader.ceilingUnderside(x, by, bz, this.reader.lid(x, bz, cut == null ? this.startY : cut.at(x, bz), this.limitY), this.limitY);
+				&& reader.ceilingUnderside(x, by, bz, reader.lid(x, bz, cut == null ? this.startY : cut.at(x, bz), this.limitY), this.limitY);
 			// The baker passes through the underside of a ceiling once the ray has left the rock.
 			if (!skippingRock && !underside && (kind == BlockLooks.SOLID || kind == BlockLooks.LAVA || kind == BlockLooks.WATER)) {
 				// Fog of war: a cave the player hasn't seen can't be picked, or its floor would leak.
@@ -163,10 +255,10 @@ public final class MapPick {
 			}
 			if (tMaxY < tMaxZ) {
 				by--;
-				tMaxY += 1 / sin;
+				tMaxY += tDeltaY;
 			} else {
 				bz--;
-				tMaxZ += 1 / cos;
+				tMaxZ += tDeltaZ;
 			}
 		}
 		return NOTHING;
