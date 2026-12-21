@@ -155,7 +155,6 @@ public final class WaypointBeams {
 	 * added when it's off screen or the player is standing at it.
 	 */
 	void add(Waypoint waypoint) {
-		int index = this.index++;
 		Vec3 eye = this.eye;
 		double dx = waypoint.x + 0.5 - eye.x;
 		double dy = waypoint.y + 1.0 - eye.y;
@@ -164,6 +163,12 @@ public final class WaypointBeams {
 		if (ground <= GONE) {
 			return;
 		}
+		// Frustum and screen-edge cull the full column BEFORE look() so behind-camera and
+		// off-screen waypoints don't burn thousands of level.getBlockState() calls.
+		if (!this.visible(dx, dy, dz)) {
+			return;
+		}
+		int index = this.index++;
 		Sight sight = this.sights.get(waypoint.id);
 		// Each frame looks at so many blocks, and starts no new beam once it has (so it goes over by
 		// at most one beam's worth); the rest keep what they last saw, and the next frame goes on from
@@ -212,6 +217,43 @@ public final class WaypointBeams {
 				this.piece(dx, dy, dz, start, to, tipV(start), tipV(to), this.width, this.height, this.z, edge, core);
 			}
 		}
+	}
+
+	/** Whether any part of the beam column from {@code dy} to {@code dy + HEIGHT} lies in front of the camera and within the padded screen. */
+	private boolean visible(double dx, double dy, double dz) {
+		if (!WorldProjection.clip(dx, dy, dz, this.base) || !WorldProjection.clip(dx, dy + HEIGHT, dz, this.top)) {
+			return false;
+		}
+		if (this.base.w < NEAR && this.top.w < NEAR) {
+			return false;
+		}
+		if (this.base.w < NEAR) {
+			float t = (NEAR - this.base.w) / (this.top.w - this.base.w);
+			this.base.lerp(this.top, t);
+		} else if (this.top.w < NEAR) {
+			float t = (NEAR - this.top.w) / (this.base.w - this.top.w);
+			this.top.lerp(this.base, t);
+		}
+		float ax = (this.base.x / this.base.w + 1) / 2 * this.width;
+		float ay = (1 - this.base.y / this.base.w) / 2 * this.height;
+		float bx = (this.top.x / this.top.w + 1) / 2 * this.width;
+		float by = (1 - this.top.y / this.top.w) / 2 * this.height;
+		float s0 = 0;
+		float s1 = 1;
+		for (int side = 0; side < 4; side++) {
+			float p = side == 0 ? bx + MARGIN : side == 1 ? this.width + MARGIN - bx : side == 2 ? by + MARGIN : this.height + MARGIN - by;
+			float d = side == 0 ? ax - bx : side == 1 ? bx - ax : side == 2 ? ay - by : by - ay;
+			if (d == 0) {
+				if (p < 0) {
+					return false;
+				}
+			} else if (d > 0) {
+				s0 = Math.max(s0, -p / d);
+			} else {
+				s1 = Math.min(s1, -p / d);
+			}
+		}
+		return s0 < s1;
 	}
 
 	/** The texture row for a height in the beam's tip. */
