@@ -6,6 +6,7 @@ import dev.diorama.data.ChunkSnapshot;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import net.minecraft.world.level.block.Block;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -2163,6 +2164,11 @@ public final class TileBaker {
 			return constant < 0 ? 0xFFFFFF : constant;
 		}
 		ChunkSnapshot snapshot = this.reader.snapshot(x, z);
+		if (kind == BlockLooks.TINT_OWN) {
+			int own = snapshot == null ? -1 : snapshot.ownTint(Block.stateById(id), x & 15, z & 15);
+			int constant = own >= 0 ? own : this.looks.constantTint[id];
+			return constant < 0 ? 0xFFFFFF : constant;
+		}
 		if (snapshot == null) {
 			return 0xFFFFFF;
 		}

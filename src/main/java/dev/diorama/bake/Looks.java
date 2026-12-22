@@ -57,6 +57,8 @@ public abstract class Looks {
 	public static final byte TINT_FOLIAGE = 2;
 	public static final byte TINT_DRY_FOLIAGE = 3;
 	public static final byte TINT_WATER = 4;
+	/** A mod's block that may be tinted by its place: the chunk has its colours ({@link dev.diorama.data.OwnTints}), or it's {@link #constantTint}. */
+	public static final byte TINT_OWN = 5;
 
 	/** {@link #kind} of a state whose look nobody has asked for yet. */
 	protected static final byte NOT_YET = -1;
@@ -75,7 +77,7 @@ public abstract class Looks {
 	public final int[] side;
 	public final int[] sideTinted;
 	public final float[] sideTintWeight;
-	/** Fixed tint for blocks whose tint doesn't depend on the biome, or -1. */
+	/** Fixed tint for blocks whose tint doesn't depend on the biome, or -1; for {@link #TINT_OWN}, where the chunk has no colour. */
 	public final int[] constantTint;
 	/** Whether a monster can spawn standing on this block (not on leaves or glass, say). */
 	public final boolean[] spawnOn;
