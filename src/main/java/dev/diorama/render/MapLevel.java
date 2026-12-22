@@ -3,6 +3,8 @@ package dev.diorama.render;
 import dev.diorama.Claims;
 import dev.diorama.Diorama;
 import dev.diorama.Facing;
+import dev.diorama.MapSession;
+import dev.diorama.MapStyle;
 import dev.diorama.Projection;
 import dev.diorama.bake.BlockLooks;
 import dev.diorama.bake.ChunkSource;
@@ -16,6 +18,7 @@ import dev.diorama.bake.TileKey;
 import dev.diorama.bake.SurfaceArea;
 import dev.diorama.bake.TileSurface;
 import dev.diorama.bake.TileSpots;
+import dev.diorama.bake.TurnedSource;
 import dev.diorama.data.ChunkSnapshot;
 import dev.diorama.data.SeenBlocks;
 import dev.diorama.data.TileLabel;
@@ -40,8 +43,12 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import net.minecraft.core.BlockPos;
@@ -105,6 +112,44 @@ public final class MapLevel implements ChunkSource {
 		thread.setPriority(Thread.MIN_PRIORITY);
 		return thread;
 	});
+	private static final AtomicInteger CLOSER_ID = new AtomicInteger();
+	/**
+	 * Coordinates saving and closing maps off the render thread, so leaving a world or switching
+	 * dimensions never stalls frames. Cached so independent dimensions closing back-to-back never
+	 * queue behind each other.
+	 */
+	private static final ExecutorService CLOSERS = Executors.newCachedThreadPool(task -> {
+		Thread thread = new Thread(task, "diorama-map-closer-" + CLOSER_ID.incrementAndGet());
+		thread.setDaemon(true);
+		thread.setPriority(Thread.MIN_PRIORITY + 1);
+		return thread;
+	});
+	private static final Object CLOSE_LOCK = new Object();
+	private static final List<CloseJob> ACTIVE_CLOSES = new ArrayList<>();
+
+	/** One asynchronous close running off the render thread, tracked by its map folder. */
+	private static final class CloseJob {
+		final @Nullable Path folder;
+		final AtomicBoolean stopTracing = new AtomicBoolean();
+		final Object signal;
+		final CompletableFuture<Void> done = new CompletableFuture<>();
+
+		CloseJob(@Nullable Path folder, Object signal) {
+			this.folder = folder == null ? null : folder.toAbsolutePath().normalize();
+			this.signal = signal;
+		}
+
+		boolean overlaps(Path normalized) {
+			return this.folder != null && (this.folder.equals(normalized) || this.folder.startsWith(normalized) || normalized.startsWith(this.folder));
+		}
+
+		void cancelTracing() {
+			this.stopTracing.set(true);
+			synchronized (this.signal) {
+				this.signal.notifyAll();
+			}
+		}
+	}
 
 	private final int minY;
 	private final int maxY;
@@ -212,6 +257,10 @@ public final class MapLevel implements ChunkSource {
 	private int playerChunkZ;
 	private long frame;
 	private volatile boolean closed;
+	/** Facing captured when this map starts closing, so background bakes never follow another world's facing. */
+	private volatile @Nullable Facing closedFacing;
+	/** Wakes the background closer as soon as a bake lands or tracing is cancelled. */
+	private final Object finishSignal = new Object();
 	/** Tiles whose claims or a server's overlays are being painted. */
 	private final Map<Ground, Set<TileKey>> paintsInFlight = new java.util.EnumMap<>(Ground.class);
 	private final ConcurrentLinkedQueue<Painted> painted = new ConcurrentLinkedQueue<>();
@@ -263,6 +312,9 @@ public final class MapLevel implements ChunkSource {
 	}
 
 	private MapLevel(int minY, int maxY, int roof, @Nullable Path folder, boolean savedOnly) {
+		if (folder != null && !savedOnly) {
+			cancelAndAwaitFolder(folder);
+		}
 		this.minY = minY;
 		this.maxY = maxY;
 		this.roof = roof;
@@ -289,9 +341,14 @@ public final class MapLevel implements ChunkSource {
 		return new MapLevel(0, 0, roofed ? 0 : NO_ROOF, folder, true);
 	}
 
+	private Facing facing() {
+		Facing fixed = this.closedFacing;
+		return fixed != null ? fixed : Projection.facing();
+	}
+
 	@Override
 	public @Nullable ChunkSnapshot chunk(int chunkX, int chunkZ) {
-		Facing facing = Projection.facing();
+		Facing facing = this.facing();
 		ChunkSnapshot chunk = this.worldChunk(facing.worldBlockX(chunkX, chunkZ), facing.worldBlockZ(chunkX, chunkZ));
 		return chunk == null ? null : chunk.turned(facing);
 	}
@@ -393,7 +450,7 @@ public final class MapLevel implements ChunkSource {
 
 	@Override
 	public boolean isSeen(int x, int y, int z) {
-		Facing facing = Projection.facing();
+		Facing facing = this.facing();
 		return this.seen.isSeen(facing.worldBlockX(x, z), y, facing.worldBlockZ(x, z));
 	}
 
@@ -1329,23 +1386,50 @@ public final class MapLevel implements ChunkSource {
 		this.traceOnCpu(key, looks, blocks, generation, fog, overlays, store, saveTo);
 	}
 
+	/** Hands a finished bake to {@link #finished} and wakes any background closer waiting on it. */
+	private void offerFinished(TileImage image) {
+		this.finished.add(image);
+		if (this.closed) {
+			synchronized (this.finishSignal) {
+				this.finishSignal.notifyAll();
+			}
+		}
+	}
+
 	/** Traces one tile on a baker thread and hands the result to {@link #finished}. */
 	private void traceOnCpu(
 		TileKey key, BlockLooks looks, @Nullable BitSet blocks, int generation, boolean fog, @Nullable Overlays overlays, @Nullable TileStore store,
 		@Nullable TileStore saveTo
 	) {
+		this.traceOnCpu(key, looks, blocks, generation, fog, overlays, store, saveTo, null, null);
+	}
+
+	private void traceOnCpu(
+		TileKey key, BlockLooks looks, @Nullable BitSet blocks, int generation, boolean fog, @Nullable Overlays overlays, @Nullable TileStore store,
+		@Nullable TileStore saveTo, @Nullable Facing fixedFacing, @Nullable AtomicBoolean cancelToken
+	) {
 		BAKERS.execute(() -> {
 			try {
+				if (cancelToken != null && cancelToken.get()) {
+					this.offerFinished(TileImage.failed(key).withGeneration(generation));
+					return;
+				}
 				long start = System.nanoTime();
 				TileStore.Saved saved = saveTo == null ? null : saveTo.readSaved(key);
-				ChunkSource source = this.sourceFor(store);
-				TileImage image = TileBaker.bake(key, source, looks, blocks, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays);
+				if (cancelToken != null && cancelToken.get()) {
+					this.offerFinished(TileImage.failed(key).withGeneration(generation));
+					return;
+				}
+				ChunkSource base = fixedFacing != null ? new TurnedSource(this.world, fixedFacing) : this;
+				ChunkSource source = store == null ? base : new PinnedSource(base);
+				int[] savedSpots = spotsOf(saved);
+				TileImage image = TileBaker.bake(key, source, looks, blocks, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays);
 				long spots = System.nanoTime();
-				this.finished.add(this.withSpots(image, source, looks, fog, store).withGeneration(generation));
+				this.offerFinished(withSpots(image, source, looks, fog, store, savedSpots).withGeneration(generation));
 				logBakeTime(System.nanoTime() - start, System.nanoTime() - spots, blocks == null);
 			} catch (Throwable t) {
 				logFailed("Failed to bake tile {}", key, t);
-				this.finished.add(TileImage.failed(key).withGeneration(generation));
+				this.offerFinished(TileImage.failed(key).withGeneration(generation));
 			}
 		});
 	}
@@ -1371,8 +1455,19 @@ public final class MapLevel implements ChunkSource {
 			try {
 				TileStore.Saved saved = saveTo == null ? null : saveTo.readSaved(key);
 				ChunkSource source = this.sourceFor(store);
+				int[] savedSpots = spotsOf(saved);
+				if (this.closed) {
+					TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays);
+					this.offerFinished(withSpots(image, source, looks, fog, store, savedSpots).withGeneration(generation));
+					return;
+				}
 				try {
-					dev.diorama.bake.GpuMesher.Mesh mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, fog, overlays, spotsOf(saved), store != null);
+					dev.diorama.bake.GpuMesher.Mesh mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, fog, overlays, savedSpots, store != null);
+					if (this.closed) {
+						TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays);
+						this.offerFinished(withSpots(image, source, looks, fog, store, savedSpots).withGeneration(generation));
+						return;
+					}
 					// Only the spots outlive the mesh: it is freed once drawn.
 					int[] meshSpots = mesh.spots;
 					dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> BAKERS.execute(() -> {
@@ -1381,16 +1476,16 @@ public final class MapLevel implements ChunkSource {
 								dev.diorama.render.gpu.GpuBakeCheck.drawn(result.pixels() != null);
 							}
 							TileImage image = result.pixels() == null
-								? TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays)
+								? TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays)
 								: TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
 							// The mesh's walk found the spots in the chunks the GPU drew; else they're picked now.
 							image = result.pixels() != null && meshSpots != null
-								? image.withSpots(TileSpots.fromMesh(meshSpots, store.spots(key)))
-								: this.withSpots(image, source, looks, fog, store);
-							this.finished.add(image.withGeneration(generation));
+								? image.withSpots(TileSpots.fromMesh(meshSpots, savedSpots))
+								: withSpots(image, source, looks, fog, store, savedSpots);
+							this.offerFinished(image.withGeneration(generation));
 						} catch (Throwable t) {
 							logFailed("Failed to finish GPU tile {}", key, t);
-							this.finished.add(TileImage.failed(key).withGeneration(generation));
+							this.offerFinished(TileImage.failed(key).withGeneration(generation));
 						}
 					}));
 				} catch (BlockLooks.StatesRenumbered e) {
@@ -1400,12 +1495,12 @@ public final class MapLevel implements ChunkSource {
 					// would fail the same way every frame: trace it instead, as from the save.
 					Diorama.LOGGER.error("Failed to mesh or pack tile {} for the GPU; tracing it", key, t);
 					dev.diorama.render.gpu.GpuBakeCheck.drawn(false);
-					TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), spotsOf(saved), overlays);
-					this.finished.add(this.withSpots(image, source, looks, fog, store).withGeneration(generation));
+					TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays);
+					this.offerFinished(withSpots(image, source, looks, fog, store, savedSpots).withGeneration(generation));
 				}
 			} catch (Throwable t) {
 				logFailed("Failed to mesh tile {}", key, t);
-				this.finished.add(TileImage.failed(key).withGeneration(generation));
+				this.offerFinished(TileImage.failed(key).withGeneration(generation));
 			}
 		});
 	}
@@ -1420,6 +1515,9 @@ public final class MapLevel implements ChunkSource {
 			boolean answered = false;
 			boolean tracing = false;
 			try {
+				if (this.closed) {
+					return;
+				}
 				// Both bakes read the same chunks, even while more are arriving, so only the GPU
 				// can make them differ.
 				dev.diorama.bake.ChunkSource source = new dev.diorama.bake.PinnedSource(this);
@@ -1431,6 +1529,9 @@ public final class MapLevel implements ChunkSource {
 				byte[] info = overlays != null ? new byte[Projection.TILE_PIXELS * Projection.TILE_PIXELS] : null;
 				int[] traced = TileBaker.reference(key, source, looks, fog, overlays, info);
 				tracing = false;
+				if (this.closed) {
+					return;
+				}
 				// An empty mesh, or one left to the tracer, never reaches the GPU.
 				if (!mesh.empty && !mesh.traceInstead) {
 					dev.diorama.render.gpu.GpuBakeCheck.checking(view, overlays != null);
@@ -1475,11 +1576,13 @@ public final class MapLevel implements ChunkSource {
 	 * A bake of a tile to be saved, with its {@link TileSpots} worked out from the chunks the bake
 	 * read, so the right-click menu still works there once they're gone. Baker threads.
 	 */
-	private TileImage withSpots(TileImage image, ChunkSource source, BlockLooks looks, boolean fog, @Nullable TileStore store) {
+	private static TileImage withSpots(
+		TileImage image, ChunkSource source, BlockLooks looks, boolean fog, @Nullable TileStore store, int @Nullable [] savedSpots
+	) {
 		if (store == null) {
 			return image;
 		}
-		return image.withSpots(TileSpots.pick(image, source, looks, fog, store.spots(image.key())));
+		return image.withSpots(TileSpots.pick(image, source, looks, fog, savedSpots));
 	}
 
 	/**
@@ -1717,7 +1820,7 @@ public final class MapLevel implements ChunkSource {
 			} catch (Throwable t) {
 				Diorama.LOGGER.error("Failed to load saved tile {}", key, t);
 			}
-			this.finished.add((saved == null ? TileImage.partial(key, List.of()) : TileBaker.image(key, saved.pixels()).withBlockLight(saved.blockLight())).withGeneration(generation));
+			this.offerFinished((saved == null ? TileImage.partial(key, List.of()) : TileBaker.image(key, saved.pixels()).withBlockLight(saved.blockLight())).withGeneration(generation));
 		});
 	}
 
@@ -1816,76 +1919,42 @@ public final class MapLevel implements ChunkSource {
 	}
 
 	/**
-	 * Saves what the map still has to and closes it. Up to {@code traceNanos} go on tracing the
-	 * surface tiles whose chunks changed since they were last saved ({@link #saveLastBakes}): when
-	 * leaving the world ({@link #CLOSE_BAKE_NANOS}) and on a change of dimension
-	 * ({@link #SWITCH_BAKE_NANOS}), as on a server nothing draws that land again until the player
-	 * goes back. 0 leaves them, for a switch to another map or a map the server turned off.
+	 * Releases GPU resources on the render thread and finishes saving the map asynchronously in
+	 * the background. Up to {@code traceNanos} go on tracing the surface tiles whose chunks changed
+	 * since they were last saved ({@link #saveLastBakes}): when leaving the world
+	 * ({@link #CLOSE_BAKE_NANOS}) and on a change of dimension ({@link #SWITCH_BAKE_NANOS}), as on
+	 * a server nothing draws that land again until the player goes back. 0 leaves them, for a switch
+	 * to another map or a map the server turned off.
 	 */
 	public void close(long traceNanos) {
+		this.closeAsync(traceNanos, null, null);
+	}
+
+	/**
+	 * Like {@link #close(long)}, also awaiting {@code extraFlush} (biomes and crafts) as part of
+	 * the same background close job tracked for this map's folder. Render thread.
+	 */
+	public void closeAsync(long traceNanos, @Nullable CompletableFuture<Void> extraFlush, @Nullable String label) {
 		if (this.closed) {
 			return;
 		}
-		if (this.store != null && !this.savedOnly) {
-			this.saveLastBakes(this.store, traceNanos);
-		}
-		this.closed = true;
-		if (this.store != null) {
-			this.store.close();
-		}
-		if (this.roofStore != null) {
-			this.roofStore.close();
-		}
-		if (this.memory != null) {
-			this.memory.close();
-		}
-		if (this.folder != null && !this.savedOnly) {
-			this.seen.close(this.folder.resolve("seen.bin"));
-		}
-		for (MapTile tile : this.tiles.values()) {
-			tile.close();
-		}
-		this.tiles.clear();
-		this.coverageVersion++;
-		this.chunks.clear();
-	}
-
-	/** Longest {@link #saveLastBakes} spends starting unsaved surface tiles when leaving a world. */
-	public static final long CLOSE_BAKE_NANOS = 15_000_000_000L;
-	/**
-	 * The same on a change of dimension, which the player waits through on the loading screen: a
-	 * walk leaves a few tiles, a fast flight a few dozen. This only stops new tiles starting: a bake
-	 * still running gets {@link #CLOSE_DRAIN_NANOS} more and the writer's flush follows, which on a
-	 * slow machine can still pass the five seconds after which Windows calls the game not
-	 * responding. Tiles are traced furthest first, so what's left is by the portal, which loads again
-	 * when the player comes back through it.
-	 */
-	private static final long SWITCH_BAKE_NANOS = 2_000_000_000L;
-	/**
-	 * For tests: a change of dimension takes as long as leaving the world does, so a test about what
-	 * reaches the disk doesn't depend on how fast the machine traces.
-	 */
-	public static volatile boolean switchLikeLeavingForTests;
-
-	/** How long a change of dimension traces the tiles not saved yet; see {@link #SWITCH_BAKE_NANOS}. */
-	public static long switchBakeNanos() {
-		return switchLikeLeavingForTests ? CLOSE_BAKE_NANOS : SWITCH_BAKE_NANOS;
-	}
-	/** Extra grace after the time to start tiles (and on a map turned off) for running bakes to land. */
-	private static final long CLOSE_DRAIN_NANOS = 3_000_000_000L;
-
-	/**
-	 * Saves the bakes that are kept and finished since the last update and waits for those still
-	 * running. For {@code traceNanos} also traces queued {@link #unsaved} surface tiles (furthest
-	 * from the player first, since reopening reloads the land right around them) and re-traces any
-	 * stale in-flight surface tiles.
-	 */
-	private void saveLastBakes(TileStore store, long traceNanos) {
+		Facing facing = Projection.facing();
+		this.closedFacing = facing;
+		MapStyle style = MapStyle.get();
 		BlockLooks looks = BlockLooks.get();
-		boolean canTrace = traceNanos > 0 && looks != null && this.topY != Integer.MIN_VALUE;
+		boolean fog = this.fogOfWar;
+		int surfaceGen = this.surfaceGeneration;
+		int caveGen = this.caveGeneration;
+		TileStore store = this.store;
+		TileStore roofStore = this.roofStore;
+		MapMemory memory = this.memory;
+		TileStore memoryStore = memory == null ? null : memory.closeTextures();
+		this.store = null;
+		this.roofStore = null;
+		this.memory = null;
+
 		Set<TileKey> toBake = new LinkedHashSet<>();
-		if (canTrace && !this.unsaved.isEmpty()) {
-			Facing facing = Projection.facing();
+		if (store != null && !this.savedOnly && traceNanos > 0 && looks != null && this.topY != Integer.MIN_VALUE && !this.unsaved.isEmpty()) {
 			double pu = facing.x(this.playerChunkX * 16 + 8, this.playerChunkZ * 16 + 8);
 			double pv = Projection.v(64, facing.z(this.playerChunkX * 16 + 8, this.playerChunkZ * 16 + 8));
 			List<Map.Entry<TileKey, Long>> entries = new ArrayList<>();
@@ -1903,20 +1972,279 @@ public final class MapLevel implements ChunkSource {
 				toBake.add(entry.getKey());
 			}
 		}
+		Set<TileKey> inFlightCopy = new HashSet<>(this.inFlight);
+		this.unsaved.clear();
+		this.dirty.clear();
+		this.inFlight.clear();
+		this.backgroundBakes.clear();
+		this.wanted.clear();
+
+		this.closed = true;
+		SavedTile savedTile;
+		while ((savedTile = this.fromSave.poll()) != null) {
+			savedTile.taken().complete(false);
+		}
+		if (!this.savedOnly) {
+			dev.diorama.render.gpu.GpuTileBaker.cancelAll();
+		}
+		for (MapTile tile : this.tiles.values()) {
+			tile.close();
+		}
+		this.tiles.clear();
+		this.surfaced.clear();
+		this.coverageVersion++;
+
+		boolean hasDiskWork = store != null || roofStore != null || memoryStore != null
+			|| (this.folder != null && !this.savedOnly) || extraFlush != null;
+		if (!hasDiskWork) {
+			this.chunks.clear();
+			return;
+		}
+		CloseJob job = new CloseJob(this.folder, this.finishSignal);
+		synchronized (CLOSE_LOCK) {
+			ACTIVE_CLOSES.add(job);
+		}
+		CLOSERS.execute(() -> {
+			long bgStart = System.nanoTime();
+			try {
+				if (store != null && !this.savedOnly) {
+					this.saveLastBakes(store, roofStore, looks, style, facing, fog, surfaceGen, caveGen, inFlightCopy, toBake, traceNanos, job.stopTracing);
+				}
+				if (store != null) {
+					store.close();
+				}
+				if (roofStore != null) {
+					roofStore.close();
+				}
+				if (memoryStore != null) {
+					memoryStore.close();
+				}
+				if (this.folder != null && !this.savedOnly) {
+					this.seen.close(this.folder.resolve("seen.bin"));
+				}
+				if (extraFlush != null) {
+					awaitFuture(extraFlush, 10_000_000_000L);
+				}
+			} catch (Throwable t) {
+				Diorama.LOGGER.error("Failed while saving map in the background", t);
+			} finally {
+				this.chunks.clear();
+				synchronized (CLOSE_LOCK) {
+					ACTIVE_CLOSES.remove(job);
+				}
+				job.done.complete(null);
+				if (label != null) {
+					long ms = (System.nanoTime() - bgStart) / 1_000_000;
+					if (ms >= 250) {
+						Diorama.LOGGER.info("Saved the map of {} in the background in {} ms", label, ms);
+					}
+				}
+			}
+		});
+	}
+
+	/**
+	 * Cancels further queued CPU tracing for any background close touching {@code folder} and waits
+	 * until its stores and files finish flushing and closing. Call before reopening, replacing, or
+	 * deleting a map folder so two writers never touch it concurrently.
+	 */
+	public static void cancelAndAwaitFolder(@Nullable Path folder) {
+		awaitFolder(folder, true);
+	}
+
+	/**
+	 * Waits for any background close touching {@code folder} to finish completely without cancelling
+	 * its queued tracing. For off-thread readers such as backups and tests.
+	 */
+	public static void awaitFolder(@Nullable Path folder) {
+		awaitFolder(folder, false);
+	}
+
+	private static void awaitFolder(@Nullable Path folder, boolean cancelTracing) {
+		if (folder == null) {
+			return;
+		}
+		Path normalized = folder.toAbsolutePath().normalize();
+		while (true) {
+			List<CloseJob> matching = new ArrayList<>();
+			synchronized (CLOSE_LOCK) {
+				for (CloseJob job : ACTIVE_CLOSES) {
+					if (job.overlaps(normalized)) {
+						matching.add(job);
+					}
+				}
+			}
+			if (matching.isEmpty()) {
+				return;
+			}
+			if (cancelTracing) {
+				for (CloseJob job : matching) {
+					job.cancelTracing();
+				}
+			}
+			for (CloseJob job : matching) {
+				awaitFuture(job.done, 0);
+			}
+		}
+	}
+
+	/** Whether any map is still finishing its save in the background. */
+	public static boolean hasActiveClose() {
+		synchronized (CLOSE_LOCK) {
+			return !ACTIVE_CLOSES.isEmpty();
+		}
+	}
+
+	/** Whether a background save touching {@code folder} is still running. */
+	public static boolean hasActiveClose(@Nullable Path folder) {
+		if (folder == null) {
+			return false;
+		}
+		Path normalized = folder.toAbsolutePath().normalize();
+		synchronized (CLOSE_LOCK) {
+			for (CloseJob job : ACTIVE_CLOSES) {
+				if (job.overlaps(normalized)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Waits for all active background closes to finish without cancelling them (for tests). */
+	public static void awaitAllCloses() {
+		awaitAllCloses(0);
+	}
+
+	/**
+	 * Waits for all active background closes to finish, bounded by {@code timeoutNanos} when positive
+	 * (for JVM shutdown). If the timeout elapses while tracing is still running, cancels further
+	 * tracing and gives stores a brief grace window to flush cleanly.
+	 */
+	public static void awaitAllCloses(long timeoutNanos) {
+		long deadline = timeoutNanos > 0 ? System.nanoTime() + timeoutNanos : 0;
+		List<CloseJob> jobs;
+		synchronized (CLOSE_LOCK) {
+			jobs = new ArrayList<>(ACTIVE_CLOSES);
+		}
+		if (jobs.isEmpty()) {
+			return;
+		}
+		boolean timedOut = false;
+		for (CloseJob job : jobs) {
+			if (deadline == 0) {
+				awaitFuture(job.done, 0);
+			} else {
+				long left = deadline - System.nanoTime();
+				if (left <= 0 || !awaitFuture(job.done, left)) {
+					timedOut = true;
+					break;
+				}
+			}
+		}
+		if (timedOut) {
+			for (CloseJob job : jobs) {
+				job.cancelTracing();
+			}
+			long grace = System.nanoTime() + 5_000_000_000L;
+			for (CloseJob job : jobs) {
+				long left = grace - System.nanoTime();
+				if (left <= 0) {
+					break;
+				}
+				awaitFuture(job.done, left);
+			}
+		}
+	}
+
+	/** Waits for {@code future} through interrupts; {@code timeoutNanos <= 0} waits without a timeout. */
+	private static boolean awaitFuture(CompletableFuture<?> future, long timeoutNanos) {
+		boolean interrupted = false;
+		long deadline = timeoutNanos > 0 ? System.nanoTime() + timeoutNanos : 0;
+		try {
+			while (true) {
+				try {
+					if (deadline == 0) {
+						future.get();
+					} else {
+						long left = deadline - System.nanoTime();
+						if (left <= 0) {
+							return future.isDone();
+						}
+						future.get(left, TimeUnit.NANOSECONDS);
+					}
+					return true;
+				} catch (InterruptedException e) {
+					interrupted = true;
+				} catch (TimeoutException e) {
+					return false;
+				} catch (ExecutionException e) {
+					Diorama.LOGGER.warn("Background map save step failed", e.getCause());
+					return true;
+				}
+			}
+		} finally {
+			if (interrupted) {
+				Thread.currentThread().interrupt();
+			}
+		}
+	}
+
+	/** Longest {@link #saveLastBakes} spends starting unsaved surface tiles when leaving a world. */
+	public static final long CLOSE_BAKE_NANOS = 15_000_000_000L;
+	/**
+	 * The same on a change of dimension: runs in the background so changing dimension never stalls
+	 * the loading screen, and stays brief so it doesn't compete for long with the new dimension's
+	 * bakers. Tiles are traced furthest first, so what's left is by the portal, which loads again
+	 * when the player comes back through it.
+	 */
+	private static final long SWITCH_BAKE_NANOS = 2_000_000_000L;
+	/**
+	 * For tests: a change of dimension takes as long as leaving the world does, so a test about what
+	 * reaches the disk doesn't depend on how fast the machine traces.
+	 */
+	public static volatile boolean switchLikeLeavingForTests;
+
+	/** How long a change of dimension traces the tiles not saved yet; see {@link #SWITCH_BAKE_NANOS}. */
+	public static long switchBakeNanos() {
+		return switchLikeLeavingForTests ? CLOSE_BAKE_NANOS : SWITCH_BAKE_NANOS;
+	}
+	/** Extra grace after the time to start tiles (and on a map turned off) for running bakes to land. */
+	public static final long CLOSE_DRAIN_NANOS = 3_000_000_000L;
+
+	/**
+	 * Saves the bakes that are kept and finished since the last update and waits for those still
+	 * running, off the render thread. For {@code traceNanos} also traces queued {@link #unsaved}
+	 * surface tiles (furthest from the player first, since reopening reloads the land right around
+	 * them) and re-traces any stale in-flight surface tiles. Stops early if {@code stopTracing} is
+	 * set (e.g. the same map folder is being reopened, replaced, or deleted).
+	 */
+	private void saveLastBakes(
+		TileStore store,
+		@Nullable TileStore roofStore,
+		@Nullable BlockLooks looks,
+		MapStyle style,
+		Facing facing,
+		boolean fog,
+		int surfaceGen,
+		int caveGen,
+		Set<TileKey> inFlight,
+		Set<TileKey> toBake,
+		long traceNanos,
+		AtomicBoolean stopTracing
+	) {
 		long start = System.nanoTime();
 		long deadline = start + Math.max(0L, traceNanos);
 		long hardDeadline = deadline + CLOSE_DRAIN_NANOS;
-		boolean fog = this.fogOfWar;
 		boolean interrupted = false;
 		Map<TileKey, Integer> retries = new HashMap<>();
 		try {
 			while (true) {
-				// GPU bakes need frames this wait holds up: trace those tiles instead, including ones
-				// whose mesh a baker thread finishes while it waits.
-				dev.diorama.render.gpu.GpuTileBaker.cancelAll();
+				boolean envValid = looks != null && BlockLooks.get() == looks && MapStyle.get().looksLike(style);
+				boolean canTrace = traceNanos > 0 && envValid && this.topY != Integer.MIN_VALUE && !stopTracing.get();
 				TileImage image;
 				while ((image = this.finished.poll()) != null) {
-					this.inFlight.remove(image.key());
+					inFlight.remove(image.key());
 					if (image.key().lod() != 0) {
 						continue;
 					}
@@ -1926,41 +2254,53 @@ public final class MapLevel implements ChunkSource {
 						}
 						continue;
 					}
-					if (image.generation() != this.generation(image.key())) {
+					int expectedGen = image.key().isCave() || this.roofless() ? caveGen : surfaceGen;
+					if (image.generation() != expectedGen) {
 						if (canTrace && !image.key().isCave()) {
 							toBake.add(image.key());
 						}
 						continue;
 					}
-					TileStore saveTo = image.key().isCave() ? this.roofStore(image.key()) : store;
+					if (!MapStyle.get().looksLike(style)) {
+						continue;
+					}
+					TileStore saveTo = image.key().isCave() ? (this.onRoof(image.key()) ? roofStore : null) : store;
 					if (saveTo != null && (image.isFull() || !image.patches().isEmpty())) {
 						saveTo.baked(image);
 					}
 				}
+				if (stopTracing.get()) {
+					return;
+				}
 				long now = System.nanoTime();
+				int maxInFlight = MapSession.get() != null ? Math.max(1, BAKER_COUNT - 1) : BAKER_COUNT;
 				if (canTrace && now - deadline < 0 && !toBake.isEmpty()) {
 					Iterator<TileKey> it = toBake.iterator();
-					while (this.inFlight.size() < BAKER_COUNT && it.hasNext()) {
+					while (inFlight.size() < maxInFlight && it.hasNext()) {
 						TileKey key = it.next();
-						if (this.inFlight.contains(key)) {
+						if (inFlight.contains(key)) {
 							continue;
 						}
 						it.remove();
-						this.unsaved.remove(key);
-						this.dirty.remove(key);
-						this.inFlight.add(key);
-						this.traceOnCpu(key, looks, null, this.generation(key), fog, null, store, store);
+						inFlight.add(key);
+						int expectedGen = key.isCave() || this.roofless() ? caveGen : surfaceGen;
+						this.traceOnCpu(key, looks, null, expectedGen, fog, null, store, store, facing, stopTracing);
 					}
 				}
-				boolean baking = this.inFlight.stream().anyMatch(key -> key.lod() == 0 && (!key.isCave() || this.onRoof(key)));
+				boolean baking = inFlight.stream().anyMatch(key -> key.lod() == 0 && (!key.isCave() || this.onRoof(key)));
 				boolean moreToSubmit = canTrace && !toBake.isEmpty() && now - deadline < 0;
 				if (!baking && !moreToSubmit || now - hardDeadline >= 0) {
 					return;
 				}
-				try {
-					Thread.sleep(5);
-				} catch (InterruptedException e) {
-					interrupted = true;
+				long waitMs = Math.min(50L, Math.max(1L, (hardDeadline - now) / 1_000_000L));
+				synchronized (this.finishSignal) {
+					if (this.finished.isEmpty() && !stopTracing.get()) {
+						try {
+							this.finishSignal.wait(waitMs);
+						} catch (InterruptedException e) {
+							interrupted = true;
+						}
+					}
 				}
 			}
 		} finally {

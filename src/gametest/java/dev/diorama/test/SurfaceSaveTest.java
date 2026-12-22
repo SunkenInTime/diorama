@@ -51,6 +51,7 @@ final class SurfaceSaveTest {
 		int viewBefore = context.computeOnClient(mc -> mc.options.renderDistance().get());
 		try {
 			unsavedFlushedOnQuit(context, failures);
+			immediateReopenWhileSaving(context, failures);
 			evictedPartialBakeSaved(context, failures);
 			undrawnEdgeChunksNotMarkedLive(context, failures);
 		} finally {
@@ -253,6 +254,13 @@ final class SurfaceSaveTest {
 			}
 		}
 		context.waitFor(mc -> MapSession.get() == null, 400);
+		long leaveRenderMs = MapSession.lastEndRenderNanos() / 1_000_000;
+		boolean savingAsync = MapSession.saving(storeFolder[0]);
+		Diorama.LOGGER.info("SurfaceSave 1 after Save & Quit: render-thread close={} ms, savingInBackground={}", leaveRenderMs, savingAsync);
+		if (leaveRenderMs >= 2000) {
+			failures.add("Save & Quit stalled the render thread for " + leaveRenderMs + " ms (expected async close off the render thread)");
+		}
+		context.waitFor(mc -> !MapSession.saving(storeFolder[0]), 2400);
 		int[] diskStats = checkSavedOnDisk(storeFolder[0], seen, unsavedSamples);
 		int pendingAfterRgb = readPixelOnDisk(storeFolder[0], pendingTile[0], pendingPixel[0]);
 		int unsavedAfterRgb = readPixelOnDisk(storeFolder[0], unsavedTile[0], unsavedPixel[0]);
@@ -291,6 +299,132 @@ final class SurfaceSaveTest {
 			DioramaClientTest.settle(context, 40);
 			context.takeScreenshot("surface-save-01-route-after-quit");
 			context.setScreen(() -> null);
+		}
+		context.waitFor(mc -> MapSession.get() == null && !MapSession.saving(), 600);
+	}
+
+	/**
+	 * Exercises same-folder reopen while a background save for that folder is actively running, and
+	 * the JVM shutdown flush path ({@link MapSession#close()}):
+	 * <ul>
+	 *   <li>Teleports to newly generated Overworld chunks so many unsaved tiles are queued, switches
+	 *       to the Nether (leaving Overworld saving asynchronously), then immediately returns to
+	 *       the Overworld while Overworld's background save is still active: verifies the render
+	 *       thread does not stall, the active background save is cancelled and flushed before the
+	 *       new Overworld session opens, and no errors occur.
+	 *   <li>Places a diamond marker in the reopened Overworld, leaves the world, and invokes
+	 *       {@link MapSession#close()} to verify the shutdown path flushes any in-flight async save
+	 *       to disk before returning.
+	 * </ul>
+	 */
+	private static void immediateReopenWhileSaving(ClientGameTestContext context, List<String> failures) {
+		context.runOnClient(mc -> Settings.get().mapSavedChunks = false);
+		boolean prevSwitchFlag = MapLevel.switchLikeLeavingForTests;
+		MapLevel.switchLikeLeavingForTests = true;
+		Path[] storeFolder = new Path[1];
+		TileKey[] diamondTile = new TileKey[1];
+		int[] diamondPixel = new int[1];
+		int[] diamondBeforeRgb = new int[1];
+		try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
+			s.setName("Diorama Surface Save Reopen");
+			s.setSeed("surface-save-reopen");
+			s.setGameMode(net.minecraft.client.gui.screens.worldselection.WorldCreationUiState.SelectedGameMode.CREATIVE);
+		}).create()) {
+			context.runOnClient(mc -> mc.options.renderDistance().set(12));
+			context.waitFor(mc -> MapSession.get() != null && MapSession.get().map().chunkCount() > 100, 2400);
+			DioramaClientTest.waitUntilGenerated(context, world);
+			DioramaClientTest.settle(context, 40);
+			// Pre-generate the Nether destination first so switching to the Nether later happens in a
+			// few ticks instead of spending seconds generating chunks while the Overworld finishes saving.
+			int[] start = context.computeOnClient(mc -> new int[] {mc.player.blockPosition().getX(), mc.player.blockPosition().getZ()});
+			world.getServer().runCommand("execute in minecraft:the_nether run tp @a 0 100 0");
+			context.waitFor(mc -> mc.level != null && mc.level.dimension() == net.minecraft.world.level.Level.NETHER
+				&& MapSession.get() != null && MapSession.get().isFor(mc.level), 1200);
+			context.waitTicks(20);
+			world.getServer().runCommand("execute in minecraft:overworld run tp @a " + start[0] + " 160 " + start[1]);
+			context.waitFor(mc -> mc.level != null && mc.level.dimension() == net.minecraft.world.level.Level.OVERWORLD
+				&& MapSession.get() != null && MapSession.get().isFor(mc.level), 1200);
+			DioramaClientTest.waitUntilGenerated(context, world);
+			DioramaClientTest.settle(context, 40);
+			for (int x = (start[0] & ~15) - 256; x < start[0] + 1024; x += 256) {
+				for (int z = (start[1] & ~15) - 256; z < start[1] + 256; z += 256) {
+					makeGround(context, world, x, z);
+				}
+			}
+			DioramaClientTest.waitUntilGenerated(context, world);
+			// Teleport across freshly generated terrain so a real backlog of unsaved tiles is queued
+			// in MapLevel.unsaved right before switching to the Nether.
+			world.getServer().runCommand("tp @a " + (start[0] + 512) + " 160 " + start[1]);
+			context.waitTicks(20);
+			world.getServer().runCommand("tp @a " + (start[0] + 896) + " 160 " + start[1]);
+			context.waitFor(mc -> mapSize(MapSession.get().map(), MapLevel.class, "unsaved") >= 12, 600);
+			int unsavedBefore = context.computeOnClient(mc -> mapSize(MapSession.get().map(), MapLevel.class, "unsaved"));
+			int pendingBefore = context.computeOnClient(mc -> mapSize(MapSession.get(), MapSession.class, "pending"));
+			storeFolder[0] = context.computeOnClient(mc -> MapSession.get().map().savedMap().folder());
+
+			int sessionsBeforeNether = context.computeOnClient(mc -> MapSession.started());
+			world.getServer().runCommand("execute in minecraft:the_nether run tp @a 0 100 0");
+			context.waitFor(mc -> MapSession.started() > sessionsBeforeNether && MapSession.get() != null && MapSession.get().isFor(mc.level)
+				&& mc.level.dimension() == net.minecraft.world.level.Level.NETHER, 1200);
+			long toNetherMs = MapSession.lastEndRenderNanos() / 1_000_000;
+			boolean savingBeforeReturn = MapSession.saving(storeFolder[0]);
+			Diorama.LOGGER.info("SurfaceSave reopen: queued unsaved={} pending={}, to-nether render={} ms, overworldSavingBeforeReturn={}",
+				unsavedBefore, pendingBefore, toNetherMs, savingBeforeReturn);
+			if (toNetherMs >= 2000) {
+				failures.add("Immediate-reopen test: switching to Nether stalled render thread for " + toNetherMs + " ms");
+			}
+			if (!savingBeforeReturn) {
+				failures.add("Immediate-reopen test: Overworld background save already finished before returning, so same-folder cancel path was not exercised");
+			}
+
+			// Immediately hop back to the Overworld while Overworld's background save is still running!
+			int sessionsBeforeReturn = context.computeOnClient(mc -> MapSession.started());
+			long returnStart = System.nanoTime();
+			world.getServer().runCommand("execute in minecraft:overworld run tp @a " + start[0] + " 160 " + start[1]);
+			context.waitFor(mc -> MapSession.started() > sessionsBeforeReturn && MapSession.get() != null && MapSession.get().isFor(mc.level)
+				&& mc.level.dimension() == net.minecraft.world.level.Level.OVERWORLD, 1200);
+			long returnWallMs = (System.nanoTime() - returnStart) / 1_000_000;
+			boolean stillSavingOverworld = MapSession.saving(storeFolder[0]);
+			Diorama.LOGGER.info("SurfaceSave reopen: returned to Overworld in {} ms wall, stillSavingOverworld={}", returnWallMs, stillSavingOverworld);
+			if (stillSavingOverworld) {
+				failures.add("Previous background save for " + storeFolder[0] + " was still active after returning to the Overworld");
+			}
+
+			// Verify the reopened Overworld session maps and saves new edits cleanly.
+			DioramaClientTest.waitUntilGenerated(context, world);
+			DioramaClientTest.settle(context, 40);
+			int[] at = context.computeOnClient(mc -> new int[] {mc.player.blockPosition().getX(), mc.player.blockPosition().getZ()});
+			int ground = world.getServer().computeOnServer(s -> s.overworld().getHeight(Heightmap.Types.WORLD_SURFACE, at[0], at[1])) + 10;
+			diamondTile[0] = tileAt(at[0], ground + 1, at[1]);
+			diamondPixel[0] = pixelAt(at[0], ground + 1, at[1]);
+			diamondBeforeRgb[0] = context.computeOnClient(mc -> {
+				int[] px = MapSession.get().map().savedMap().read(diamondTile[0]);
+				return px == null ? 0 : px[diamondPixel[0]];
+			});
+			long markerChunk = ChunkSnapshot.key(at[0] >> 4, at[1] >> 4);
+			world.getServer().runOnServer(server -> {
+				for (int dx = -3; dx <= 3; dx++) {
+					for (int dz = -3; dz <= 3; dz++) {
+						server.overworld().setBlockAndUpdate(new BlockPos(at[0] + dx, ground, at[1] + dz), Blocks.DIAMOND_BLOCK.defaultBlockState());
+					}
+				}
+			});
+			context.waitFor(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk), 60);
+		} finally {
+			MapLevel.switchLikeLeavingForTests = prevSwitchFlag;
+		}
+		context.waitFor(mc -> MapSession.get() == null, 400);
+		// Exercise the JVM shutdown hook path: MapSession.close() must flush any in-flight async save before returning.
+		context.runOnClient(mc -> MapSession.close());
+		if (MapSession.saving()) {
+			failures.add("MapSession.close() returned while a background save was still running");
+		}
+		int diamondAfterRgb = readPixelOnDisk(storeFolder[0], diamondTile[0], diamondPixel[0]);
+		Diorama.LOGGER.info("SurfaceSave reopen + shutdown flush: diamond marker {}->{}",
+			Integer.toHexString(diamondBeforeRgb[0]), Integer.toHexString(diamondAfterRgb));
+		if (diamondAfterRgb == diamondBeforeRgb[0] || (diamondAfterRgb >>> 24) == 0) {
+			failures.add("Marker placed after immediate reopen did not reach disk after MapSession.close() ("
+				+ Integer.toHexString(diamondBeforeRgb[0]) + " -> " + Integer.toHexString(diamondAfterRgb) + ")");
 		}
 	}
 
@@ -386,6 +520,13 @@ final class SurfaceSaveTest {
 			world.getServer().runCommand("execute in minecraft:the_nether run tp @a 0 100 0");
 			context.waitFor(mc -> MapSession.started() > sessions && MapSession.get() != null && MapSession.get().isFor(mc.level)
 				&& mc.level.dimension() == net.minecraft.world.level.Level.NETHER, 1200);
+			long switchRenderMs = MapSession.lastEndRenderNanos() / 1_000_000;
+			Diorama.LOGGER.info("DimensionSave: render-thread close={} ms, overworldSavingInBackground={}", switchRenderMs, MapSession.saving(storeFolder[0]));
+			if (switchRenderMs >= 2000) {
+				failures.add("Dimension change stalled the render thread for " + switchRenderMs + " ms (expected async close off the render thread)");
+			}
+			// Wait for the Overworld's background save to finish while the Nether runs smoothly.
+			context.waitFor(mc -> !MapSession.saving(storeFolder[0]), 2400);
 			// Every chunk the client had loaded that the sky view can draw: the chunks beside it and south
 			// of it, which the camera's rays cross, were loaded too.
 			Map<Long, double[]> drawable = new HashMap<>();
@@ -552,7 +693,7 @@ final class SurfaceSaveTest {
 				context.runOnClient(mc -> Settings.get().minimap = minimapWasOn);
 			}
 		}
-		context.waitFor(mc -> MapSession.get() == null, 400);
+		context.waitFor(mc -> MapSession.get() == null && !MapSession.saving(), 600);
 		int diskRgb = readPixelOnDisk(storeFolder[0], targetTile[0], targetPixel[0]);
 		Diorama.LOGGER.info("SurfaceSave 2 evicted partial bake on disk after quit: diskRgb={}", Integer.toHexString(diskRgb));
 		if (diskRgb == beforeRgb[0] || (diskRgb >>> 24) == 0) {
@@ -709,7 +850,7 @@ final class SurfaceSaveTest {
 		}
 		if (upgradeState[0] != null) {
 			SavedChunkImport prevImporter = (SavedChunkImport) upgradeState[4];
-			context.waitFor(mc -> MapSession.get() == null && prevImporter.finished(), 600);
+			context.waitFor(mc -> MapSession.get() == null && !MapSession.saving() && prevImporter.finished(), 600);
 			TestWorldSave save = (TestWorldSave) upgradeState[0];
 			Path importFolder = (Path) upgradeState[1];
 			Path progressFile = importFolder.resolve("saved-chunks.bin");

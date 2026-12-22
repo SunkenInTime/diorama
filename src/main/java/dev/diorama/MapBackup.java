@@ -223,10 +223,12 @@ public final class MapBackup {
 				manifest.world = snapshot.world();
 				manifest.waypoints = (int) snapshot.waypoints().stream().filter(w -> !w.deleted).count();
 				manifest.drawings = snapshot.drawings().size();
-				// Sizes first, so the manifest that leads the file can say them.
+				// Wait for any background save on each map folder before walking its files.
 				List<List<Path>> files = new ArrayList<>();
 				for (int i = 0; i < snapshot.entries().size(); i++) {
-					List<Path> each = mapFiles(snapshot.folders().get(i));
+					Path mapFolder = snapshot.folders().get(i);
+					MapSession.awaitFolder(mapFolder);
+					List<Path> each = mapFiles(mapFolder);
 					files.add(each);
 					MapEntry entry = snapshot.entries().get(i);
 					entry.tiles = (int) each.stream().filter(f -> f.toString().endsWith(".omt")).count();
@@ -516,6 +518,7 @@ public final class MapBackup {
 				continue;
 			}
 			MapSession.mapChanged(entry.dimension);
+			MapSession.cancelAndAwaitFolder(target);
 			// Kept outside the UNPACKING prefix so a failed rollback isn't cleaned up by the next import.
 			Path old = target.resolveSibling("replaced-" + Long.toHexString(System.nanoTime()));
 			try {

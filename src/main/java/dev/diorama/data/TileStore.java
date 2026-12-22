@@ -31,6 +31,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.zip.DataFormatException;
 import java.util.zip.DeflaterOutputStream;
@@ -93,6 +94,10 @@ public final class TileStore {
 	private final Path folder;
 	/** Set by close(), whose flush writes everything; writes still scheduled then do nothing. */
 	private volatile boolean closed;
+	/** Set at the end of close() after the writer flush finishes, so no disk reads start or remain open after close() returns. */
+	private volatile boolean ioClosed;
+	/** Leaf read/write lock around FileChannel reads in {@link #load}, drained at the end of {@link #close}. */
+	private final ReentrantReadWriteLock ioLock = new ReentrantReadWriteLock();
 	/**
 	 * Striped locks held while reading a tile from disk or merging bakes into it, so operations on
 	 * the same tile happen one at a time and in order while distinct tiles run in parallel. The
@@ -875,6 +880,9 @@ public final class TileStore {
 		if (interrupted) {
 			Thread.currentThread().interrupt();
 		}
+		this.ioClosed = true;
+		this.ioLock.writeLock().lock();
+		this.ioLock.writeLock().unlock();
 	}
 
 	/** Writes the newest pixels of a tile. Writer thread. */
@@ -978,22 +986,31 @@ public final class TileStore {
 
 	private @Nullable Tile load(TileKey key) {
 		Path file = this.file(key);
-		if (!Files.isRegularFile(file)) {
-			return null;
-		}
 		ReadScratch scratch = READ_SCRATCH.get();
-		try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
-			long fileSize = channel.size();
-			if (fileSize < 8 || fileSize > MAX_TILE_FILE_BYTES) {
-				return null;
-			}
-			int total = (int) fileSize;
-			byte[] compressed = scratch.compressedBuffer(total);
-			ByteBuffer readBuf = ByteBuffer.wrap(compressed, 0, total);
-			while (readBuf.hasRemaining()) {
-				if (channel.read(readBuf) < 0) {
+		try {
+			int total;
+			byte[] compressed;
+			this.ioLock.readLock().lock();
+			try {
+				if (this.ioClosed || !Files.isRegularFile(file)) {
 					return null;
 				}
+				try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+					long fileSize = channel.size();
+					if (fileSize < 8 || fileSize > MAX_TILE_FILE_BYTES) {
+						return null;
+					}
+					total = (int) fileSize;
+					compressed = scratch.compressedBuffer(total);
+					ByteBuffer readBuf = ByteBuffer.wrap(compressed, 0, total);
+					while (readBuf.hasRemaining()) {
+						if (channel.read(readBuf) < 0) {
+							return null;
+						}
+					}
+				}
+			} finally {
+				this.ioLock.readLock().unlock();
 			}
 			int magic = (compressed[0] & 0xFF) << 24 | (compressed[1] & 0xFF) << 16 | (compressed[2] & 0xFF) << 8 | (compressed[3] & 0xFF);
 			int edge = (compressed[4] & 0xFF) << 24 | (compressed[5] & 0xFF) << 16 | (compressed[6] & 0xFF) << 8 | (compressed[7] & 0xFF);

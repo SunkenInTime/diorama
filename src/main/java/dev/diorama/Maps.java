@@ -385,6 +385,7 @@ public final class Maps {
 		WaypointStore.mapDeleted(this.worldKey, dimension, id);
 		DrawingStore.mapDeleted(this.worldKey, dimension, id);
 		Path folder = this.tileFolder(dimension, id);
+		MapSession.cancelAndAwaitFolder(folder);
 		try {
 			deleteTree(folder);
 		} catch (IOException e) {
