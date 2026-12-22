@@ -565,6 +565,9 @@ public class DioramaClientTest implements FabricClientGameTest {
 			mapDimensions(context);
 			moddedDimension(context);
 		}
+		if (tests.contains("tfc-tint")) {
+			TfcTintTest.run(context);
+		}
 		if (tests.contains("biome-edge")) {
 			BiomeEdgeTest.run(context);
 		}

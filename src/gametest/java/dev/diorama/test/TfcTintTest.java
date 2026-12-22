@@ -1,0 +1,102 @@
+package dev.diorama.test;
+
+import dev.diorama.Diorama;
+import dev.diorama.Facing;
+import dev.diorama.MapScreen;
+import dev.diorama.MapSession;
+import dev.diorama.Projection;
+import dev.diorama.bake.OwnTintSampler;
+import dev.diorama.bake.TileKey;
+import dev.diorama.data.ChunkSnapshot;
+import java.util.HashSet;
+import java.util.Set;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * Grass and leaves a mod colours by the place itself (opt-in: {@code tfc-tint}, with TerraFirmaCraft
+ * installed), not through a biome colour: the map had one colour for all of it (#550). In the cold
+ * north and the warm south of a TerraFirmaCraft world, what a bake reads for each column must be the
+ * game's colour there, in a turned view too. The map, and the game looking down at the same land.
+ */
+final class TfcTintTest {
+	/** The most a colour channel may be off: colours between those asked are mixed, in a chunk taken up to seconds ago. */
+	private static final int CLOSE = 8;
+
+	private TfcTintTest() {
+	}
+
+	static void run(ClientGameTestContext context) {
+		try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).adjustSettings(settings -> {
+			settings.setSeed("1");
+			settings.setWorldType(new WorldCreationUiState.WorldTypeEntry(settings.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)
+				.listElements().filter(preset -> preset.key().toString().contains("tfc:overworld")).findFirst()
+				.orElseThrow(() -> new AssertionError("DIORAMA_TESTS=tfc-tint needs TerraFirmaCraft installed"))));
+		}).create()) {
+			world.getServer().runCommand("time set noon");
+			world.getServer().runCommand("gamemode spectator @a");
+			check(context, world, "north", -9000);
+			check(context, world, "south", 9000);
+		}
+	}
+
+	private static void check(ClientGameTestContext context, TestSingleplayerContext world, String name, int z) {
+		world.getServer().runCommand("tp @a 0 220 " + z + " 180 90");
+		context.waitFor(mc -> mc.player.blockPosition().getZ() == z, 400);
+		context.waitTicks(400);
+		String result = context.computeOnClient(mc -> {
+			int columns = 0;
+			int worst = 0;
+			String worstAt = "";
+			Set<Integer> colours = new HashSet<>();
+			BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+			for (int x = -80; x < 80; x++) {
+				for (int bz = z - 80; bz < z + 80; bz++) {
+					ChunkSnapshot chunk = MapSession.get().map().worldChunk(x >> 4, bz >> 4);
+					if (chunk == null) {
+						continue;
+					}
+					pos.set(x, chunk.surface(x & 15, bz & 15) - 1, bz);
+					BlockState state = mc.level.getBlockState(pos);
+					int ours = chunk.ownTint(state, x & 15, bz & 15);
+					if (ours < 0) {
+						continue;
+					}
+					int game = OwnTintSampler.colour(state, mc.level, pos);
+					columns++;
+					colours.add(game);
+					if (off(game, ours) > worst) {
+						worst = off(game, ours);
+						worstAt = String.format("%s at %s: the map has %06X, the game %06X", state, pos.toShortString(), ours, game);
+					}
+					int turned = chunk.turned(Facing.EAST).ownTint(state, Facing.EAST.blockX(x, bz) & 15, Facing.EAST.blockZ(x, bz) & 15);
+					if (turned != ours) {
+						throw new AssertionError(String.format("%s: the map turned east has %06X at %d, %d, and facing north %06X", name, turned, x, bz, ours));
+					}
+				}
+			}
+			if (columns < 1000 || colours.size() < 10) {
+				throw new AssertionError(name + ": only " + columns + " columns of tinted land in " + colours.size() + " colours to check");
+			}
+			if (worst > CLOSE) {
+				throw new AssertionError(name + ": a colour channel is " + worst + " off the game's, " + worstAt);
+			}
+			return columns + " columns in " + colours.size() + " colours, " + worst + " off at most";
+		});
+		Diorama.LOGGER.info("tfc-tint {}: {}", name, result);
+		context.takeScreenshot("tfc-tint-" + name + "-world");
+		context.setScreen(MapScreen::new);
+		context.runOnClient(mc -> ((MapScreen) mc.gui.screen()).lookAt(0, Projection.v(70, z), 2.0, TileKey.SURFACE));
+		DioramaClientTest.settle(context, 80);
+		context.takeScreenshot("tfc-tint-" + name + "-map");
+		context.setScreen(() -> null);
+	}
+
+	private static int off(int a, int b) {
+		return Math.max(Math.abs((a >> 16 & 255) - (b >> 16 & 255)), Math.max(Math.abs((a >> 8 & 255) - (b >> 8 & 255)), Math.abs((a & 255) - (b & 255))));
+	}
+}

@@ -417,7 +417,8 @@ public final class BlockLooks extends Looks {
 		int tintIndex = topFace.tintIndex() >= 0 ? topFace.tintIndex() : sideFace.tintIndex();
 		if (tintIndex >= 0) {
 			Tint tint = blockTint(this.colors, state, tintIndex, this.probe);
-			this.tint[id] = tint.kind();
+			// A mod's tint code may go by the place, which this one answer can't say.
+			this.tint[id] = tint.kind() == TINT_NONE && tintIndex == 0 && OwnTintSampler.asks(state) ? TINT_OWN : tint.kind();
 			this.constantTint[id] = tint.constant();
 		}
 		return kind;

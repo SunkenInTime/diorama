@@ -124,7 +124,9 @@ public final class VoxelReaderChecks {
 	private static boolean sameLook(BlockLooks a, int i, BlockLooks b, int j) {
 		return a.kind[i] == b.kind[j] && a.top[i] == b.top[j] && a.topTinted[i] == b.topTinted[j]
 			&& a.topTintWeight[i] == b.topTintWeight[j] && a.side[i] == b.side[j] && a.sideTinted[i] == b.sideTinted[j]
-			&& a.sideTintWeight[i] == b.sideTintWeight[j] && a.tint[i] == b.tint[j] && a.constantTint[i] == b.constantTint[j]
+			&& a.sideTintWeight[i] == b.sideTintWeight[j] && a.tint[i] == b.tint[j]
+			// One tinted by its place has any one answer of its tint code there, which can change with the time.
+			&& (a.tint[i] == BlockLooks.TINT_OWN || a.constantTint[i] == b.constantTint[j])
 			&& a.emission[i] == b.emission[j] && a.spawnOn[i] == b.spawnOn[j] && a.spawnIn[i] == b.spawnIn[j]
 			&& a.wetShape[i] == b.wetShape[j] && java.util.Arrays.equals(a.shapes[a.shape[i]], b.shapes[b.shape[j]]);
 	}

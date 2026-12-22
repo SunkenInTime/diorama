@@ -1,0 +1,3 @@
+# TerraFirmaCraft, which colours grass and leaves by its own climate. It needs Patchouli.
+1.21.1-neoforge https://cdn.modrinth.com/data/JaCEZUhg/versions/zM6ZmilV/TerraFirmaCraft-NeoForge-1.21.1-4.2.16.jar
+1.21.1-neoforge https://cdn.modrinth.com/data/nU0bVIaL/versions/BIogJv2D/Patchouli-1.21.1-93-NEOFORGE.jar

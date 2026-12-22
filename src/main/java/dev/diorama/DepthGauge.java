@@ -2,6 +2,7 @@ package dev.diorama;
 
 import dev.diorama.bake.BiomeTints;
 import dev.diorama.bake.BlockLooks;
+import dev.diorama.bake.OwnTintSampler;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -258,6 +259,7 @@ final class DepthGauge {
 			case BlockLooks.TINT_GRASS -> BiomeColors.getAverageGrassColor(level, pos);
 			case BlockLooks.TINT_FOLIAGE, BlockLooks.TINT_DRY_FOLIAGE -> BiomeColors.getAverageFoliageColor(level, pos);
 			case BlockLooks.TINT_WATER -> level.getBlockTint(pos, BiomeTints.water());
+			case BlockLooks.TINT_OWN -> OwnTintSampler.colour(state, level, pos);
 			default -> looks.constantTint[id] < 0 ? 0xFFFFFF : looks.constantTint[id];
 		};
 		int r = mix(base >> 16, tinted >> 16, tint >> 16, w);

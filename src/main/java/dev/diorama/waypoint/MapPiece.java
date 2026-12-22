@@ -7,6 +7,7 @@ import dev.diorama.Projection;
 import dev.diorama.ServerRules;
 import dev.diorama.bake.BiomeTints;
 import dev.diorama.bake.BlockLooks;
+import dev.diorama.bake.OwnTintSampler;
 import dev.diorama.bake.TileKey;
 import dev.diorama.render.MapLevel;
 import dev.diorama.render.MapViewport;
@@ -342,6 +343,7 @@ final class MapPiece {
 			case BlockLooks.TINT_GRASS -> BiomeColors.getAverageGrassColor(level, pos);
 			case BlockLooks.TINT_FOLIAGE, BlockLooks.TINT_DRY_FOLIAGE -> BiomeColors.getAverageFoliageColor(level, pos);
 			case BlockLooks.TINT_WATER -> level.getBlockTint(pos, BiomeTints.water());
+			case BlockLooks.TINT_OWN -> OwnTintSampler.colour(net.minecraft.world.level.block.Block.stateById(id), level, pos);
 			default -> looks.constantTint[id] < 0 ? 0xFFFFFF : looks.constantTint[id];
 		};
 		float bw = 1 - w;

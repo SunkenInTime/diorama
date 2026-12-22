@@ -474,7 +474,20 @@ public final class ChunkSnapshot {
 	}
 
 	public static ChunkSnapshot take(LevelChunk chunk, Level level) {
-		return new ChunkSnapshot(chunk, level);
+		ChunkSnapshot snapshot = new ChunkSnapshot(chunk, level);
+		if (level instanceof net.minecraft.client.multiplayer.ClientLevel client) {
+			snapshot.ownTints = dev.diorama.bake.OwnTintSampler.sample(chunk, client, snapshot.surface);
+		}
+		return snapshot;
+	}
+
+	/** The colours of mods' blocks tinted by their place, or null with none here. Set as the snapshot is taken, before any other thread has it. */
+	private @Nullable OwnTints ownTints;
+
+	/** The colour a mod gives a block, as this view has it, at one of the view's columns; -1 if the chunk has none for it. Any thread. */
+	public int ownTint(BlockState state, int x, int z) {
+		OwnTints tints = this.chunk().ownTints;
+		return tints == null ? -1 : tints.at(state, this.localX(x, z), this.localZ(x, z));
 	}
 
 	private static @Nullable Blocks[] copied(@Nullable PalettedContainer<BlockState>[] states) {
