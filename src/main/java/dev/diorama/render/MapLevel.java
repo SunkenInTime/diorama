@@ -257,6 +257,8 @@ public final class MapLevel implements ChunkSource {
 	private int playerChunkZ;
 	private long frame;
 	private volatile boolean closed;
+	/** Serializes {@link dev.diorama.render.gpu.GpuTileBaker#submit} against close cancellation. */
+	private final Object gpuSubmitLock = new Object();
 	/** Facing captured when this map starts closing, so background bakes never follow another world's facing. */
 	private volatile @Nullable Facing closedFacing;
 	/** Wakes the background closer as soon as a bake lands or tracing is cancelled. */
@@ -320,7 +322,7 @@ public final class MapLevel implements ChunkSource {
 		this.roof = roof;
 		this.folder = folder;
 		this.savedOnly = savedOnly;
-		this.store = this.openStore();
+		this.store = savedOnly && hasActiveClose(folder) ? null : this.openStore();
 		this.seen = folder == null || savedOnly ? new SeenBlocks() : SeenBlocks.load(folder.resolve("seen.bin"));
 	}
 
@@ -1096,6 +1098,9 @@ public final class MapLevel implements ChunkSource {
 	/** Uploads finished bakes and starts new ones. Call regularly on the render thread. */
 	public void update() {
 		this.frame++;
+		if (this.savedOnly && this.store == null && this.folder != null && !this.closed && !hasActiveClose(this.folder)) {
+			this.store = this.openStore();
+		}
 		this.releaseSurfaces();
 		TileKey changedOverview;
 		while ((changedOverview = this.overviewChanged.poll()) != null) {
@@ -1463,31 +1468,38 @@ public final class MapLevel implements ChunkSource {
 				}
 				try {
 					dev.diorama.bake.GpuMesher.Mesh mesh = dev.diorama.bake.GpuMesher.build(key, source, looks, fog, overlays, savedSpots, store != null);
-					if (this.closed) {
-						TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays);
-						this.offerFinished(withSpots(image, source, looks, fog, store, savedSpots).withGeneration(generation));
-						return;
-					}
 					// Only the spots outlive the mesh: it is freed once drawn.
 					int[] meshSpots = mesh.spots;
-					dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> BAKERS.execute(() -> {
-						try {
-							if (!result.declined()) {
-								dev.diorama.render.gpu.GpuBakeCheck.drawn(result.pixels() != null);
-							}
-							TileImage image = result.pixels() == null
-								? TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays)
-								: TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
-							// The mesh's walk found the spots in the chunks the GPU drew; else they're picked now.
-							image = result.pixels() != null && meshSpots != null
-								? image.withSpots(TileSpots.fromMesh(meshSpots, savedSpots))
-								: withSpots(image, source, looks, fog, store, savedSpots);
-							this.offerFinished(image.withGeneration(generation));
-						} catch (Throwable t) {
-							logFailed("Failed to finish GPU tile {}", key, t);
-							this.offerFinished(TileImage.failed(key).withGeneration(generation));
+					boolean submitted;
+					synchronized (this.gpuSubmitLock) {
+						if (this.closed) {
+							submitted = false;
+						} else {
+							dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> BAKERS.execute(() -> {
+								try {
+									if (!result.declined()) {
+										dev.diorama.render.gpu.GpuBakeCheck.drawn(result.pixels() != null);
+									}
+									TileImage image = result.pixels() == null
+										? TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays)
+										: TileBaker.gpuImage(key, result.pixels(), pixelsOf(saved), result.info(), result.blockLight(), lightOf(saved));
+									// The mesh's walk found the spots in the chunks the GPU drew; else they're picked now.
+									image = result.pixels() != null && meshSpots != null
+										? image.withSpots(TileSpots.fromMesh(meshSpots, savedSpots))
+										: withSpots(image, source, looks, fog, store, savedSpots);
+									this.offerFinished(image.withGeneration(generation));
+								} catch (Throwable t) {
+									logFailed("Failed to finish GPU tile {}", key, t);
+									this.offerFinished(TileImage.failed(key).withGeneration(generation));
+								}
+							}));
+							submitted = true;
 						}
-					}));
+					}
+					if (!submitted) {
+						TileImage image = TileBaker.bake(key, source, looks, null, fog, pixelsOf(saved), lightOf(saved), savedSpots, overlays);
+						this.offerFinished(withSpots(image, source, looks, fog, store, savedSpots).withGeneration(generation));
+					}
 				} catch (BlockLooks.StatesRenumbered e) {
 					throw e;
 				} catch (Throwable t) {
@@ -1529,28 +1541,30 @@ public final class MapLevel implements ChunkSource {
 				byte[] info = overlays != null ? new byte[Projection.TILE_PIXELS * Projection.TILE_PIXELS] : null;
 				int[] traced = TileBaker.reference(key, source, looks, fog, overlays, info);
 				tracing = false;
-				if (this.closed) {
-					return;
-				}
-				// An empty mesh, or one left to the tracer, never reaches the GPU.
-				if (!mesh.empty && !mesh.traceInstead) {
-					dev.diorama.render.gpu.GpuBakeCheck.checking(view, overlays != null);
-				}
-				dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> CHECKER.execute(() -> {
-					if (result.pixels() != null && !mesh.empty) {
-						dev.diorama.render.gpu.GpuBakeCheck.readBack(view, overlays != null);
+				synchronized (this.gpuSubmitLock) {
+					if (this.closed) {
+						return;
 					}
-					if (result.pixels() == null) {
-						dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, !result.declined());
-					} else if (this.generation(key) == generation && look.equals(result.look())) {
-						dev.diorama.render.gpu.GpuBakeCheck.compare(view, result.pixels(), traced, result.info(), info, result.timing().frameNanos());
-					} else {
-						// The map's look changed while it was out: the two may have baked different looks.
-						dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, false);
+					// An empty mesh, or one left to the tracer, never reaches the GPU.
+					if (!mesh.empty && !mesh.traceInstead) {
+						dev.diorama.render.gpu.GpuBakeCheck.checking(view, overlays != null);
 					}
-				}));
-				// From here the callback answers the check.
-				answered = true;
+					dev.diorama.render.gpu.GpuTileBaker.submit(mesh, result -> CHECKER.execute(() -> {
+						if (result.pixels() != null && !mesh.empty) {
+							dev.diorama.render.gpu.GpuBakeCheck.readBack(view, overlays != null);
+						}
+						if (result.pixels() == null) {
+							dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, !result.declined());
+						} else if (this.generation(key) == generation && look.equals(result.look())) {
+							dev.diorama.render.gpu.GpuBakeCheck.compare(view, result.pixels(), traced, result.info(), info, result.timing().frameNanos());
+						} else {
+							// The map's look changed while it was out: the two may have baked different looks.
+							dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, false);
+						}
+					}));
+					// From here the callback answers the check.
+					answered = true;
+				}
 			} catch (Throwable t) {
 				if (!answered) {
 					// The check tile never reached the GPU: hand its turn back. If meshing or packing it
@@ -1979,13 +1993,15 @@ public final class MapLevel implements ChunkSource {
 		this.backgroundBakes.clear();
 		this.wanted.clear();
 
-		this.closed = true;
+		synchronized (this.gpuSubmitLock) {
+			this.closed = true;
+			if (!this.savedOnly) {
+				dev.diorama.render.gpu.GpuTileBaker.cancelAll();
+			}
+		}
 		SavedTile savedTile;
 		while ((savedTile = this.fromSave.poll()) != null) {
 			savedTile.taken().complete(false);
-		}
-		if (!this.savedOnly) {
-			dev.diorama.render.gpu.GpuTileBaker.cancelAll();
 		}
 		for (MapTile tile : this.tiles.values()) {
 			tile.close();
@@ -2023,7 +2039,7 @@ public final class MapLevel implements ChunkSource {
 					this.seen.close(this.folder.resolve("seen.bin"));
 				}
 				if (extraFlush != null) {
-					awaitFuture(extraFlush, 10_000_000_000L);
+					awaitFuture(extraFlush, 0);
 				}
 			} catch (Throwable t) {
 				Diorama.LOGGER.error("Failed while saving map in the background", t);
