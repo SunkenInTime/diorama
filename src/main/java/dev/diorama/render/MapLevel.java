@@ -628,6 +628,10 @@ public final class MapLevel implements ChunkSource {
 		if (before != null) {
 			// Before it's visible to bakes, so a bake can share what was worked out from the same blocks.
 			snapshot.replacing(before);
+			if (snapshot.ownTintsMoved(before)) {
+				// A mod's season turned since: all of the chunk, not only the blocks that changed.
+				changed = null;
+			}
 		}
 		this.chunks.put(snapshot.key(), snapshot);
 		if (changed == null && this.watchingLiveChunks) {

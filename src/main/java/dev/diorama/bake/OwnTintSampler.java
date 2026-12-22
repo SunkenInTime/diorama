@@ -35,6 +35,8 @@ import org.jspecify.annotations.Nullable;
  */
 public final class OwnTintSampler {
 	private static final int WHITE = 0xFFFFFF;
+	/** Where the chunk's four corner columns are in a grid. */
+	private static final int[] CORNERS = {0, OwnTints.GRID - 1, OwnTints.GRID * (OwnTints.GRID - 1), OwnTints.GRID * OwnTints.GRID - 1};
 	private static final int[] UNTINTED = new int[OwnTints.GRID * OwnTints.GRID];
 
 	static {
@@ -80,20 +82,28 @@ public final class OwnTintSampler {
 		Map<BlockState, int[]> byState = new IdentityHashMap<>();
 		List<BlockState> white = new ArrayList<>();
 		for (BlockState state : states) {
-			int first = colour(state, level, at(pos, chunk, surface, 0, 0));
-			if (first == WHITE) {
-				// No tint code, which the game doesn't tell apart from a white tint.
+			// The chunk's corners first. Most states have no tint, which the game doesn't tell apart
+			// from a white one, or the same as the rest of their block: leaves alone have dozens.
+			int[] grid = new int[OwnTints.GRID * OwnTints.GRID];
+			int[] block = byBlock.get(state.getBlock());
+			boolean untinted = true;
+			boolean asBlock = block != null;
+			for (int i : CORNERS) {
+				grid[i] = colour(state, level, at(pos, chunk, surface, i % OwnTints.GRID, i / OwnTints.GRID));
+				untinted &= grid[i] == WHITE;
+				asBlock &= block != null && block[i] == grid[i];
+			}
+			if (untinted) {
 				white.add(state);
 				continue;
 			}
-			int[] block = byBlock.get(state.getBlock());
-			if (block != null && block[0] == first) {
+			if (asBlock) {
 				continue;
 			}
-			int[] grid = new int[OwnTints.GRID * OwnTints.GRID];
-			grid[0] = first;
-			for (int i = 1; i < grid.length; i++) {
-				grid[i] = colour(state, level, at(pos, chunk, surface, i % OwnTints.GRID, i / OwnTints.GRID));
+			for (int i = 0; i < grid.length; i++) {
+				if (!corner(i)) {
+					grid[i] = colour(state, level, at(pos, chunk, surface, i % OwnTints.GRID, i / OwnTints.GRID));
+				}
 			}
 			if (block == null) {
 				byBlock.put(state.getBlock(), grid);
@@ -124,9 +134,14 @@ public final class OwnTintSampler {
 		return states;
 	}
 
+	private static boolean corner(int i) {
+		return (i % OwnTints.GRID == 0 || i % OwnTints.GRID == OwnTints.GRID - 1) && (i < OwnTints.GRID || i >= OwnTints.GRID * (OwnTints.GRID - 1));
+	}
+
 	private static BlockPos at(BlockPos.MutableBlockPos pos, LevelChunk chunk, int[] surface, int gridX, int gridZ) {
-		int y = surface[Math.min(15, gridZ * 4) << 4 | Math.min(15, gridX * 4)];
-		return pos.set(chunk.getPos().getMinBlockX() + gridX * 4, y, chunk.getPos().getMinBlockZ() + gridZ * 4);
+		int x = gridX * OwnTints.STEP;
+		int z = gridZ * OwnTints.STEP;
+		return pos.set(chunk.getPos().getMinBlockX() + x, surface[z << 4 | x], chunk.getPos().getMinBlockZ() + z);
 	}
 
 	private static boolean own(BlockState state) {

@@ -484,6 +484,23 @@ public final class ChunkSnapshot {
 	/** The colours of mods' blocks tinted by their place, or null with none here. Set as the snapshot is taken, before any other thread has it. */
 	private @Nullable OwnTints ownTints;
 
+	/**
+	 * Settles the colours of mods' blocks against the snapshot this one takes the place of
+	 * ({@link OwnTints#after}), before any bake reads it. True if they moved so far that the whole
+	 * chunk has to be drawn again.
+	 */
+	public boolean ownTintsMoved(ChunkSnapshot before) {
+		if (this.ownTints == null || before.ownTints == null) {
+			return false;
+		}
+		OwnTints kept = this.ownTints.after(before.ownTints);
+		if (kept == null) {
+			return true;
+		}
+		this.ownTints = kept;
+		return false;
+	}
+
 	/** The colour a mod gives a block, as this view has it, at one of the view's columns; -1 if the chunk has none for it. Any thread. */
 	public int ownTint(BlockState state, int x, int z) {
 		OwnTints tints = this.chunk().ownTints;
