@@ -613,14 +613,19 @@ public final class MapMemory {
 		}
 	}
 
-	void close() {
+	/** Frees GPU textures on the render thread and returns the backing store to close off it. */
+	TileStore closeTextures() {
 		this.closed = true;
-		this.store.close();
 		for (Entry entry : this.tiles.values()) {
 			if (entry.texture != null) {
 				entry.texture.close();
 			}
 		}
 		this.tiles.clear();
+		return this.store;
+	}
+
+	void close() {
+		this.closeTextures().close();
 	}
 }

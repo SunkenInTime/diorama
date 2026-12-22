@@ -345,18 +345,53 @@ public final class Crafts {
 		}
 	}
 
-	/** Saves and frees the textures. Client thread. */
-	public void close(long tick) {
-		// What's still loading has to be in what's saved, or it would be lost.
-		if (this.loading != null) {
-			this.loading.join();
-			this.restore(tick);
+	/**
+	 * Frees the textures on the client thread and saves parked crafts asynchronously on
+	 * {@link CraftPainter#BAKER}, returning a future that completes once the file is written.
+	 */
+	public CompletableFuture<Void> closeAsync(long tick) {
+		List<CraftFile.Saved> keep = new ArrayList<>();
+		Set<UUID> liveIds = new HashSet<>();
+		for (Craft craft : this.crafts.values()) {
+			liveIds.add(craft.id);
+			if (craft.blocks != null && craft.posed && (craft.parked || tick - craft.movedAt >= PARK_AFTER)) {
+				keep.add(CraftFile.Saved.of(craft.id, craft.pose, craft.blocks, craft.states));
+			}
 		}
-		this.save(tick, true);
 		for (Craft craft : this.crafts.values()) {
 			craft.close();
 		}
 		this.crafts.clear();
+		if (this.file == null) {
+			this.loading = null;
+			return CompletableFuture.completedFuture(null);
+		}
+		Path file = this.file;
+		CompletableFuture<List<CraftFile.Saved>> loading = this.loading;
+		this.loading = null;
+		boolean wasDirty = this.dirty;
+		this.dirty = false;
+		if (loading != null) {
+			if (!wasDirty && keep.isEmpty() && liveIds.isEmpty()) {
+				return loading.thenRun(() -> {
+				});
+			}
+			return loading.thenAcceptAsync(saved -> {
+				List<CraftFile.Saved> merged = new ArrayList<>(keep);
+				for (CraftFile.Saved s : saved) {
+					if (!liveIds.contains(s.id())) {
+						merged.add(s);
+					}
+				}
+				CraftFile.write(file, merged);
+			}, CraftPainter.BAKER);
+		}
+		return CompletableFuture.runAsync(() -> CraftFile.write(file, keep), CraftPainter.BAKER);
+	}
+
+	/** Saves and frees the textures. Client thread. */
+	public void close(long tick) {
+		this.closeAsync(tick).join();
 	}
 
 	/** Whether the map has this craft, live or parked. */

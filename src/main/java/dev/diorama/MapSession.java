@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientChunkCache;
@@ -54,8 +55,9 @@ public final class MapSession {
 	/** How far up to look for open sky. */
 	private static final int MAX_SKY_DEPTH = 32;
 
-	private static @Nullable MapSession current;
+	private static volatile @Nullable MapSession current;
 	private static int started;
+	private static volatile long lastEndRenderNanos;
 	private static final boolean DEBUG_CHANGES = Diorama.DEBUG;
 	private static final Map<String, Integer> CHANGE_TALLY = new java.util.TreeMap<>();
 	private static long lastTallyLog;
@@ -91,6 +93,7 @@ public final class MapSession {
 		// Before the map opens: the folder it saves in goes by which way it faces.
 		Projection.setFacing(key == null ? Facing.NORTH : Maps.of(key).facing());
 		Path folder = mapFolder(level, key);
+		MapLevel.cancelAndAwaitFolder(folder);
 		this.map = new MapLevel(level.getMinY(), level.getMaxY() + 1, roof, folder);
 		this.mainMap = key != null && Maps.of(key).active(level.dimension().identifier().toString()).isEmpty();
 		this.seenBiomes = folder == null || Minecraft.getInstance().getSingleplayerServer() != null ? null : new SeenBiomes(folder.resolve("biomes"));
@@ -109,10 +112,11 @@ public final class MapSession {
 	}
 
 	/**
-	 * Stops filling in from the save, then saves and closes the map. With {@code traceNanos} (Save
-	 * &amp; Quit, shutdown, a change of dimension) it snapshots the queued chunks and traces the
-	 * surface tiles not saved yet for up to that long ({@link MapLevel#close(long)}); map switches
-	 * and disabling the map close without them.
+	 * Stops filling in from the save, releases client/GPU resources on the render thread, and hands
+	 * off saving and store closing to the background. With {@code traceNanos} (Save &amp; Quit,
+	 * shutdown, a change of dimension) it snapshots the queued chunks first and traces the surface
+	 * tiles not saved yet for up to that long off the render thread ({@link MapLevel#closeAsync});
+	 * map switches and disabling the map close without tracing.
 	 */
 	private void end(long traceNanos) {
 		long start = System.nanoTime();
@@ -120,20 +124,22 @@ public final class MapSession {
 			this.savedChunks.stop();
 		}
 		this.lights.close();
-		this.crafts.close(this.ticks);
+		CompletableFuture<Void> craftsFlush = this.crafts.closeAsync(this.ticks);
 		if (traceNanos > 0) {
 			this.flushPending();
 		} else {
 			this.pending.clear();
 		}
 		// After the queued chunks, whose biomes go in with them.
-		if (this.seenBiomes != null) {
-			this.seenBiomes.close();
-		}
-		this.map.close(traceNanos);
-		long ms = (System.nanoTime() - start) / 1_000_000;
+		CompletableFuture<Void> biomesFlush = this.seenBiomes == null ? null : this.seenBiomes.closeAsync();
+		CompletableFuture<Void> extraFlush = biomesFlush == null ? craftsFlush : CompletableFuture.allOf(craftsFlush, biomesFlush);
+		String dimension = this.level.dimension().identifier().toString();
+		this.map.closeAsync(traceNanos, extraFlush, dimension);
+		long elapsed = System.nanoTime() - start;
+		lastEndRenderNanos = elapsed;
+		long ms = elapsed / 1_000_000;
 		if (ms >= 250) {
-			Diorama.LOGGER.info("Saving the map of {} took {} ms", this.level.dimension().identifier(), ms);
+			Diorama.LOGGER.info("Closing the map of {} on the render thread took {} ms", dimension, ms);
 		}
 	}
 
@@ -253,22 +259,57 @@ public final class MapSession {
 		return server.overworld().getSeed();
 	}
 
+	/** Whether any previously ended map is still saving in the background. */
+	public static boolean saving() {
+		return MapLevel.hasActiveClose();
+	}
+
+	/** Whether a previously ended map touching {@code folder} is still saving in the background. */
+	public static boolean saving(@Nullable Path folder) {
+		return MapLevel.hasActiveClose(folder);
+	}
+
+	/** Waits for any background save touching {@code folder} without cancelling its queued tracing. */
+	public static void awaitFolder(@Nullable Path folder) {
+		MapLevel.awaitFolder(folder);
+	}
+
+	/** Cancels queued tracing for any background save touching {@code folder} and waits for its stores to close. */
+	public static void cancelAndAwaitFolder(@Nullable Path folder) {
+		MapLevel.cancelAndAwaitFolder(folder);
+	}
+
+	/** For tests: waits for every active background save to finish without cancelling tracing. */
+	public static void awaitSaves() {
+		MapLevel.awaitAllCloses();
+	}
+
+	/** For tests: how long the last {@link #end} spent on the render thread, in nanoseconds. */
+	public static long lastEndRenderNanos() {
+		return lastEndRenderNanos;
+	}
+
 	/**
-	 * Saves and ends the session (draining unsaved surface tiles for game shutdown). Leaving a
-	 * world is noticed by {@link #tick}.
+	 * Saves and ends the session, waiting for in-flight background saves to flush cleanly on game
+	 * shutdown. Leaving a world is noticed by {@link #tick}.
 	 */
 	public static void close() {
 		close(true);
 	}
 
 	/**
-	 * Saves and ends the session. {@code saveUnsaved} drains queued snapshots and unsaved tiles;
-	 * routine switches such as {@link ServerAddresses} pass {@code false}.
+	 * Saves and ends the session. {@code saveUnsaved} drains queued snapshots and unsaved tiles and
+	 * waits (bounded) for all background saves to finish before process exit; routine switches such
+	 * as {@link ServerAddresses} pass {@code false} and close asynchronously.
 	 */
 	public static void close(boolean saveUnsaved) {
 		if (current != null) {
 			current.end(saveUnsaved ? MapLevel.CLOSE_BAKE_NANOS : 0);
 			current = null;
+		}
+		if (saveUnsaved) {
+			dev.diorama.render.gpu.GpuTileBaker.cancelAll();
+			MapLevel.awaitAllCloses(MapLevel.CLOSE_BAKE_NANOS + MapLevel.CLOSE_DRAIN_NANOS + 10_000_000_000L);
 		}
 	}
 

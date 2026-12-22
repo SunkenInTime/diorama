@@ -131,17 +131,57 @@ public final class SeenBiomes {
 		this.regions.forEach(this::write);
 	}
 
+	/**
+	 * Queues every changed region for writing on {@link #DISK} and returns a future that finishes
+	 * once those writes have landed. Regions whose initial file read hasn't reached the client
+	 * thread yet are merged on top of the file on {@link #DISK}; regions changed while an earlier
+	 * write was still in flight queue a fresh write behind it on the single-threaded {@link #DISK}
+	 * executor. Client thread.
+	 */
+	public CompletableFuture<Void> closeAsync() {
+		this.save();
+		for (Map.Entry<Long, Region> entry : this.regions.entrySet()) {
+			Region region = entry.getValue();
+			if (!region.changed) {
+				continue;
+			}
+			Saved fresh = new Saved(List.copyOf(region.names), region.cells.clone());
+			Path file = this.file(entry.getKey());
+			region.changed = false;
+			region.writing = true;
+			if (region.read) {
+				DISK.execute(() -> this.write(file, fresh));
+			} else {
+				DISK.execute(() -> this.write(file, mergeSaved(read(file), fresh)));
+			}
+		}
+		return CompletableFuture.runAsync(() -> {
+		}, DISK);
+	}
+
 	/** Writes what changed and waits for it, briefly: the map is closing. */
 	public void close() {
-		this.save();
 		try {
-			DISK.submit(() -> {
-			}).get(5, TimeUnit.SECONDS);
+			this.closeAsync().get(5, TimeUnit.SECONDS);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		} catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
 			Diorama.LOGGER.warn("Couldn't finish saving the biomes in {}", this.folder, e);
 		}
+	}
+
+	/** Puts {@code existing} under {@code fresh}, for a region closed before its file reached the client thread. Disk thread. */
+	private static Saved mergeSaved(@Nullable Saved existing, Saved fresh) {
+		if (existing == null) {
+			return fresh;
+		}
+		Region merged = new Region();
+		for (String name : fresh.names()) {
+			merged.number(name);
+		}
+		System.arraycopy(fresh.cells(), 0, merged.cells, 0, merged.cells.length);
+		merge(merged, existing);
+		return new Saved(List.copyOf(merged.names), merged.cells);
 	}
 
 	private static int cell(int quartX, int quartZ) {
