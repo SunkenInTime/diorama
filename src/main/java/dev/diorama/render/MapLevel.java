@@ -113,17 +113,32 @@ public final class MapLevel implements ChunkSource {
 		return thread;
 	});
 	private static final AtomicInteger CLOSER_ID = new AtomicInteger();
+	/** Most concurrent background closes allowed to keep tracing; older ones cancel tracing and flush promptly. */
+	private static final int MAX_ACTIVE_CLOSES = 4;
 	/**
 	 * Coordinates saving and closing maps off the render thread, so leaving a world or switching
-	 * dimensions never stalls frames. Cached so independent dimensions closing back-to-back never
-	 * queue behind each other.
+	 * dimensions never stalls frames. Bounded so rapid dimension cycling cannot pile up threads or
+	 * retained chunk snapshots.
 	 */
-	private static final ExecutorService CLOSERS = Executors.newCachedThreadPool(task -> {
-		Thread thread = new Thread(task, "diorama-map-closer-" + CLOSER_ID.incrementAndGet());
-		thread.setDaemon(true);
-		thread.setPriority(Thread.MIN_PRIORITY + 1);
-		return thread;
-	});
+	private static final ExecutorService CLOSERS = closerPool();
+
+	private static ExecutorService closerPool() {
+		java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+			MAX_ACTIVE_CLOSES,
+			MAX_ACTIVE_CLOSES,
+			60L,
+			TimeUnit.SECONDS,
+			new java.util.concurrent.LinkedBlockingQueue<>(),
+			task -> {
+				Thread thread = new Thread(task, "diorama-map-closer-" + CLOSER_ID.incrementAndGet());
+				thread.setDaemon(true);
+				thread.setPriority(Thread.MIN_PRIORITY + 1);
+				return thread;
+			}
+		);
+		pool.allowCoreThreadTimeOut(true);
+		return pool;
+	}
 	private static final Object CLOSE_LOCK = new Object();
 	private static final List<CloseJob> ACTIVE_CLOSES = new ArrayList<>();
 
@@ -1528,6 +1543,8 @@ public final class MapLevel implements ChunkSource {
 			boolean tracing = false;
 			try {
 				if (this.closed) {
+					dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, false);
+					answered = true;
 					return;
 				}
 				// Both bakes read the same chunks, even while more are arriving, so only the GPU
@@ -1543,6 +1560,8 @@ public final class MapLevel implements ChunkSource {
 				tracing = false;
 				synchronized (this.gpuSubmitLock) {
 					if (this.closed) {
+						dev.diorama.render.gpu.GpuBakeCheck.undrawn(view, overlays != null, false);
+						answered = true;
 						return;
 					}
 					// An empty mesh, or one left to the tracer, never reaches the GPU.
@@ -2017,8 +2036,17 @@ public final class MapLevel implements ChunkSource {
 			return;
 		}
 		CloseJob job = new CloseJob(this.folder, this.finishSignal);
+		List<CloseJob> excess = null;
 		synchronized (CLOSE_LOCK) {
 			ACTIVE_CLOSES.add(job);
+			if (ACTIVE_CLOSES.size() > MAX_ACTIVE_CLOSES) {
+				excess = new ArrayList<>(ACTIVE_CLOSES.subList(0, ACTIVE_CLOSES.size() - MAX_ACTIVE_CLOSES));
+			}
+		}
+		if (excess != null) {
+			for (CloseJob old : excess) {
+				old.cancelTracing();
+			}
 		}
 		CLOSERS.execute(() -> {
 			long bgStart = System.nanoTime();

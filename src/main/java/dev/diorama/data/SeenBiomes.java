@@ -134,17 +134,24 @@ public final class SeenBiomes {
 	/**
 	 * Queues every changed region for writing on {@link #DISK} and returns a future that finishes
 	 * once those writes have landed. Regions whose initial file read hasn't reached the client
-	 * thread yet are merged on top of the file on {@link #DISK}. Client thread.
+	 * thread yet are merged on top of the file on {@link #DISK}; regions changed while an earlier
+	 * write was still in flight queue a fresh write behind it on the single-threaded {@link #DISK}
+	 * executor. Client thread.
 	 */
 	public CompletableFuture<Void> closeAsync() {
 		this.save();
 		for (Map.Entry<Long, Region> entry : this.regions.entrySet()) {
 			Region region = entry.getValue();
-			if (region.changed && !region.read && !region.writing) {
-				Saved fresh = new Saved(List.copyOf(region.names), region.cells.clone());
-				Path file = this.file(entry.getKey());
-				region.changed = false;
-				region.writing = true;
+			if (!region.changed) {
+				continue;
+			}
+			Saved fresh = new Saved(List.copyOf(region.names), region.cells.clone());
+			Path file = this.file(entry.getKey());
+			region.changed = false;
+			region.writing = true;
+			if (region.read) {
+				DISK.execute(() -> this.write(file, fresh));
+			} else {
 				DISK.execute(() -> this.write(file, mergeSaved(read(file), fresh)));
 			}
 		}
