@@ -24,6 +24,15 @@ linear struct Map {
     /// threads and drawn as sprites.
     card: Card
     chart: Chart
+    /// The slice through the ground on show, cut at `caves.cut`; whether each map shows it; and whether the player is underground.
+    caves: Chart
+    pub in_caves: bool
+    pub mini_caves: bool
+    under: bool
+    looked_up: u64
+    /// Per chunk place, its light's revision at the last look, and at the last intake.
+    lights: Vec<u32>
+    relit: Vec<u32>
     filed: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>
     here: Here
     /// Whether each canvas has its sprites in the HUD's atlas.
@@ -31,6 +40,8 @@ linear struct Map {
     started_ns: u64
     night: f64
     bake_budget: u32
+    tile_ms: f64
+    owed: f64
     pub prefs: Prefs
     prefs_state: u32
     pub pins: Pins
@@ -113,7 +124,7 @@ fn new_map(move world: Option<World>) -> Map {
     }
     Map {
         world: move shared
-        card: Card.off(), chart: Chart.new(1u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32
+        card: Card.off(), chart: Chart.new(0u32, 1u32), caves: Chart.new(0u32, 1u32), in_caves: false, mini_caves: false, under: false, looked_up: 0u64, lights: Vec.filled<u32>(1024u64, 0u32), relit: Vec.filled<u32>(1024u64, 0u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32, tile_ms: 0.0f64, owed: 0.0f64
         prefs: Prefs.new(), prefs_state: 0u32, pins: Pins.new(), sketches: Sketches.new(), faces: Faces.new(), hand: Hand.new(), sc: Screen.new(), at: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, over_pin: NOTHING
         screen_w: 0.0f32, screen_h: 0.0f32, gs: 1.0f32, scale_to: 4.0f32, zoom_x: 0.0f32, zoom_y: 0.0f32, follow: true, alive: true, saved_ns: 0u64, fov: 70.0f64, slime_x: 0i32, slime_z: 0i32, slime_seed: 0i64
         done: std.sync.Shared.new_mutex<Vec<Baked>>([])
@@ -135,7 +146,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { card: _, chart: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
+    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lights: _, relit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, owed: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -205,6 +216,8 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
     m.at = pos
     follow_events(mut m, now)
     keep_files(mut m, now)
+    dig(mut m, now)
+    relight(mut m, now)
     let target: f64 = if m.prefs.value[P_NIGHT] == 1i32 { 0.0f64 } else if m.prefs.value[P_NIGHT] == 2i32 { 1.0f64 } else { night_at(m.here.time) }
     m.night += std.f64.clamp(target - m.night, -0.02f64, 0.02f64)
     if m.prefs.value[P_NIGHT] == 0i32 && !m.here.dim.ends_with("overworld") {
@@ -277,7 +290,9 @@ fn start_card(mut m: Map) needs { marrow.Core, marrow.GpuV2, marrow.Assets } {
     }
     m.started_ns = marrow.Core.wall_time_ns()
     if move made is .Some(c) {
-        m.chart = Chart.new(c.layers)
+        m.chart = Chart.new(0u32, c.layers - 40u32)
+        m.caves = Chart.new(c.layers - 40u32, 40u32)
+        m.caves.mode = 1i32
         marrow.Core.log(.Info, "Diorama: drawing on the graphics card, room for ${c.layers} tiles")
         m.card = move c
     } else {
@@ -287,7 +302,7 @@ fn start_card(mut m: Map) needs { marrow.Core, marrow.GpuV2, marrow.Assets } {
 
 /// Whether the world or dimension the host names is another than the map's.
 fn settle_in(m: Map) -> bool {
-    m.here.world.len() > 0u64 && !m.chart.folder.ends_with("${m.here.world}/${m.here.dim_folder}/$SURFACE_FOLDER")
+    m.here.world.len() > 0u64 && !m.chart.folder.contains("${m.here.world}/${m.here.dim_folder}/$SURFACE_FOLDER")
 }
 
 /// The card's work for a frame: sends it what changed, traces stale tiles, and moves pictures to and from disk.
@@ -307,23 +322,35 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
     }
     loads.run()
     // As many tiles a frame as take the card a few milliseconds.
-    let ms: f64 = bake_ms() / m.bake_budget.to_f64()
-    let budget: u32 = if ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(6u32, (5.0f64 / ms).to_u32())) }
+    let ms: f64 = bake_ms()
+    if ms > 0.0f64 {
+        m.tile_ms = ms
+    }
+    // A tile that takes longer than that waits its turn, so slow cards keep their frame rate.
+    m.owed = std.f64.max(0.0f64, m.owed - 5.0f64)
+    let budget: u32 = if m.owed > 0.0f64 { 0u32 } else if m.tile_ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(6u32, (5.0f64 / m.tile_ms).to_u32())) }
     let (cu, cv): (f64, f64) = if m.open { (m.at_u, m.at_v) } else { centre(pos) }
     let traced: u32 = 0u32
     if m.chart.folder.len() > 0u64 && m.chart.listed >= LODS && m.chart.errands == 0u32 || m.chart.traced > 0u64 {
-        let p: Passes = Passes.new(1u32)
+        let p: Passes = Passes.new(0u32)
         if std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .None) is .Some(shared) {
             let x0: i32 = (std.f64.floor(pos.x).to_i32() >> 4) - 16i32
             let z0: i32 = (std.f64.floor(pos.z).to_i32() >> 4) - 16i32
             std.sync.Shared.with<World, ()>(shared, |w: World| {
-                traced = m.chart.trace(m.card, mut p, w, cu, cv, now, budget, x0, z0)
+                if m.in_caves || m.mini_caves {
+                    traced = m.caves.trace(m.card, mut p, w, cu, cv, now, budget, x0, z0)
+                }
+                if traced < budget {
+                    traced += m.chart.trace(m.card, mut p, w, cu, cv, now, budget - traced, x0, z0)
+                }
             })
             put_world(mut m, move shared)
         }
+        p.tag = traced
         p.run()
     }
     if traced > 0u32 {
+        m.owed += m.tile_ms * traced.to_f64()
         m.bake_budget = traced
         m.last_ns = now
         m.baked += traced.to_u64()
@@ -332,13 +359,16 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
     }
     if m.whole_ns != 0u64 && m.logged != m.baked && now - m.last_ns > 2000000000u64 {
         m.logged = m.baked
-        marrow.Core.log(.Info, "Diorama: map complete ${(m.whole_ns - m.joined_ns) / 1000000u64} ms after joining, ${(m.whole_ns - m.placed_ns) / 1000000u64} ms after the last chunk: ${m.chart.plates.len()} tiles, ${m.baked} traced, ${bake_ms()} ms on the card for the last ${m.bake_budget}; ${m.card.sent / 1048576u64} MB sent; ${m.cost_ns / m.frames / 1000u64} us a frame over ${m.frames}, worst ${m.worst_ns / 1000u64} us")
+        marrow.Core.log(.Info, "Diorama: map complete ${(m.whole_ns - m.joined_ns) / 1000000u64} ms after joining, ${(m.whole_ns - m.placed_ns) / 1000000u64} ms after the last chunk: ${m.chart.plates.len()} tiles, ${m.baked} traced, ${std.f64.round(m.tile_ms * 100.0f64) / 100.0f64} ms on the card a tile; ${m.card.sent / 1048576u64} MB sent; ${m.cost_ns / m.frames / 1000u64} us a frame over ${m.frames}, worst ${m.worst_ns / 1000u64} us")
         m.frames = 0u64
         m.cost_ns = 0u64
         m.worst_ns = 0u64
     }
     m.chart.keep(m.card, m.filed, now)
-    m.chart.flush(mut m.card)
+    let (main, cave): (u32, u32) = (m.card.table, m.card.cave_table)
+    m.chart.flush(mut m.card, main)
+    m.caves.frame = m.chart.frame
+    m.caves.flush(mut m.card, cave)
 }
 
 const CANVAS_KEY: u64 = 0x44494F43414E0000u64
@@ -353,15 +383,16 @@ fn draw_picture(mut m: Map, canvas: u64, r: marrow.Rect, u: f64, v: f64, scale: 
     let w: i32 = std.f32.round(r.w * gs).to_i32()
     let h: i32 = std.f32.round(r.h * gs).to_i32()
     slime_table(mut m, u, v)
+    let deep: bool = if canvas == 0u64 { m.mini_caves } else { m.in_caves }
     let view: View = View {
-        canvas, w, h, u, v, unit: 1.0f64 / scale.to_f64(), turn, night: m.night, opacity: if canvas == 0u64 { m.prefs.value[P_OPACITY].to_f64() / 100.0f64 } else { 1.0f64 }, round
-        flags: (if m.here.roof { 2i32 } else { 0i32 }) | (if m.prefs.value[P_QUALITY] == 1i32 { 8i32 } else { 0i32 })
+        canvas, w, h, u, v, unit: 1.0f64 / scale.to_f64(), turn, night: if deep || m.here.roof { 0.0f64 } else { m.night }, opacity: if canvas == 0u64 { m.prefs.value[P_OPACITY].to_f64() / 100.0f64 } else { 1.0f64 }, round
+        flags: (if deep { 4i32 } else if m.here.roof { 2i32 } else { 0i32 }) | (if m.prefs.value[P_QUALITY] == 1i32 { 8i32 } else { 0i32 })
         grid: m.prefs.on(P_GRID) && scale > 0.7f32, slime: m.prefs.on(P_SLIME) && m.here.seed.is_some() && m.here.dim.ends_with("overworld"), spawns: m.prefs.on(P_SPAWNS)
         slime_x: m.slime_x, slime_z: m.slime_z, seconds: std.f64.rem_euclid((marrow.Core.wall_time_ns() - m.started_ns).to_f64() / 1.0e9f64, 1200.0f64)
     }
-    m.chart.want(view)
+    if deep { m.caves.want(view) } else { m.chart.want(view) }
     let p: Passes = Passes.new(0u32)
-    m.card.draw(mut p, view)
+    m.card.draw(mut p, view, if deep { m.card.cave_table } else { m.card.table })
     stroke_all(mut m, mut p, view, gs)
     m.card.send_lines()
     p.run()
@@ -421,7 +452,17 @@ fn forget(mut m: Map, dim: i32) needs { marrow.Core } {
     m.dim = dim
     m.tiles.clear()
     let folder: str = if m.here.world.len() > 0u64 { "${marrow.Core.cfg_get_str("game_dir", ".")}/diorama/${m.here.world}/${m.here.dim_folder}/$SURFACE_FOLDER" } else { "" }
-    m.chart.start(folder)
+    m.chart.mode = if m.here.roof { 2i32 } else { 0i32 }
+    m.chart.cut = 128i32
+    m.chart.start(if m.here.roof && folder.len() > 0u64 { "$folder-roof" } else { folder })
+    m.caves.start("")
+    m.mini_caves = false
+    if m.card.on {
+        m.card.forget()
+    }
+    for i in 0u64..1024u64 {
+        m.relit[i] = 0u32
+    }
     m.index.by_key = std.Map.new()
     m.changed.clear()
     for i in 0u64..m.queued.len() {
@@ -532,8 +573,11 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
                 }
                 let base: u64 = place.to_u64() * 24u64
                 let c: i32 = w.scene.chunk(cx, cz)
+                let new: bool = false
                 if c < 0i32 {
                     c = w.scene.put_chunk(cx, cz)
+                    // The card may still hold another chunk's sections here, so all of this one's go.
+                    new = true
                     m.whole_ns = 0u64
                     m.placed_ns = now
                     for s in 0u64..24u64 {
@@ -544,12 +588,15 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
                 for s in 0i32..24i32 {
                     let i: u64 = s.to_u64()
                     if gens[i] == m.seen[base + i] {
+                        if new && m.card.on {
+                            m.card.put_light((c * 24i32 + s).to_u64(), "")
+                        }
                         continue
                     }
                     m.seen[base + i] = gens[i]
                     let n: u64 = marrow.WorldRead.read_section(m.dim, cx, s - 4i32, cz, mut raw.view_of_mut())
                     if m.card.on {
-                        m.card.put_light((c * 24i32 + s).to_u64(), if n >= marrow.SECTION_AIR_WIRE_BYTES { raw[264u64..2312u64] } else { "" })
+                        m.card.put_light((c * 24i32 + s).to_u64(), if n >= marrow.SECTION_AIR_WIRE_BYTES { raw[264u64..4360u64] } else { "" })
                     }
                     let changed: bool = if n > 0u64 {
                         w.set_section(c, s, raw[0u64..n])
@@ -566,7 +613,7 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
                 if fresh != 0u64 {
                     w.finish(c, fresh)
                     if m.card.on {
-                        m.card.put_chunk(w.scene, c, fresh)
+                        m.card.put_chunk(w.scene, c, if new { 0xFFFFFFu64 } else { fresh })
                         for dz in -1i32..2i32 {
                             for dx in -1i32..2i32 {
                                 let near: i32 = w.scene.chunk(cx + dx, cz + dz)
@@ -605,6 +652,7 @@ fn touch(mut m: Map, w: World, c: i32, now: u64) {
                 m.chart.touch(u, v, now)
             }
         }
+        touch_caves(mut m, x, z, now)
         return
     }
     for u in u0..u1 + 1i32 {
@@ -780,6 +828,27 @@ fn keys(mut m: Map, player: u32, pos: marrow.Vec3d, dim: i32) needs { marrow.Cor
     let home: bool = pressed(mut m, 32u32, 32u32)
     let light: bool = pressed(mut m, 76u32, 64u32)
     let back: bool = pressed(mut m, 90u32, 128u32)
+    let deep: bool = pressed(mut m, 67u32, 512u32)
+    let up: bool = pressed(mut m, 266u32, 1024u32)
+    let down: bool = pressed(mut m, 267u32, 2048u32)
+    if pressed(mut m, 256u32, 256u32) && m.open {
+        // One step back: out of a box, a menu or a panel, then off the map.
+        if m.sc.noting || m.sc.line.len() > 0u64 {
+            m.sc.noting = false
+            m.sc.line = []
+        } else if m.sc.menu {
+            m.sc.menu = false
+        } else if m.sc.page != .Map {
+            m.sc.page = .Map
+            m.sc.draft = .None
+        } else if m.sc.tool != .None {
+            m.sc.tool = .None
+        } else {
+            close(mut m)
+        }
+        m.sc.typing = false
+        return
+    }
     if m.sc.typing {
         return
     }
@@ -788,6 +857,12 @@ fn keys(mut m: Map, player: u32, pos: marrow.Vec3d, dim: i32) needs { marrow.Cor
             close(mut m)
         } else if home && m.sc.tool == .None {
             m.follow = true
+        } else if deep {
+            flip_caves(mut m)
+        } else if (up || down) && m.in_caves {
+            let cut: i32 = m.caves.cut + (if up { 4i32 } else { -4i32 })
+            m.caves.recut(std.num.max(-52i32, std.num.min(316i32, cut)))
+            touch_all_caves(mut m, 0u64)
         } else if light {
             m.prefs.set(P_NIGHT, (m.prefs.value[P_NIGHT] + 1i32) % 3i32)
         } else if back && marrow.Input.key_down(341u32) {
@@ -1214,4 +1289,136 @@ fn draw_arrow_at(mut m: Map, x: f32, y: f32, yaw: f32, k: f32) needs { marrow.Ui
 fn draw_arrow(mut m: Map, x: f32, y: f32, yaw: f32) needs { marrow.UiV2 } {
     let k: f32 = m.prefs.value[P_ARROW].to_f32() / 100.0f32
     draw_arrow_at(mut m, x, y, yaw, k)
+}
+
+/// The slice that cuts just over the head of someone standing at `y`.
+fn cut_for(y: f64) -> i32 { ((std.f64.floor(y).to_i32() + 7i32) >> 2) << 2 }
+
+pub fn flip_caves(mut m: Map) {
+    m.in_caves = !m.in_caves
+    if m.in_caves {
+        m.caves.recut(cut_for(m.at.y))
+        touch_all_caves(mut m, 0u64)
+    }
+}
+
+/// The tiles of the slice a chunk at block `(x, z)` shows on.
+fn touch_caves(mut m: Map, x: f64, z: f64, now: u64) {
+    if !m.in_caves && !m.mini_caves {
+        return
+    }
+    let cut: f64 = m.caves.cut.to_f64()
+    let v0: i32 = std.f64.floor(((z - 1.0f64) * SIN - cut * COS) / 128.0f64).to_i32()
+    let v1: i32 = std.f64.floor(((z + 17.0f64) * SIN - (cut - 48.0f64) * COS) / 128.0f64).to_i32()
+    for u in std.f64.floor((x - 1.0f64) / 128.0f64).to_i32()..std.f64.floor((x + 17.0f64) / 128.0f64).to_i32() + 1i32 {
+        for v in v0..v1 + 1i32 {
+            m.caves.touch(u, v, now)
+        }
+    }
+}
+
+fn touch_all_caves(mut m: Map, now: u64) {
+    let places: Vec<(f64, f64)> = []
+    if m.world is .Some(shared) {
+        std.sync.Shared.with<World, ()>(shared, |w: World| {
+            for i in 0u64..1024u64 {
+                if w.scene.at_x[i] != diorama.bake.LOWEST {
+                    places.push((w.scene.at_x[i].to_f64() * 16.0f64, w.scene.at_z[i].to_f64() * 16.0f64))
+                }
+            }
+        })
+    }
+    for i in 0u64..places.len() {
+        touch_caves(mut m, places[i].0, places[i].1, now)
+    }
+}
+
+/// Whether the player is underground, and the slice that follows them there.
+fn dig(mut m: Map, now: u64) needs { marrow.WorldRead } {
+    if !m.card.on || now - m.looked_up < 100000000u64 {
+        return
+    }
+    m.looked_up = now
+    let (x, z): (i32, i32) = (std.f64.floor(m.at.x).to_i32(), std.f64.floor(m.at.z).to_i32())
+    let eye: i32 = std.f64.floor(m.at.y + 1.62f64).to_i32()
+    let (_, sky): (u8, u8) = marrow.WorldRead.light_at(m.dim, x, eye, z)
+    // Open sky anywhere just above isn't a cave, only a roof. Two limits, so a cave's mouth doesn't flip it.
+    let low: bool = sky < (if m.under { 10u8 } else { 5u8 })
+    let deep: bool = low
+    if deep {
+        for y in eye..eye + 8i32 {
+            let (_, s): (u8, u8) = marrow.WorldRead.light_at(m.dim, x, y, z)
+            if s >= 15u8 {
+                deep = false
+            }
+        }
+        // Where nothing is mirrored there's no light to read, and that's the sky.
+        deep = deep && marrow.WorldRead.is_loaded(m.dim, x >> 4, z >> 4) && covered(m, x, eye, z)
+    }
+    m.under = deep
+    let show: bool = deep && m.prefs.on(P_CAVES) && !m.here.roof
+    let cut: i32 = cut_for(m.at.y)
+    if show != m.mini_caves || (show && !m.open && (cut < m.caves.cut || m.caves.cut <= std.f64.floor(m.at.y).to_i32() + 2i32)) {
+        m.mini_caves = show
+        if show && !m.in_caves {
+            m.caves.recut(cut)
+            touch_all_caves(mut m, now)
+        }
+    }
+}
+
+/// Whether there's ground over a block, a few deep.
+fn covered(m: Map, x: i32, y: i32, z: i32) -> bool {
+    let n: i32 = 0i32
+    if m.world is .Some(shared) {
+        std.sync.Shared.with<World, ()>(shared, |w: World| {
+            for k in y..std.num.min(320i32, y + 40i32) {
+                if w.scene.solid(x, k, z) == 1i32 {
+                    n += 1i32
+                }
+            }
+        })
+    }
+    n >= 3i32
+}
+
+/// Takes in light that changed without any block changing, a chunk every few frames, once the map is whole.
+fn relight(mut m: Map, now: u64) needs { marrow.WorldRead } {
+    if !m.card.on || m.whole_ns == 0u64 || m.changed.len() > 0u64 {
+        return
+    }
+    let raw: Vec<u8> = []
+    for n in 0u32..12u32 {
+        let place: i32 = (m.scan.wrapping_add(n * 85u32) & 1023u32).to_i32()
+        let (cx, cz): (i32, i32) = chunk_at(place, m.at)
+        let gens: [u32; 24] = [0u32; 24]
+        if marrow.WorldRead.column_light_generations(m.dim, cx, cz, -4i32, mut gens) == 0u32 {
+            continue
+        }
+        let sum: u32 = 1u32
+        for s in 0u64..24u64 {
+            sum = sum.wrapping_mul(31u32).wrapping_add(gens[s])
+        }
+        let i: u64 = place.to_u64()
+        let settled: bool = m.lights[i] == sum
+        m.lights[i] = sum
+        if !settled || m.relit[i] == sum {
+            continue
+        }
+        m.relit[i] = sum
+        if raw.len() == 0u64 {
+            raw = Vec.filled<u8>(marrow.SECTION_WIRE_BYTES, 0u8)
+        }
+        for s in 0i32..24i32 {
+            if gens[s.to_u64()] != 0u32 && marrow.WorldRead.read_section(m.dim, cx, s - 4i32, cz, mut raw.view_of_mut()) >= marrow.SECTION_AIR_WIRE_BYTES {
+                m.card.put_light((place * 24i32 + s).to_u64(), raw[264u64..4360u64])
+            }
+        }
+        touch_caves(mut m, cx.to_f64() * 16.0f64, cz.to_f64() * 16.0f64, now)
+        if m.night > 0.0f64 || m.prefs.on(P_SPAWNS) {
+            let v: i32 = std.f64.floor((cz.to_f64() * 16.0f64 * SIN - 72.0f64 * COS) / 128.0f64).to_i32()
+            m.chart.touch(cx >> 3, v, now)
+        }
+        return
+    }
 }

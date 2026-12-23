@@ -44,12 +44,13 @@ pub struct Screen {
     from_y: f32
     dragged: bool
     armed: u64
+    focus: u32
 }
 
 pub fn Screen.new() -> Screen {
     Screen {
         page: .Map, tab: 0u64, scroll: 0.0f32, draft: .None, draft_at: NOTHING, typed: ["", "", ""], search: "", menu: false, menu_x: 0.0f32, menu_y: 0.0f32, spot: (0i32, 0i32, 0i32), known: false, menu_pin: NOTHING
-        tool: .None, ink: 0u64, line: [], note: "", noting: false, typing: false, said: "", said_ns: 0u64, from_x: 0.0f32, from_y: 0.0f32, dragged: false, armed: NOTHING
+        tool: .None, ink: 0u64, line: [], note: "", noting: false, typing: false, said: "", said_ns: 0u64, from_x: 0.0f32, from_y: 0.0f32, dragged: false, armed: NOTHING, focus: 0u32
     }
 }
 
@@ -79,11 +80,40 @@ pub fn ground_at(w: World, u: f64, v: f64) -> Option<(i32, i32, i32)> {
     .None
 }
 
+/// The same under a roof or in a slice, cut at `cut`: through the rock to open space, then to what's under it.
+@overflow(wrap)
+fn ground_under(w: World, u: f64, v: f64, cut: i32) -> Option<(i32, i32, i32)> {
+    let x: i32 = std.f64.floor(u).to_i32()
+    let z0: f64 = (v + cut.to_f64() * COS) / SIN
+    let (y, z): (i32, i32) = (cut - 1i32, std.f64.floor(z0).to_i32())
+    let rock: bool = true
+    for n in 0u32..700u32 {
+        if y < w.scene.min_y {
+            return .None
+        }
+        let id: i32 = w.scene.state(x, y, z)
+        if id < 0i32 {
+            return .None
+        }
+        let kind: u8 = w.looks.kind[id.to_u64()]
+        let full: bool = kind == diorama.bake.SOLID || kind == diorama.bake.LAVA
+        if rock {
+            rock = full
+        } else if full {
+            return .Some((x, y, z))
+        }
+        if (cut - y).to_f64() / SIN < (z0 - z.to_f64()) / COS { y -= 1i32 } else { z -= 1i32 }
+    }
+    .None
+}
+
 fn spot_of(m: Map, u: f64, v: f64) -> Option<(i32, i32, i32)> {
     let out: Option<(i32, i32, i32)> = .None
+    let cut: i32 = if m.in_caves { m.caves.cut } else if m.here.roof { 128i32 } else { 0i32 }
+    let deep: bool = m.in_caves || m.here.roof
     if m.world is .Some(shared) {
         std.sync.Shared.with<World, ()>(shared, |w: World| {
-            out = ground_at(w, u, v)
+            out = if deep { ground_under(w, u, v, cut) } else { ground_at(w, u, v) }
         })
     }
     out
@@ -122,6 +152,7 @@ pub fn edit(mut m: Map, at: u64, x: i32, y: i32, z: i32) {
     m.sc.draft = .Some(move p)
     m.sc.draft_at = at
     m.sc.page = .Edit
+    m.sc.focus = 4u32
     m.sc.menu = false
 }
 
@@ -419,9 +450,17 @@ fn draw_controls(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, m
     text(m.here.name, 8.0f32, 6.0f32, 1.0f32, INK)
     let x: f32 = 14.0f32 + width_of(m.here.name, 1.0f32)
     text(title(m.here.dim), x, 6.0f32, 1.0f32, FAINT)
-    if m.prefs.on(P_MAPCOORDS) && m.sc.known {
-        let (sx, sy, sz): (i32, i32, i32) = m.sc.spot
-        centred("$sx, $sy, $sz", w * 0.5f32, 6.0f32, 1.0f32, INK)
+    let tx: f32 = x + width_of(title(m.here.dim), 1.0f32) + 12.0f32
+    if m.card.on && !m.here.roof {
+        if button(mut m.hand, rect(tx, 2.0f32, 46.0f32, 16.0f32), "Surface", !m.in_caves, "C") && m.in_caves {
+            flip_caves(mut m)
+        }
+        if button(mut m.hand, rect(tx + 48.0f32, 2.0f32, 40.0f32, 16.0f32), "Caves", m.in_caves, "C\nPgUp and PgDn go up and down") && !m.in_caves {
+            flip_caves(mut m)
+        }
+        if m.in_caves {
+            text("Y ${m.caves.cut - 6i32}", tx + 94.0f32, 6.0f32, 1.0f32, FAINT)
+        }
     }
     if button(mut m.hand, rect(w - 62.0f32, 2.0f32, 58.0f32, 16.0f32), "Settings", m.sc.page == .Settings, "") {
         m.sc.page = if m.sc.page == .Settings { .Map } else { .Settings }
@@ -458,6 +497,11 @@ fn draw_controls(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, m
     let said: str = if m.sc.said.len() > 0u64 && marrow.Core.wall_time_ns() - m.sc.said_ns < 3000000000u64 { m.sc.said.clone() } else { help }
     fill(rect(0.0f32, h - 14.0f32, w, 14.0f32), 0x0B0E14B0u32)
     text(said, 8.0f32, h - 11.0f32, 1.0f32, FAINT)
+    if m.prefs.on(P_MAPCOORDS) && m.sc.known {
+        let (sx, sy, sz): (i32, i32, i32) = m.sc.spot
+        let at: str = "$sx, $sy, $sz"
+        text(at, w - width_of(at, 1.0f32) - 8.0f32, h - 11.0f32, 1.0f32, INK)
+    }
 }
 
 pub fn zoom_by(mut m: Map, k: f32, w: f32, h: f32) {
@@ -638,8 +682,8 @@ fn share(mut m: Map, name: str, x: i32, y: i32, z: i32, colour: u32) needs { mar
 }
 
 fn draw_settings(mut m: Map, w: f32, h: f32) needs { marrow.UiV2 } {
-    let (pw, ph): (f32, f32) = (std.f32.min(330.0f32, w - 40.0f32), std.f32.min(300.0f32, h - 56.0f32))
-    let (x, y): (f32, f32) = (std.f32.round((w - pw) * 0.5f32), 30.0f32)
+    let (pw, ph): (f32, f32) = (std.f32.min(330.0f32, w - 40.0f32), std.f32.min(330.0f32, h - 48.0f32))
+    let (x, y): (f32, f32) = (std.f32.round((w - pw) * 0.5f32), 26.0f32)
     let all: marrow.Rect = rect(x, y, pw, ph)
     rounded(all, 0x10141CF0u32, 5u8)
     outline(all, 0xFFFFFF22u32, 1.0f32)
@@ -707,7 +751,7 @@ fn draw_settings(mut m: Map, w: f32, h: f32) needs { marrow.UiV2 } {
 
 fn draw_list(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, marrow.WorldWrite } {
     let (pw, ph): (f32, f32) = (std.f32.min(360.0f32, w - 40.0f32), h - 56.0f32)
-    let (x, y): (f32, f32) = (std.f32.round((w - pw) * 0.5f32), 30.0f32)
+    let (x, y): (f32, f32) = (std.f32.round((w - pw) * 0.5f32), 26.0f32)
     let all: marrow.Rect = rect(x, y, pw, ph)
     rounded(all, 0x10141CF0u32, 5u8)
     outline(all, 0xFFFFFF22u32, 1.0f32)
@@ -814,14 +858,21 @@ fn draw_editor(mut m: Map, w: f32, h: f32, now: u64) needs { marrow.Core, marrow
         return
     }
     let p: Pin = move draft
-    let (pw, ph): (f32, f32) = (240.0f32, 214.0f32)
-    let (x, y): (f32, f32) = (std.f32.round((w - pw) * 0.5f32), std.f32.round(std.f32.max(28.0f32, (h - ph) * 0.5f32)))
+    let (pw, ph): (f32, f32) = (240.0f32, 178.0f32)
+    let (x, y): (f32, f32) = (std.f32.round((w - pw) * 0.5f32), std.f32.round(std.f32.max(24.0f32, (h - ph) * 0.5f32)))
     let all: marrow.Rect = rect(x, y, pw, ph)
     rounded(all, 0x10141CF4u32, 5u8)
     outline(all, 0xFFFFFF22u32, 1.0f32)
     text(if m.sc.draft_at == NOTHING { "New waypoint" } else { "Edit waypoint" }, x + 10.0f32, y + 9.0f32, 1.0f32, INK)
     draw_pin(p, x + pw - 22.0f32, y + 24.0f32, 1.0f32, 1.0f32, false)
     m.sc.typing = true
+    if m.sc.focus > 0u32 {
+        // The box has to have been drawn once before it can take the keyboard.
+        m.sc.focus -= 1u32
+        if m.sc.focus < 2u32 {
+            marrow.UiV2.set_focus(std.hash.xxh64("mod:diorama/name", 0u64))
+        }
+    }
     text("Name", x + 10.0f32, y + 25.0f32, 1.0f32, FAINT)
     let name: marrow.InputResult = marrow.UiV2.text_edit("name", p.name, "Name", 64u32, rect(x + 10.0f32, y + 35.0f32, pw - 84.0f32, 16.0f32), 0u8)
     if name.changed {
@@ -875,12 +926,10 @@ fn draw_editor(mut m: Map, w: f32, h: f32, now: u64) needs { marrow.Core, marrow
             }
         }
     }
-    let where: [str; 3] = ["In the world", "On the minimap", "On the map"]
+    let where: [str; 3] = ["World", "Minimap", "Map"]
     for i in 0u64..3u64 {
-        let ry: f32 = y + 134.0f32 + i.to_f32() * 16.0f32
-        text(where[i], x + 10.0f32, ry + 3.0f32, 1.0f32, INK)
         let on: bool = if i == 0u64 { p.in_world } else if i == 1u64 { p.on_minimap } else { p.on_map }
-        if switch_at(mut m.hand, x + pw - 36.0f32, ry, on) {
+        if button(mut m.hand, rect(x + 10.0f32 + i.to_f32() * 74.0f32, y + 134.0f32, 72.0f32, 15.0f32), where[i], on, if on { "Shown here" } else { "Not shown here" }) {
             if i == 0u64 { p.in_world = !on } else if i == 1u64 { p.on_minimap = !on } else { p.on_map = !on }
         }
     }

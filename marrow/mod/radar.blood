@@ -69,7 +69,7 @@ pub fn Frame.shows(f: Frame, x: f32, y: f32, margin: f32) -> bool {
 /// Draws the radar over a view. `me_y` is the player's height.
 pub fn draw_radar(here: Here, mut faces: Faces, p: Prefs, f: Frame, me_y: f64, now: u64, full: bool, names: bool, mut hand: Hand) needs { marrow.Core, marrow.UiV2 } {
     let part: f64 = std.f64.clamp((now - here.at_ns).to_f64() / 50000000.0f64, 0.0f64, 1.0f64)
-    let reach: f64 = if full { 1.0e9f64 } else { p.value[P_RANGE].to_f64() }
+    let reach: f64 = p.value[P_RANGE].to_f64()
     let scale: f32 = p.value[P_ICONS].to_f32() / 100.0f32 * (if full { 1.1f32 } else { 0.8f32 })
     // Items lie under mobs, and mobs under players.
     for pass in 0u8..3u8 {

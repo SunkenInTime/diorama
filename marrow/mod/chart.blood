@@ -38,6 +38,11 @@ pub struct Chart {
     by_key: std.Map<u64, u32>
     /// Per layer, whose it is, or -1.
     owner: Vec<i32>
+    /// The first of its layers on the card.
+    first: i32
+    /// Where it's cut, and how: see `trace.comp`.
+    pub cut: i32
+    pub mode: i32
     table: Outbox
     /// Where this map is saved, or empty while that isn't known.
     pub folder: str
@@ -53,9 +58,9 @@ pub fn plate_key(lod: i32, u: i32, v: i32) -> u64 {
     (lod.to_u32().to_u64() << 60u64) | ((u.to_u32() & 0x3FFFFFFFu32).to_u64() << 30u64) | (v.to_u32() & 0x3FFFFFFFu32).to_u64()
 }
 
-pub fn Chart.new(layers: u32) -> Chart {
+pub fn Chart.new(first: u32, layers: u32) -> Chart {
     let c: Chart = Chart {
-        plates: [], by_key: std.Map.new(), owner: Vec.filled<i32>(layers.to_u64(), -1i32), table: Outbox.new(), folder: "", listed: 0i32, frame: 0u64, errands: 0u32, traced: 0u64, sent_tiles: 0u32
+        plates: [], by_key: std.Map.new(), owner: Vec.filled<i32>(layers.to_u64(), -1i32), first: first.to_i32(), cut: 0i32, mode: 0i32, table: Outbox.new(), folder: "", listed: 0i32, frame: 0u64, errands: 0u32, traced: 0u64, sent_tiles: 0u32
     }
     for i in 0i32..LODS * 4096i32 {
         c.entry(i, 0i32, 0i32, -1i32)
@@ -101,21 +106,21 @@ fn Chart.room(mut c: Chart) -> i32 {
     for i in 0u64..c.owner.len() {
         let o: i32 = c.owner[i]
         if o < 0i32 {
-            return i.to_i32()
+            return i.to_i32() + c.first
         }
         let p: Plate = c.plates[o.to_u64()]
         if p.reading.0 == 0i64 && p.used + 30u64 < c.frame && p.used < oldest && !(p.unsaved && c.folder.len() > 0u64) {
             oldest = p.used
-            best = i.to_i32()
+            best = i.to_i32() + c.first
         }
     }
     if best >= 0i32 {
-        let o: u64 = c.owner[best.to_u64()].to_u64()
+        let o: u64 = c.owner[(best - c.first).to_u64()].to_u64()
         c.plates[o].layer = -1i32
         c.plates[o].drawn = false
         c.publish(o)
         // Its blocks may be here still; its file has what it showed.
-        c.owner[best.to_u64()] = -1i32
+        c.owner[(best - c.first).to_u64()] = -1i32
     }
     best
 }
@@ -128,7 +133,7 @@ fn Chart.give_layer(mut c: Chart, i: u64) -> bool {
     if l < 0i32 {
         return false
     }
-    c.owner[l.to_u64()] = i.to_i32()
+    c.owner[(l - c.first).to_u64()] = i.to_i32()
     c.plates[i].layer = l
     c.plates[i].drawn = false
     c.plates[i].used = c.frame
@@ -138,7 +143,7 @@ fn Chart.give_layer(mut c: Chart, i: u64) -> bool {
 /// Tells the tiles over this one that it changed.
 fn Chart.above(mut c: Chart, i: u64, now: u64) {
     let p: Plate = c.plates[i]
-    if p.lod + 1i32 >= LODS {
+    if p.lod + 1i32 >= LODS || c.mode == 1i32 {
         return
     }
     let up: u64 = c.at(p.lod + 1i32, p.u >> 1, p.v >> 1)
@@ -160,7 +165,8 @@ pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v:
         for i in 0u64..c.plates.len() {
             let t: Plate = c.plates[i]
             // One with a file waits for it: tracing over an empty picture would lose what's only saved.
-            if !t.stale || t.lod != 0i32 || t.loading || t.reading.0 != 0i64 || (t.drawn && now - t.traced_ns < AGAIN_NS) {
+            // Of a cave slice, only what's on show: there's one every four blocks of height.
+            if !t.stale || t.lod != 0i32 || (c.mode == 1i32 && t.used + 3u64 < c.frame) || t.loading || t.reading.0 != 0i64 || (t.drawn && now - t.traced_ns < AGAIN_NS) {
                 continue
             }
             let du: f64 = (t.u.to_f64() + 0.5f64) * 128.0f64 - u
@@ -181,7 +187,7 @@ pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v:
             break
         }
         let t: Plate = c.plates[best]
-        card.bake(mut p, w, t.u, t.v, t.layer.to_u32(), t.drawn, win_x, win_z)
+        card.bake(mut p, w, t.u, t.v, t.layer.to_u32(), t.drawn, win_x, win_z, c.cut, c.mode)
         c.plates[best].stale = false
         c.plates[best].drawn = true
         c.plates[best].unsaved = true
@@ -287,9 +293,9 @@ pub fn Chart.found(mut c: Chart, lod: i32, name: str) {
     c.plates[i].on_disk = true
 }
 
-pub fn Chart.flush(mut c: Chart, mut card: Card) needs { marrow.GpuV2 } {
+pub fn Chart.flush(mut c: Chart, mut card: Card, table: u32) needs { marrow.GpuV2 } {
     let o: Outbox = std.mem.replace<Outbox>(mut c.table, Outbox.new())
-    send(mut card, mut o, card.table)
+    send(mut card, mut o, table)
 }
 
 /// Starts over for another world or dimension, whose maps are in `folder`.
@@ -424,4 +430,10 @@ pub fn Chart.filed(mut c: Chart, card: Card, mut p: Passes, move f: Filed, now: 
     c.plates[i].drawn = true
     c.plates[i].used = c.frame
     c.publish(i)
+}
+
+/// Marks every tile there is as changed: a cave slice cut at another height.
+pub fn Chart.recut(mut c: Chart, cut: i32) {
+    c.cut = cut
+    c.start("")
 }
