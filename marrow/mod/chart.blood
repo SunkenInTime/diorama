@@ -42,6 +42,8 @@ pub struct Plate {
 }
 
 pub struct Chart {
+    /// Tells its files from another map's.
+    pub id: u8
     pub plates: Vec<Plate>
     by_key: std.Map<u64, u32>
     /// Per layer, whose it is, or -1.
@@ -68,7 +70,7 @@ pub fn plate_key(lod: i32, u: i32, v: i32) -> u64 {
 
 pub fn Chart.new(first: u32, layers: u32) -> Chart {
     let c: Chart = Chart {
-        plates: [], by_key: std.Map.new(), owner: Vec.filled<i32>(layers.to_u64(), -1i32), first: first.to_i32(), cut: 0i32, mode: 0i32, table: Outbox.new(), folder: "", listed: 0i32, frame: 0u64, errands: 0u32, traced: 0u64, sent_tiles: 0u32
+        id: if first == 0u32 { 0u8 } else { 1u8 }, plates: [], by_key: std.Map.new(), owner: Vec.filled<i32>(layers.to_u64(), -1i32), first: first.to_i32(), cut: 0i32, mode: 0i32, table: Outbox.new(), folder: "", listed: 0i32, frame: 0u64, errands: 0u32, traced: 0u64, sent_tiles: 0u32
     }
     for i in 0i32..LODS * 4096i32 {
         c.entry(i, 0i32, 0i32, -1i32)
@@ -345,8 +347,8 @@ pub fn Chart.idle(c: Chart) -> bool {
     true
 }
 
-fn start_file(done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, what: Errand, key: u64, path: str, move pixels: Vec<u8>, move spots: Vec<u8>) -> bool needs { marrow.Core } {
-    let job: FileJob = FileJob { done: std.sync.Shared.share<std.sync.Mutex<Vec<Filed>>>(done), what, key, path: path.clone(), pixels: move pixels, spots: move spots }
+fn start_file(done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, what: Errand, whose: u8, key: u64, path: str, move pixels: Vec<u8>, move spots: Vec<u8>) -> bool needs { marrow.Core } {
+    let job: FileJob = FileJob { done: std.sync.Shared.share<std.sync.Mutex<Vec<Filed>>>(done), what, whose, key, path: path.clone(), pixels: move pixels, spots: move spots }
     match std.hot.try_box_new_shared<FileJob>(move job) {
         .Err(back) => {
             drop_file(move back)
@@ -365,46 +367,52 @@ fn start_file(done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, what: Errand, k
 }
 
 fn drop_file(move j: FileJob) {
-    let FileJob { done, what: _, key: _, path: _, pixels: _, spots: _ } = move j
+    let FileJob { done, what: _, whose: _, key: _, path: _, pixels: _, spots: _ } = move j
     std.sync.Shared.release_mutex<Vec<Filed>>(move done)
 }
 
 /// Moves pictures between the card and the disk: lists the folder once, reads what's wanted, and saves tiles
-/// that have settled, a couple of each a frame.
-pub fn Chart.keep(mut c: Chart, card: Card, done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, now: u64) needs { marrow.Core, marrow.GpuV2 } {
+/// that have settled, a couple of each a frame; when `leaving`, every one that isn't saved, as fast as it goes.
+/// How many still have to be, or are on their way off the card.
+pub fn Chart.keep(mut c: Chart, card: Card, done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, now: u64, leaving: bool) -> u32 needs { marrow.Core, marrow.GpuV2 } {
     if c.folder.len() == 0u64 {
-        return
+        return 0u32
     }
     if c.listed < LODS {
         let dir: str = if c.listed == 0i32 { c.folder.clone() } else { "${c.folder}/lod${c.listed}" }
-        if start_file(done, .List, c.listed.to_u64(), dir, [], []) {
+        if start_file(done, .List, c.id, c.listed.to_u64(), dir, [], []) {
             c.listed += 1i32
             c.errands += 1u32
         }
-        return
+        return 0u32
     }
+    let left: u32 = 0u32
+    let (some, most): (u32, u32) = if leaving { (12u32, 64u32) } else { (2u32, 12u32) }
     let reads: u32 = 0u32
     let saves: u32 = 0u32
     for i in 0u64..c.plates.len() {
         let p: Plate = c.plates[i]
+        if p.reading.0 != 0i64 || (p.unsaved && p.drawn) {
+            left += 1u32
+        }
         if p.reading.0 != 0i64 {
             // The spots were asked for last, so once they're here the picture is too.
             if take(p.reading.1, FILE_SPOTS) is .Some(spots) {
                 if take(p.reading.0, FILE_PIXELS) is .Some(pixels) {
-                    if start_file(done, .Write, plate_key(p.lod, p.u, p.v), file_of(c.folder, p), move pixels, move spots) {
+                    if start_file(done, .Write, c.id, plate_key(p.lod, p.u, p.v), file_of(c.folder, p), move pixels, move spots) {
                         c.errands += 1u32
                         c.plates[i].on_disk = true
                     }
                 }
                 c.plates[i].reading = (0i64, 0i64)
             }
-        } else if p.loading && !p.asked && reads < 6u32 && c.errands < 24u32 {
-            if start_file(done, .Read, plate_key(p.lod, p.u, p.v), file_of(c.folder, p), [], []) {
+        } else if p.loading && !p.asked && !leaving && reads < 6u32 && c.errands < 24u32 {
+            if start_file(done, .Read, c.id, plate_key(p.lod, p.u, p.v), file_of(c.folder, p), [], []) {
                 c.plates[i].asked = true
                 c.errands += 1u32
                 reads += 1u32
             }
-        } else if p.unsaved && p.drawn && !p.stale && now - p.traced_ns > SAVE_NS && saves < 2u32 && c.errands < 12u32 {
+        } else if p.unsaved && p.drawn && (leaving || (!p.stale && now - p.traced_ns > SAVE_NS)) && saves < some && c.errands < most {
             let r: (i64, i64) = card.read(p.layer.to_u32())
             if r.0 > 0i64 && r.1 > 0i64 {
                 c.plates[i].reading = r
@@ -413,12 +421,16 @@ pub fn Chart.keep(mut c: Chart, card: Card, done: std.sync.Shared<std.sync.Mutex
             saves += 1u32
         }
     }
+    left
 }
 
 /// Takes in a finished file errand of this map's.
 pub fn Chart.filed(mut c: Chart, card: Card, mut p: Passes, move f: Filed, now: u64) needs { marrow.GpuV2 } {
     c.errands -= 1u32
     if f.what == .List {
+        if f.path != (if f.key == 0u64 { c.folder.clone() } else { "${c.folder}/lod${f.key}" }) {
+            return
+        }
         for n in f.names {
             c.found(f.key.to_i32(), n)
         }

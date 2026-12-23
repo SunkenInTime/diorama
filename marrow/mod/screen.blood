@@ -109,6 +109,9 @@ fn ground_under(w: World, u: f64, v: f64, cut: i32) -> Option<(i32, i32, i32)> {
 
 fn spot_of(m: Map, u: f64, v: f64) -> Option<(i32, i32, i32)> {
     let out: Option<(i32, i32, i32)> = .None
+    if m.abroad.len() > 0u64 {
+        return .None
+    }
     let cut: i32 = if m.in_caves { m.caves.cut } else if m.here.roof { 128i32 } else { 0i32 }
     let deep: bool = m.in_caves || m.here.roof
     if m.world is .Some(shared) {
@@ -128,7 +131,7 @@ pub fn distance(d: f64) -> str {
     if d < 1000.0f64 { "${std.f64.round(d).to_i64()} m" } else { "${std.f64.floor(d / 1000.0f64).to_i64()}.${(std.f64.floor(d / 100.0f64).to_i64() % 10i64)} km" }
 }
 
-fn may_teleport(m: Map) -> bool { m.prefs.on(P_TELEPORT) && (m.here.permission >= 2i64 || m.here.mode == "creative") }
+fn may_teleport(m: Map) -> bool { m.abroad.len() == 0u64 && m.prefs.on(P_TELEPORT) && (m.here.permission >= 2i64 || m.here.mode == "creative") }
 
 fn go(mut m: Map, x: i32, y: i32, z: i32) needs { marrow.Core, marrow.WorldWrite } {
     let _: bool = marrow.Core.send_chat("/tp @s $x ${y} $z")
@@ -146,7 +149,7 @@ pub fn close(mut m: Map) needs { marrow.WorldWrite } {
 /// Opens the editor on a waypoint, or on a new one at a spot.
 pub fn edit(mut m: Map, at: u64, x: i32, y: i32, z: i32) {
     let p: Pin = if at != NOTHING { m.pins.all[at].clone() } else {
-        Pin { id: "", name: "", initials: "", icon: "", x, y, z, dimension: m.here.dim.clone(), colour: PALETTE[m.pins.all.len() % 16u64], visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: "MANUAL", created: 0i64 }
+        Pin { id: "", name: "", initials: "", icon: "", x, y, z, dimension: m.viewed.clone(), colour: PALETTE[m.pins.all.len() % 16u64], visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: "MANUAL", created: 0i64 }
     }
     m.sc.typed = ["${p.x}", "${p.y}", "${p.z}"]
     m.sc.draft = .Some(move p)
@@ -158,8 +161,9 @@ pub fn edit(mut m: Map, at: u64, x: i32, y: i32, z: i32) {
 
 /// Everything marked on a view, over its picture: drawings' words, the radar, waypoints and the player.
 fn draw_marks(mut m: Map, f: Frame, full: bool, now: u64) needs { marrow.Core, marrow.UiV2 } {
+    let dim: str = if full { m.viewed.clone() } else { m.here.dim.clone() }
     for d in m.sketches.all {
-        if d.kind == "NOTE" && d.dimension == m.here.dim && drawings_on(m, full) {
+        if d.kind == "NOTE" && d.dimension == dim && drawings_on(m, full) {
             let (x, y): (f32, f32) = f.put(d.points[0u64], d.points[1u64])
             if f.shows(x, y, 2.0f32) {
                 let s: f32 = if full { 1.0f32 } else { 0.75f32 }
@@ -170,7 +174,7 @@ fn draw_marks(mut m: Map, f: Frame, full: bool, now: u64) needs { marrow.Core, m
         }
     }
     let show: bool = if full { m.prefs.on(P_RADARMAP) } else { m.prefs.on(P_RADAR) }
-    if show {
+    if show && (!full || m.abroad.len() == 0u64) {
         let names: bool = m.prefs.value[P_NAMES] == 2i32 || (full && m.prefs.value[P_NAMES] == 1i32)
         let here: Here = std.mem.replace<Here>(mut m.here, Here.none())
         draw_radar(here, mut m.faces, m.prefs, f, m.at.y, now, full, names, mut m.hand)
@@ -183,7 +187,7 @@ fn draw_marks(mut m: Map, f: Frame, full: bool, now: u64) needs { marrow.Core, m
             if !w.visible || (full && !w.on_map) || (!full && !w.on_minimap) {
                 continue
             }
-            let .Some((x, y, z, other)) = w.stands(m.here.dim) else {
+            let .Some((x, y, z, other)) = w.stands(dim) else {
                 continue
             }
             if !full && limit > 0.0f64 && away(m, x, y, z) > limit {
@@ -214,9 +218,10 @@ fn drawings_on(m: Map, full: bool) -> bool { m.prefs.value[P_DRAWINGS] == 0i32 |
 /// The card's passes for the drawings a view shows, and the one under way.
 fn stroke_all(mut m: Map, mut p: Passes, view: View, gs: f32) {
     let full: bool = view.canvas == 1u64
+    let dim: str = if full { m.viewed.clone() } else { m.here.dim.clone() }
     if drawings_on(m, full) {
         for d in m.sketches.all {
-            if d.kind != "NOTE" && d.dimension == m.here.dim {
+            if d.kind != "NOTE" && d.dimension == dim {
                 m.card.stroke(mut p, view, d.points, d.kind == "AREA", d.colour, (2.0f32 * gs).to_f64())
             }
         }
@@ -265,7 +270,6 @@ pub fn draw_screen(mut m: Map, now: u64) needs { marrow.Core, marrow.UiV2, marro
     m.hand.wheel = if std.f32.abs(wheel) > 900.0f32 { 0.0f32 } else { wheel }
     m.over_pin = NOTHING
     m.sc.typing = false
-
     // The view eases to where the zoom is going, about the pointer.
     if m.scale != m.scale_to {
         let old: f32 = m.scale
@@ -294,9 +298,11 @@ pub fn draw_screen(mut m: Map, now: u64) needs { marrow.Core, marrow.UiV2, marro
     marrow.UiV2.pop_layer()
     draw_marks(mut m, f, true, now)
     let (pu, pv): (f64, f64) = centre(m.at)
-    let (px, py): (f32, f32) = f.put(pu, pv)
-    let cam: marrow.CameraPose = marrow.Core.camera_pose()
-    draw_arrow(mut m, std.f32.round(px), std.f32.round(py), cam.yaw)
+    if m.abroad.len() == 0u64 {
+        let (px, py): (f32, f32) = f.put(pu, pv)
+        let cam: marrow.CameraPose = marrow.Core.camera_pose()
+        draw_arrow(mut m, std.f32.round(px), std.f32.round(py), cam.yaw)
+    }
     if m.sc.tool == .Measure && m.sc.line.len() >= 2u64 {
         let live: Vec<f64> = m.sc.line.clone()
         let (cu, cv): (f64, f64) = under(m)
@@ -440,7 +446,7 @@ fn begin_mark(mut m: Map, u: f64, v: f64, now: u64) needs { marrow.Core } {
 
 fn keep_line(mut m: Map, kind: str, now: u64) {
     let line: Vec<f64> = std.mem.replace<Vec<f64>>(mut m.sc.line, [])
-    m.sketches.add(kind, m.here.dim, PALETTE[m.sc.ink], move line, "", now)
+    m.sketches.add(kind, m.viewed, PALETTE[m.sc.ink], move line, "", now)
 }
 
 fn rub_out(mut m: Map, u: f64, v: f64) {
@@ -448,7 +454,7 @@ fn rub_out(mut m: Map, u: f64, v: f64) {
     let i: u64 = m.sketches.all.len()
     while i > 0u64 {
         i -= 1u64
-        if m.sketches.all[i].dimension == m.here.dim && m.sketches.all[i].far(u, v) < near {
+        if m.sketches.all[i].dimension == m.viewed && m.sketches.all[i].far(u, v) < near {
             let _: Option<Sketch> = (try m.sketches.all.remove(i)).ok()
             m.sketches.changed = true
             return
@@ -462,9 +468,23 @@ fn draw_controls(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, m
     fill(rect(0.0f32, BAR, w, 1.0f32), 0xFFFFFF18u32)
     text(m.here.name, 8.0f32, 6.0f32, 1.0f32, INK)
     let x: f32 = 14.0f32 + width_of(m.here.name, 1.0f32)
-    text(title(m.here.dim), x, 6.0f32, 1.0f32, FAINT)
-    let tx: f32 = x + width_of(title(m.here.dim), 1.0f32) + 12.0f32
-    if m.card.on && !m.here.roof {
+    let named: str = title(m.viewed)
+    let tx: f32 = x + width_of(named, 1.0f32) + 12.0f32
+    if m.card.on && m.places.len() > 1u64 {
+        if button(mut m.hand, rect(x - 4.0f32, 2.0f32, width_of(named, 1.0f32) + 8.0f32, 16.0f32), named, m.abroad.len() > 0u64, "Show the next dimension") {
+            let on: str = if m.abroad.len() > 0u64 { m.abroad.clone() } else { m.here.dim_folder.clone() }
+            let next: str = m.places[0u64].clone()
+            for i in 0u64..m.places.len() {
+                if m.places[i] == on && i + 1u64 < m.places.len() {
+                    next = m.places[i + 1u64].clone()
+                }
+            }
+            visit(mut m, next)
+        }
+    } else {
+        text(named, x, 6.0f32, 1.0f32, FAINT)
+    }
+    if m.card.on && !m.here.roof && m.abroad.len() == 0u64 {
         if button(mut m.hand, rect(tx, 2.0f32, 46.0f32, 16.0f32), "Surface", !m.in_caves, "C") && m.in_caves {
             flip_caves(mut m)
         }
@@ -492,6 +512,7 @@ fn draw_controls(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, m
         zoom_by(mut m, 0.625f32, w, h)
     }
     if button(mut m.hand, rect(bx, by + 48.0f32, 20.0f32, 20.0f32), "@", m.follow, "Back to you\nSpace") {
+        visit(mut m, "")
         m.follow = true
     }
     let dark: bool = m.night > 0.5f64
@@ -558,7 +579,7 @@ pub fn undo(mut m: Map) {
     let i: u64 = m.sketches.all.len()
     while i > 0u64 {
         i -= 1u64
-        if m.sketches.all[i].dimension == m.here.dim {
+        if m.sketches.all[i].dimension == m.viewed {
             let _: Option<Sketch> = (try m.sketches.all.remove(i)).ok()
             m.sketches.changed = true
             return
@@ -583,7 +604,7 @@ pub fn draw_note(mut m: Map, now: u64) needs { marrow.UiV2 } {
     if got.submitted {
         if m.sc.note.len() > 0u64 {
             let line: Vec<f64> = std.mem.replace<Vec<f64>>(mut m.sc.line, [])
-            m.sketches.add("NOTE", m.here.dim, PALETTE[m.sc.ink], move line, m.sc.note, now)
+            m.sketches.add("NOTE", m.viewed, PALETTE[m.sc.ink], move line, m.sc.note, now)
         }
         m.sc.line = []
         m.sc.noting = false
@@ -604,7 +625,7 @@ fn item(mut m: Map, x: f32, mut y: f32, w: f32, label: str, ink: u32) -> bool ne
 fn draw_menu(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, marrow.WorldWrite } {
     let on_pin: bool = m.sc.menu_pin != NOTHING && m.sc.menu_pin < m.pins.all.len()
     let tp: bool = may_teleport(m)
-    let rows: u32 = (if on_pin { 5u32 } else { 4u32 }) + (if tp { 1u32 } else { 0u32 })
+    let rows: u32 = 5u32 + (if tp { 1u32 } else { 0u32 })
     let (mw, mh): (f32, f32) = (164.0f32, 20.0f32 + rows.to_f32() * 14.0f32)
     let x: f32 = std.f32.min(m.sc.menu_x, w - mw - 4.0f32)
     let y: f32 = std.f32.min(m.sc.menu_y, h - mh - 4.0f32)
@@ -647,7 +668,7 @@ fn draw_menu(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, marro
             edit(mut m, NOTHING, sx, sy + 1i32, sz)
         }
         if item(mut m, x, mut at, mw, "Add temporary waypoint", INK) {
-            let _: u64 = m.pins.add("Temporary", sx, sy + 1i32, sz, m.here.dim, 0xFFFFFFu32, "TEMPORARY", now)
+            let _: u64 = m.pins.add("Temporary", sx, sy + 1i32, sz, m.viewed, 0xFFFFFFu32, "TEMPORARY", now)
             m.sc.menu = false
         }
         if item(mut m, x, mut at, mw, "Copy coordinates", INK) {
@@ -658,6 +679,10 @@ fn draw_menu(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, marro
         }
         if tp && item(mut m, x, mut at, mw, "Teleport here", INK) {
             go(mut m, sx, sy + 1i32, sz)
+        }
+        if m.card.on && item(mut m, x, mut at, mw, "Save this view as an image", INK) {
+            m.shoot = true
+            m.sc.menu = false
         }
     }
     if m.hand.pressed && !inside(all, m.hand.x, m.hand.y) {
@@ -689,7 +714,7 @@ fn share(mut m: Map, name: str, x: i32, y: i32, z: i32, colour: u32) needs { mar
         }
     }
     let safe: str = name.replace(":", "^col^")
-    let _: bool = marrow.Core.send_chat("xaero-waypoint:$safe:${initials_for(name)}:$x:$y:$z:$best:false:0:Internal-${std.text.replace(m.here.dim, "minecraft:", "")}-waypoints")
+    let _: bool = marrow.Core.send_chat("xaero-waypoint:$safe:${initials_for(name)}:$x:$y:$z:$best:false:0:Internal-${std.text.replace(m.viewed, "minecraft:", "")}-waypoints")
     say(mut m, "Shared $name in chat")
     m.sc.menu = false
 }
