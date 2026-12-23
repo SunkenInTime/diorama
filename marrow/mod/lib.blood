@@ -107,7 +107,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
     }
     if h == 0u64 {
         let raw: Vec<u8> = Vec.filled<u8>(2097152u64, 0u8)
-        let path: u64 = std.hash.xxh64("assets/diorama/looks/${marrow.Core.mc_code()}.bin", 0u64)
+        let path: u64 = std.hash.xxh64("diorama:looks/${marrow.Core.mc_code()}.bin", 0u64)
         let n: i64 = marrow.Assets.read_asset(path, mut raw.view_of_mut())
         raw.truncate(if n > 0i64 { n.to_u64() } else { 0u64 })
         if raw.len() == 0u64 {
