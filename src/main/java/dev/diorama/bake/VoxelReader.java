@@ -438,6 +438,10 @@ public final class VoxelReader {
 		if (chunk == null || chunk.shared == null) {
 			return null;
 		}
+		return this.openFrom(chunk);
+	}
+
+	int[] openFrom(Decoded chunk) {
 		return chunk.openFrom(this.kinds, this.unpacked, this.minY);
 	}
 

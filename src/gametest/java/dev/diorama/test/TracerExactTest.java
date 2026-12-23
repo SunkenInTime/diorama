@@ -108,9 +108,10 @@ public final class TracerExactTest {
 	public static void run(ClientGameTestContext context) {
 		Level level = context.computeOnClient(mc -> mc.level);
 		TracerExactTest test = new TracerExactTest(context.computeOnClient(mc -> BlockLooks.get()), context.computeOnClient(mc -> mc.gameDirectory.toPath()));
-		World overworld = new World(level, false);
-		World nether = new World(level, true);
-		List<Scene> scenes = test.scenes(overworld, nether);
+		World overworld = new World(level, false, false);
+		World nether = new World(level, true, false);
+		World hollow = new World(level, false, true);
+		List<Scene> scenes = test.scenes(overworld, nether, hollow);
 		for (int i = 0; i < scenes.size(); i++) {
 			Scene scene = scenes.get(i);
 			long start = System.nanoTime();
@@ -140,7 +141,7 @@ public final class TracerExactTest {
 	private record Scene(MapStyle style, Facing facing, boolean fast, Runnable body) {
 	}
 
-	private List<Scene> scenes(World overworld, World nether) {
+	private List<Scene> scenes(World overworld, World nether, World hollow) {
 		List<Scene> scenes = new ArrayList<>();
 		ChunkSource sky = new View(overworld, false, false);
 		ChunkSource holes = new View(overworld, true, false);
@@ -335,6 +336,21 @@ public final class TracerExactTest {
 			this.again("cave depth 44 a", TileBaker.bake(new TileKey(44, 3, 2), depth, this.looks, null, false, null, overlays));
 			this.again("roof sky a", TileBaker.bake(na, roofed, this.looks, null, false));
 		}));
+
+		// Whole tiles of the sky view are drawn a quicker way (ColumnBaker), the rest ray by ray: hashes
+		// recorded anew after a change to one would hide that the other no longer draws the same.
+		scenes.add(new Scene(MapStyle.DEFAULT, Facing.NORTH, false, () -> {
+			for (TileKey key : List.of(a, b, c)) {
+				this.bothWays(key, sky, null);
+				this.bothWays(key, holes, null);
+			}
+			this.bothWays(a, holes, savedSpots[0]);
+			// Rays through the lake fall far under the world's middle here, past chunks the map doesn't have.
+			for (TileKey key : List.of(a, c)) {
+				this.bothWays(key, new View(hollow, false, false), null);
+				this.bothWays(key, new View(hollow, true, false), savedSpots[0]);
+			}
+		}));
 		return scenes;
 	}
 
@@ -386,6 +402,23 @@ public final class TracerExactTest {
 		String now = imageHash(image).hex();
 		if (!now.equals(first)) {
 			throw new AssertionError("Baking '" + name + "' twice in one run gave different tiles: " + first + " then " + now);
+		}
+	}
+
+	/** A whole tile has to come out the same from the quicker way to draw it and from the tracer. */
+	private void bothWays(TileKey key, ChunkSource source, int @Nullable [] savedSpots) {
+		int[][] ground = new int[2][SIZE * SIZE];
+		String[] hashes = new String[2];
+		for (int i = 0; i < 2; i++) {
+			TileBaker.QUICK = i == 0;
+			try {
+				hashes[i] = imageHash(TileBaker.bake(key, source, this.looks, null, false, null, null, savedSpots, null)).ints(TileBaker.reference(key, source, this.looks, ground[i])).hex();
+			} finally {
+				TileBaker.QUICK = true;
+			}
+		}
+		if (!hashes[0].equals(hashes[1]) || !java.util.Arrays.equals(ground[0], ground[1])) {
+			throw new AssertionError("ColumnBaker and the tracer draw " + key + " differently");
 		}
 	}
 
@@ -677,6 +710,8 @@ public final class TracerExactTest {
 	 */
 	private static final class World {
 		final boolean nether;
+		/** Without what lies under {@link #SEA}'s section, as a server that shares its map leaves out what's underground. */
+		private final boolean hollow;
 		private final Level level;
 		private final ChunkTags tags;
 		// The latest chunks asked for: one dropped and asked for again is made again, the same.
@@ -685,9 +720,10 @@ public final class TracerExactTest {
 		private final List<BlockState> states = new ArrayList<>();
 		private final Map<BlockState, Short> ids = new HashMap<>();
 
-		World(Level level, boolean nether) {
+		World(Level level, boolean nether, boolean hollow) {
 			this.level = level;
 			this.nether = nether;
+			this.hollow = hollow;
 			this.tags = new ChunkTags(level, true);
 			this.id(Blocks.AIR.defaultBlockState());
 		}
@@ -754,7 +790,7 @@ public final class TracerExactTest {
 			CompoundTag tag = new CompoundTag();
 			tag.putString(ChunkTags.STATUS, "minecraft:full");
 			ListTag sections = new ListTag();
-			for (int s = 0; s < SECTIONS; s++) {
+			for (int s = this.hollow ? (SEA - MIN_Y) >> 4 : 0; s < SECTIONS; s++) {
 				CompoundTag section = new CompoundTag();
 				section.putByte("Y", (byte) (s + (MIN_Y >> 4)));
 				section.put("block_states", this.blockStates(chunk.blocks, s));
