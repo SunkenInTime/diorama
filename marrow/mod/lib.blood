@@ -1,0 +1,529 @@
+namespace diorama
+
+// Diorama on Marrow: the minimap and the fullscreen map. Everything here runs in the HUD hook, once a
+// frame, and is kept to a couple of milliseconds: it looks for chunks the host changed, takes some of
+// them in, hands tiles to worker threads and draws the pictures that came back.
+
+const SCREEN: u16 = 1u16
+/// Bakes running at once. The game's own threads want the rest of the cores.
+const JOBS: u32 = 6u32
+/// Chunk places looked over for changes a frame; all of them come round four times a second at 60 fps.
+const SCAN: u32 = 72u32
+/// Time spent taking chunks in, a frame.
+const INTAKE_NS: u64 = 2500000u64
+/// How long a drawn tile waits for more changes before it's baked again.
+const SETTLE_NS: u64 = 250000000u64
+/// Tiles' pictures kept, at up to 1.4 MB each; the furthest go first.
+const KEPT: u64 = 160u64
+
+const KEY_M: u32 = 77u32
+const KEY_MINUS: u32 = 45u32
+const KEY_EQUAL: u32 = 61u32
+const ARROW: u64 = 0x44494F4152520000u64
+
+linear struct Map {
+    world: Option<std.sync.Shared<World>>
+    done: std.sync.Shared<std.sync.Mutex<Vec<Baked>>>
+    running: u32
+    kits: Vec<Kit>
+    tiles: Vec<Tile>
+    index: Map2
+    atlas: Atlas
+    dim: i32
+    /// Per section of each chunk place, the host's revision this map has; the place's chunk is the scene's.
+    seen: Vec<u32>
+    /// Chunk places to read again, oldest first, and whether each is in there.
+    changed: std.VecDeque<i32>
+    queued: Vec<bool>
+    scan: u32
+    broken: bool
+    /// Screen pixels a block across, on each map.
+    mini_scale: f32
+    scale: f32
+    open: bool
+    /// Where the fullscreen map looks, in map units, and the pointer while it's dragged.
+    at_u: f64
+    at_v: f64
+    drag: bool
+    last_x: f32
+    last_y: f32
+    arrows: u32
+    baked: u64
+    bake_ns: u64
+    joined_ns: u64
+    filled_ns: u64
+}
+
+/// Tile places in `Map.tiles`, by `tile_key`.
+struct Map2 { by_key: std.Map<u64, u32> }
+
+fn new_map(move world: Option<World>) -> Map {
+    let broken: bool = world.is_none()
+    let shared: Option<std.sync.Shared<World>> = match move world {
+        .Some(w) => .Some(std.sync.Shared.new<World>(move w)),
+        .None => .None,
+    }
+    Map {
+        world: move shared
+        done: std.sync.Shared.new_mutex<Vec<Baked>>([])
+        running: 0u32, kits: [], tiles: [], index: Map2 { by_key: std.Map.new() }, atlas: Atlas.new(), dim: 0i32
+        seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32)
+        changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
+        broken, mini_scale: 2.0f32, scale: 4.0f32, open: false, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
+        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, filled_ns: 0u64
+    }
+}
+
+pub fn on_shutdown() needs { marrow.Core } {
+    let h: u64 = marrow.Core.state_handle_get()
+    if h == 0u64 {
+        return
+    }
+    marrow.Core.state_handle_set(0u64)
+    drop_map(std.hot.box_into_inner<Map>(h))
+}
+
+fn drop_map(move m: Map) {
+    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, filled_ns: _ } = move m
+    if move world is .Some(w) {
+        std.sync.Shared.release<World>(move w)
+    }
+    std.sync.Shared.release_mutex<Vec<Baked>>(move done)
+}
+
+/// Subscribing to chunk loads is what has the host mirror the client's chunks for `WorldRead`; the
+/// map finds them by their revisions.
+pub fn on_chunk_load() {}
+
+pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldRead, marrow.WorldWrite, marrow.Assets } {
+    let players: [u32; 1] = [0u32; 1]
+    let _: u32 = marrow.WorldRead.player_list(mut players)
+    let pos: marrow.Vec3d = marrow.WorldRead.player_pos()
+    let dim: i32 = marrow.WorldRead.player_dim()
+    let h: u64 = marrow.Core.state_handle_get()
+    if h == 0u64 && !marrow.WorldRead.is_loaded(dim, std.f64.floor(pos.x).to_i32() >> 4, std.f64.floor(pos.z).to_i32() >> 4) {
+        // Not in a world yet.
+        return
+    }
+    if h == 0u64 {
+        let raw: Vec<u8> = Vec.filled<u8>(2097152u64, 0u8)
+        let path: u64 = std.hash.xxh64("assets/diorama/looks/${marrow.Core.mc_code()}.bin", 0u64)
+        let n: i64 = marrow.Assets.read_asset(path, mut raw.view_of_mut())
+        raw.truncate(if n > 0i64 { n.to_u64() } else { 0u64 })
+        if raw.len() == 0u64 {
+            marrow.Core.log(.Error, "Diorama: no block colours for Minecraft ${marrow.Core.mc_code()} (read gave $n)")
+        }
+        h = match std.hot.try_box_new_shared<Map>(new_map(World.read(move raw))) {
+            .Ok(v) => v,
+            .Err(m) => {
+                drop_map(move m)
+                return
+            }
+        }
+        marrow.Core.state_handle_set(h)
+    }
+    let m: Map = std.hot.box_take<Map>(h)
+    defer std.hot.box_put<Map>(h, move m)
+    if m.broken {
+        return
+    }
+    let now: u64 = marrow.Core.wall_time_ns()
+    if m.joined_ns == 0u64 {
+        m.joined_ns = now
+    }
+    collect(mut m)
+    if dim != m.dim {
+        forget(mut m, dim)
+    }
+    look_over(mut m, pos)
+    take_in(mut m, now)
+    m.atlas.next_frame()
+    keys(mut m, players[0u64], pos, dim)
+    if m.open {
+        draw_full(mut m, pos)
+    } else if !marrow.Core.gui_screen_open() {
+        draw_mini(mut m, pos)
+    }
+    send_out(mut m, pos, now)
+}
+
+/// Takes back finished bakes.
+fn collect(mut m: Map) needs { marrow.Core } {
+    if m.running == 0u32 {
+        return
+    }
+    let list: Vec<Baked> = std.sync.Shared.with_mutex<Vec<Baked>, Vec<Baked>>(m.done, |mut l: Vec<Baked>| -> Vec<Baked> {
+        std.mem.take<Vec<Baked>>(mut l)
+    })
+    for b in move list {
+        let Baked { u, v, sizes, took_ns, kit } = move b
+        m.running -= 1u32
+        m.baked += 1u64
+        m.bake_ns += took_ns
+        m.kits.push(move kit)
+        if m.index.by_key.lookup(tile_key(u, v)) is .Some(i) {
+            let t: u64 = i.to_u64()
+            m.tiles[t].baking = false
+            m.tiles[t].version += 1u32
+            m.tiles[t].sizes = move sizes
+        }
+    }
+}
+
+/// Starts over for another dimension.
+fn forget(mut m: Map, dim: i32) {
+    if m.running > 0u32 {
+        return
+    }
+    m.dim = dim
+    m.tiles.clear()
+    m.index.by_key = std.Map.new()
+    m.changed.clear()
+    for i in 0u64..m.queued.len() {
+        m.queued[i] = false
+    }
+    for i in 0u64..m.seen.len() {
+        m.seen[i] = 0u32
+    }
+    let _: bool = change(mut m, |mut w: World| {
+        for c in 0i32..diorama.bake.CHUNKS {
+            w.scene.drop_chunk(c)
+        }
+        w.scene.top_y = w.scene.min_y
+    })
+}
+
+fn put_world(mut m: Map, move w: std.sync.Shared<World>) {
+    if std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .Some(move w)) is .Some(old) {
+        std.sync.Shared.release<World>(move old)
+    }
+}
+
+/// Runs `f` on the world if no bake is reading it. False when one is.
+fn change(mut m: Map, f: (mut World) -> () from { f }) -> bool {
+    let .Some(shared) = std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .None) else {
+        return false
+    }
+    match std.sync.Shared.try_unwrap<World>(move shared) {
+        .Ok(w) => {
+            let own: World = move w
+            f(mut own)
+            put_world(mut m, std.sync.Shared.new<World>(move own))
+            true
+        }
+        .Err(back) => {
+            put_world(mut m, move back)
+            false
+        }
+    }
+}
+
+/// Which chunk belongs in a place of the window around the player.
+@overflow(wrap)
+fn chunk_at(place: i32, pos: marrow.Vec3d) -> (i32, i32) {
+    let x0: i32 = (std.f64.floor(pos.x).to_i32() >> 4) - 16i32
+    let z0: i32 = (std.f64.floor(pos.z).to_i32() >> 4) - 16i32
+    (x0 + (((place & 31) - x0) & 31), z0 + (((place >> 5) - z0) & 31))
+}
+
+/// Compares some of the window's chunks with the host's, and queues those it has a newer version of.
+fn look_over(mut m: Map, pos: marrow.Vec3d) needs { marrow.WorldRead } {
+    for i in 0u32..SCAN {
+        let place: i32 = (m.scan & 1023u32).to_i32()
+        m.scan = m.scan.wrapping_add(1u32)
+        if m.queued[place.to_u64()] {
+            continue
+        }
+        let (cx, cz): (i32, i32) = chunk_at(place, pos)
+        let now: [u32; 24] = [0u32; 24]
+        if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut now) == 0u32 {
+            continue
+        }
+        let base: u64 = place.to_u64() * 24u64
+        for s in 0u64..24u64 {
+            if now[s] != m.seen[base + s] {
+                m.queued[place.to_u64()] = true
+                m.changed.push_back(place)
+                break
+            }
+        }
+    }
+}
+
+/// Reads queued chunks into the world, for as long as a frame can spare, once no bake is reading it.
+fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
+    if m.changed.len() == 0u64 || m.running > 0u32 {
+        return
+    }
+    let .Some(shared) = std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .None) else {
+        return
+    }
+    match std.sync.Shared.try_unwrap<World>(move shared) {
+        .Err(back) => {
+            put_world(mut m, move back)
+        }
+        .Ok(own) => {
+            let w: World = move own
+            let pos: marrow.Vec3d = marrow.WorldRead.player_pos()
+            let raw: Vec<u8> = Vec.filled<u8>(marrow.SECTION_WIRE_BYTES, 0u8)
+            while m.changed.len() > 0u64 && marrow.Core.wall_time_ns() - now < INTAKE_NS {
+                let place: i32 = m.changed.pop_front() ?? 0i32
+                m.queued[place.to_u64()] = false
+                let (cx, cz): (i32, i32) = chunk_at(place, pos)
+                let gens: [u32; 24] = [0u32; 24]
+                if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut gens) == 0u32 {
+                    continue
+                }
+                let base: u64 = place.to_u64() * 24u64
+                let c: i32 = w.scene.chunk(cx, cz)
+                if c < 0i32 {
+                    c = w.scene.put_chunk(cx, cz)
+                    for s in 0u64..24u64 {
+                        m.seen[base + s] = 0u32
+                    }
+                }
+                let fresh: u64 = 0u64
+                for s in 0i32..24i32 {
+                    let i: u64 = s.to_u64()
+                    if gens[i] == m.seen[base + i] {
+                        continue
+                    }
+                    m.seen[base + i] = gens[i]
+                    let n: u64 = marrow.WorldRead.read_section(m.dim, cx, s - 4i32, cz, mut raw.view_of_mut())
+                    if n > 0u64 {
+                        w.set_section(c, s, raw[0u64..n])
+                    } else {
+                        w.scene.set_single(c, s, 0i32)
+                    }
+                    fresh = fresh | (1u64 << i)
+                }
+                w.finish(c, fresh)
+                touch(mut m, w, c, now)
+            }
+            put_world(mut m, std.sync.Shared.new<World>(move w))
+        }
+    }
+}
+
+/// Marks the tiles a chunk's blocks or their shadows show on.
+fn touch(mut m: Map, w: World, c: i32, now: u64) {
+    let i: u64 = c.to_u64()
+    let x: f64 = w.scene.at_x[i].to_f64() * 16.0f64
+    let z: f64 = w.scene.at_z[i].to_f64() * 16.0f64
+    let low: i32 = 320i32
+    for k in 0u64..256u64 {
+        low = std.num.min(low, w.scene.surface[i * 256u64 + k])
+    }
+    let high: f64 = std.num.max(w.scene.chunk_top[i], w.scene.min_y).to_f64()
+    let bottom: f64 = std.num.max(low - 24i32, w.scene.min_y).to_f64()
+    let u0: i32 = std.f64.floor((x - 13.0f64) / 128.0f64).to_i32()
+    let u1: i32 = std.f64.floor((x + 16.0f64 + w.look.reach_x.to_f64()) / 128.0f64).to_i32()
+    let v0: i32 = std.f64.floor(((z - w.look.reach_z.to_f64()) * w.look.sin - high * w.look.cos) / 128.0f64).to_i32()
+    let v1: i32 = std.f64.floor(((z + 29.0f64) * w.look.sin - bottom * w.look.cos) / 128.0f64).to_i32()
+    for u in u0..u1 + 1i32 {
+        for v in v0..v1 + 1i32 {
+            match m.index.by_key.lookup(tile_key(u, v)) {
+                .Some(at) => {
+                    m.tiles[at.to_u64()].stale = true
+                    m.tiles[at.to_u64()].since_ns = now
+                }
+                .None => {
+                    m.index.by_key.insert(tile_key(u, v), m.tiles.len().to_u32())
+                    m.tiles.push(Tile { u, v, stale: true, baking: false, since_ns: now, version: 0u32, sizes: [] })
+                }
+            }
+        }
+    }
+}
+
+/// Hands the stale tiles nearest to what's on screen to worker threads.
+fn send_out(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core } {
+    // Chunks waiting to go in come first: a bake would hold them up, and be stale when it's done.
+    if m.changed.len() > 0u64 {
+        return
+    }
+    let (cu, cv): (f64, f64) = if m.open { (m.at_u, m.at_v) } else { centre(pos) }
+    while m.running < JOBS {
+        let best: u64 = m.tiles.len()
+        let near: f64 = 1.0e18f64
+        for i in 0u64..m.tiles.len() {
+            let t: Tile = m.tiles[i]
+            if !t.stale || t.baking || (t.version > 0u32 && now - t.since_ns < SETTLE_NS) {
+                continue
+            }
+            let du: f64 = (t.u.to_f64() + 0.5f64) * 128.0f64 - cu
+            let dv: f64 = (t.v.to_f64() + 0.5f64) * 128.0f64 - cv
+            if du * du + dv * dv < near {
+                near = du * du + dv * dv
+                best = i
+            }
+        }
+        if best == m.tiles.len() {
+            if m.running == 0u32 && m.filled_ns == 0u64 && m.baked > 8u64 {
+                m.filled_ns = now
+                marrow.Core.log(.Info, "Diorama: map filled in ${(now - m.joined_ns) / 1000000u64} ms after joining, ${m.baked} bakes, ${m.bake_ns / m.baked / 1000u64} us each")
+            }
+            return
+        }
+        let .Some(world) = std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .None) else {
+            return
+        }
+        let job: Job = Job {
+            world: std.sync.Shared.share<World>(world), done: std.sync.Shared.share<std.sync.Mutex<Vec<Baked>>>(m.done)
+            u: m.tiles[best].u, v: m.tiles[best].v, kit: (try m.kits.pop()).ok()
+        }
+        put_world(mut m, move world)
+        match std.hot.try_box_new_shared<Job>(move job) {
+            .Err(back) => {
+                drop_job(move back)
+                return
+            }
+            .Ok(arg) => {
+                if !marrow.Core.run_job(arg) {
+                    if std.hot.try_box_into_inner<Job>(arg) is .Some(back) {
+                        drop_job(move back)
+                    }
+                    return
+                }
+            }
+        }
+        m.running += 1u32
+        m.tiles[best].stale = false
+        m.tiles[best].baking = true
+    }
+}
+
+fn drop_job(move j: Job) {
+    let Job { world, done, u: _, v: _, kit: _ } = move j
+    std.sync.Shared.release<World>(move world)
+    std.sync.Shared.release_mutex<Vec<Baked>>(move done)
+}
+
+const SIN: f64 = 0.766044443118978f64
+const COS: f64 = 0.6427876096865394f64
+
+/// The player's place on the map, in map units.
+fn centre(pos: marrow.Vec3d) -> (f64, f64) { (pos.x, pos.z * SIN - pos.y * COS) }
+
+fn keys(mut m: Map, player: u32, pos: marrow.Vec3d, dim: i32) needs { marrow.Core, marrow.Input, marrow.WorldWrite } {
+    if m.open && !marrow.Core.gui_screen_open() {
+        // Closed with Escape, or by the game.
+        m.open = false
+    }
+    if marrow.Input.key_just_pressed(KEY_M) {
+        if m.open {
+            let _: bool = marrow.WorldWrite.close_screen()
+            m.open = false
+        } else if !marrow.Core.gui_screen_open() {
+            if marrow.WorldWrite.open_screen(player, SCREEN, dim, 0i32, 0i32, 0i32) {
+                m.open = true
+                m.drag = false
+                let (u, v): (f64, f64) = centre(pos)
+                m.at_u = u
+                m.at_v = v
+            }
+        }
+    }
+    let step: f32 = if marrow.Input.key_just_pressed(KEY_EQUAL) { 2.0f32 } else if marrow.Input.key_just_pressed(KEY_MINUS) { 0.5f32 } else { 1.0f32 }
+    if !m.open && !marrow.Core.gui_screen_open() {
+        m.mini_scale = std.f32.clamp(m.mini_scale * step, 0.5f32, 8.0f32)
+    }
+}
+
+fn plate(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
+    marrow.UiV2.surface(r, marrow.SurfaceStyle { mode: marrow.SURF_SOLID_RECT, rgba0: rgba, rgba1: 0u32, radius_px: 0u8, border_half_px: 0u8, uv: (0u16, 0u16, 0u16, 0u16), aux: (0u8, 0u8, 0u8, 0u8), flags: 0u8 })
+}
+
+/// Draws the tiles in `r`, with map point `(u, v)` in its middle, `scale` pixels to a map unit.
+fn draw_tiles(mut m: Map, r: marrow.Rect, u: f64, v: f64, scale: f32) needs { marrow.UiV2 } {
+    let s: f64 = scale.to_f64()
+    let level: u64 = if scale > 2.0f32 { 0u64 } else if scale > 1.0f32 { 1u64 } else if scale > 0.5f32 { 2u64 } else { 3u64 }
+    // The map moves by whole pixels, so its blocks stay crisp and tiles meet without seams.
+    let ox: f64 = std.f64.round((r.x + r.w * 0.5f32).to_f64() - u * s)
+    let oy: f64 = std.f64.round((r.y + r.h * 0.5f32).to_f64() - v * s)
+    let edge: f64 = 128.0f64 * s
+    marrow.UiV2.push_clip(r)
+    let tu: i32 = std.f64.floor((r.x.to_f64() - ox) / edge).to_i32()
+    while ox + tu.to_f64() * edge < (r.x + r.w).to_f64() {
+        let tv: i32 = std.f64.floor((r.y.to_f64() - oy) / edge).to_i32()
+        while oy + tv.to_f64() * edge < (r.y + r.h).to_f64() {
+            if m.index.by_key.lookup(tile_key(tu, tv)) is .Some(i) {
+                let to: marrow.Rect = marrow.Rect { x: (ox + tu.to_f64() * edge).to_f32(), y: (oy + tv.to_f64() * edge).to_f32(), w: edge.to_f32(), h: edge.to_f32() }
+                m.atlas.draw(m.tiles[i.to_u64()], level, to, 0xFFFFFFFFu32)
+            }
+            tv += 1i32
+        }
+        tu += 1i32
+    }
+    marrow.UiV2.pop_clip()
+}
+
+/// The player's arrow, turned to one of 32 ways, 15 pixels a side.
+fn draw_arrow(mut m: Map, x: f32, y: f32, yaw: f32) needs { marrow.UiV2 } {
+    let turn: u32 = (std.f32.round((yaw - std.f32.floor(yaw / 360.0f32) * 360.0f32) / 11.25f32).to_u32()) & 31u32
+    if ((m.arrows >> turn) & 1u32) == 0u32 {
+        let a: f64 = turn.to_f64() * std.f64.PI / 16.0f64
+        // Where the arrow points on the map: south is down, and yaw 0.
+        let (dx, dy): (f64, f64) = (-std.f64.sin(a), std.f64.cos(a))
+        let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+        for py in 0i32..15i32 {
+            for px in 0i32..15i32 {
+                let (qx, qy): (f64, f64) = (px.to_f64() - 7.0f64, py.to_f64() - 7.0f64)
+                let along: f64 = qx * dx + qy * dy
+                let side: f64 = std.f64.abs(qx * dy - qy * dx)
+                let inside: f64 = std.f64.min((6.5f64 - along) * 0.42f64 - side, along + 5.0f64 - (4.6f64 - side) * 0.55f64)
+                raw.push_u32_le(if inside > 1.0f64 { 0xFFFFFFFFu32 } else if inside > -0.35f64 { 0xFF202020u32 } else { 0u32 })
+            }
+        }
+        if marrow.UiV2.sprite_upload(ARROW + turn.to_u64(), 15u32, 15u32, raw.view_of()) {
+            m.arrows = m.arrows | (1u32 << turn)
+        }
+    }
+    let _: bool = marrow.UiV2.sprite(ARROW + turn.to_u64(), marrow.Rect { x: 0.0f32, y: 0.0f32, w: 15.0f32, h: 15.0f32 }, marrow.Rect { x: x - 7.0f32, y: y - 7.0f32, w: 15.0f32, h: 15.0f32 }, 0xFFFFFFFFu32)
+}
+
+fn draw_mini(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2 } {
+    let (w, h): (f32, f32) = marrow.UiV2.viewport()
+    let size: f32 = std.f32.round(std.f32.min(w, h) * 0.28f32 / 2.0f32) * 2.0f32
+    let r: marrow.Rect = marrow.Rect { x: w - size - 8.0f32, y: 8.0f32, w: size, h: size }
+    plate(marrow.Rect { x: r.x - 2.0f32, y: r.y - 2.0f32, w: size + 4.0f32, h: size + 4.0f32 }, 0x101014FFu32)
+    plate(r, 0x2A2E38FFu32)
+    let (u, v): (f64, f64) = centre(pos)
+    let scale: f32 = m.mini_scale
+    draw_tiles(mut m, r, u, v, scale)
+    let cam: marrow.CameraPose = marrow.Core.camera_pose()
+    draw_arrow(mut m, r.x + size * 0.5f32, r.y + size * 0.5f32, cam.yaw)
+    let text: str = "${std.f64.floor(pos.x).to_i64()}, ${std.f64.floor(pos.y).to_i64()}, ${std.f64.floor(pos.z).to_i64()}"
+    let tw: f32 = marrow.UiV2.measure_text(text, 0u8, 1.0f32, marrow.GLYPH_FLAG_SHADOW)
+    marrow.UiV2.glyph_run("coords", text, std.f32.round(r.x + (size - tw) * 0.5f32), r.y + size + 6.0f32, 0u8, 1.0f32, 0xFFFFFFFFu32, marrow.GLYPH_FLAG_SHADOW)
+}
+
+fn draw_full(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2, marrow.Input } {
+    let (w, h): (f32, f32) = marrow.UiV2.viewport()
+    let r: marrow.Rect = marrow.Rect { x: 0.0f32, y: 0.0f32, w, h }
+    let (mx, my): (f32, f32) = marrow.Input.mouse_pos()
+    let down: bool = (marrow.Input.mouse_buttons() & 1u32) != 0u32
+    if down && m.drag {
+        m.at_u -= ((mx - m.last_x) / m.scale).to_f64()
+        m.at_v -= ((my - m.last_y) / m.scale).to_f64()
+    }
+    m.drag = down
+    m.last_x = mx
+    m.last_y = my
+    let wheel: f32 = marrow.Input.scroll_delta()
+    if wheel != 0.0f32 {
+        // Zooms about the pointer.
+        let old: f32 = m.scale
+        m.scale = std.f32.clamp(if wheel > 0.0f32 { old * 2.0f32 } else { old * 0.5f32 }, 0.5f32, 16.0f32)
+        let k: f64 = (1.0f32 / old - 1.0f32 / m.scale).to_f64()
+        m.at_u += (mx - w * 0.5f32).to_f64() * k
+        m.at_v += (my - h * 0.5f32).to_f64() * k
+    }
+    marrow.UiV2.capture_mouse()
+    plate(r, 0x2A2E38FFu32)
+    let (u, v, scale): (f64, f64, f32) = (m.at_u, m.at_v, m.scale)
+    draw_tiles(mut m, r, u, v, scale)
+    let (pu, pv): (f64, f64) = centre(pos)
+    let cam: marrow.CameraPose = marrow.Core.camera_pose()
+    draw_arrow(mut m, std.f32.round(w * 0.5f32 + ((pu - u) * scale.to_f64()).to_f32()), std.f32.round(h * 0.5f32 + ((pv - v) * scale.to_f64()).to_f32()), cam.yaw)
+}

@@ -1,4 +1,4 @@
-namespace diorama_core
+namespace diorama.bake
 
 // Ray traces one sky-view map tile through a `Scene`: the native twin of Java's `TileBaker`.
 // Every formula keeps Java's order of operations and its float/double widths, so both draw the

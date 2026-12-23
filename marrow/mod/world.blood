@@ -1,0 +1,202 @@
+namespace diorama
+
+// The world a bake reads: the chunks around the player as the host last had them, with each column's
+// blended biome colours, and the vanilla looks they're drawn in.
+
+const LOWEST: i32 = -2147483648i32
+
+pub struct World {
+    pub scene: diorama.bake.Scene
+    pub looks: diorama.bake.Looks
+    pub look: diorama.bake.Look
+    /// Four colours a biome: grass, foliage, dry foliage, water.
+    biome_colours: Vec<u32>
+    /// Per chunk place, the biome of each 4-block cell: 64 a section.
+    cells: Vec<u8>
+    /// Per chunk place, the biome on top of each column.
+    column_biome: Vec<u8>
+}
+
+struct Table { data: Vec<u8>, at: u64 }
+
+@inline
+fn Table.word(mut t: Table) -> u32 {
+    let v: u32 = std.bytes.load_u32_le(t.data, t.at)
+    t.at += 4u64
+    v
+}
+
+/// The world with no chunks in it, from the table of looks shipped for this Minecraft version, or none
+/// if the table is broken.
+pub fn World.read(move data: Vec<u8>) -> Option<World> {
+    if data.len() < 16u64 {
+        return .None
+    }
+    let t: Table = Table { data: move data, at: 4u64 }
+    let n: u64 = t.word().to_u64()
+    let l: diorama.bake.Looks = diorama.bake.Looks {
+        kind: [], tint: [], emission: [], top: [], top_tinted: [], top_weight: [], side: [], side_tinted: [], side_weight: []
+        constant_tint: [], shape: [], wet: [], shape_at: [], boxes: []
+    }
+    if t.data.len() < 8u64 + n * 40u64 {
+        return .None
+    }
+    for i in 0u64..n {
+        l.kind.push(t.data[t.at])
+        l.tint.push(t.data[t.at + 1u64])
+        l.emission.push(t.data[t.at + 2u64])
+        t.at += 4u64
+        l.top.push(t.word())
+        l.top_tinted.push(t.word())
+        l.top_weight.push(std.f32.from_bits(t.word()))
+        l.side.push(t.word())
+        l.side_tinted.push(t.word())
+        l.side_weight.push(std.f32.from_bits(t.word()))
+        l.constant_tint.push(t.word().to_i32())
+        l.shape.push(t.word())
+        l.wet.push(t.word().to_i32())
+    }
+    let shapes: u64 = t.word().to_u64()
+    l.shape_at.push(0u32)
+    for i in 0u64..shapes {
+        let m: u64 = t.word().to_u64()
+        for j in 0u64..m {
+            l.boxes.push(std.f32.from_bits(t.word()))
+        }
+        l.shape_at.push(l.boxes.len().to_u32())
+    }
+    let biomes: u64 = t.word().to_u64()
+    let colours: Vec<u32> = []
+    for i in 0u64..biomes * 4u64 {
+        colours.push(t.word())
+    }
+    let scene: diorama.bake.Scene = diorama.bake.Scene.new(-64i32, 320i32)
+    let places: u64 = diorama.bake.CHUNKS.to_u64()
+    .Some(World {
+        cells: Vec.filled<u8>(places * scene.secs.to_u64() * 64u64, 0u8)
+        column_biome: Vec.filled<u8>(places * 256u64, 0u8)
+        scene: move scene, looks: move l, look: diorama.bake.Look.standard(), biome_colours: move colours
+    })
+}
+
+/// Takes in one section as `marrow.WorldRead.read_section` gives it.
+@overflow(wrap)
+pub fn World.set_section(mut w: World, c: i32, s: i32, raw: [u8]) {
+    let cells: u64 = (c * w.scene.secs + s).to_u64() * 64u64
+    for i in 0u64..64u64 {
+        w.cells[cells + i] = raw[8u64 + i * 4u64]
+    }
+    let blocks: [u8] = raw[marrow.SECTION_AIR_WIRE_BYTES..]
+    if blocks.len() < 16384u64 {
+        w.scene.set_single(c, s, 0i32)
+        return
+    }
+    let known: u32 = w.looks.kind.len().to_u32()
+    let first: u32 = std.bytes.load_u32_le(blocks, 0u64)
+    let same: bool = true
+    for i in 1u64..4096u64 {
+        if std.bytes.load_u32_le(blocks, i * 4u64) != first {
+            same = false
+            break
+        }
+    }
+    // A block from another mod, which the vanilla table has no look for, draws as stone.
+    if same {
+        w.scene.set_single(c, s, (if first < known { first } else { 1u32 }).to_i32())
+        return
+    }
+    let at: u64 = w.scene.set_blocks(c, s)
+    for i in 0u64..4096u64 {
+        let id: u32 = std.bytes.load_u32_le(blocks, i * 4u64)
+        w.scene.ids[at + i] = (if id < known { id } else { 1u32 }).to_u16()
+    }
+}
+
+/// Works a chunk out once its sections are in: tops, biomes, and its own and its neighbours' colours,
+/// which blend over the chunks' edges.
+@overflow(wrap)
+pub fn World.finish(mut w: World, c: i32, changed: u64) {
+    w.scene.finish_chunk(w.looks, c, changed)
+    let top: i32 = LOWEST
+    let secs: i32 = w.scene.secs
+    let col: i32 = 0i32
+    while col < 256i32 {
+        let i: u64 = ((c << 8) + col).to_u64()
+        let y: i32 = w.scene.open[i] - 1i32
+        w.scene.surface[i] = y
+        if y >= w.scene.min_y && y >= top {
+            top = y + 1i32
+        }
+        let yy: i32 = std.num.max(y, w.scene.min_y)
+        let cell: i32 = (((yy & 15) >> 2) << 4) | ((col >> 6) << 2) | ((col & 15) >> 2)
+        w.column_biome[i] = w.cells[(((c * secs + (yy >> 4) - w.scene.min_sec) << 6) + cell).to_u64()]
+        col += 1i32
+    }
+    w.scene.chunk_top[c.to_u64()] = top
+    w.scene.top_y = std.num.max(w.scene.top_y, top)
+    let cx: i32 = w.scene.at_x[c.to_u64()]
+    let cz: i32 = w.scene.at_z[c.to_u64()]
+    for dz in -1i32..2i32 {
+        for dx in -1i32..2i32 {
+            blend(mut w, cx + dx, cz + dz)
+        }
+    }
+}
+
+/// Averages each column's biome colours over the five by five columns around it, as the game does.
+@overflow(wrap)
+fn blend(mut w: World, cx: i32, cz: i32) {
+    let c: i32 = w.scene.chunk(cx, cz)
+    if c < 0i32 {
+        return
+    }
+    // The biomes of the chunk and two columns around it, 255 where there's no chunk.
+    let around: [u8; 400] = [255u8; 400]
+    let one: u8 = w.column_biome[(c << 8).to_u64()]
+    let same: bool = true
+    for dz in -1i32..2i32 {
+        for dx in -1i32..2i32 {
+            let n: i32 = w.scene.chunk(cx + dx, cz + dz)
+            if n >= 0i32 {
+                for z in std.num.max(0i32, -2i32 - dz * 16i32)..std.num.min(16i32, 18i32 - dz * 16i32) {
+                    for x in std.num.max(0i32, -2i32 - dx * 16i32)..std.num.min(16i32, 18i32 - dx * 16i32) {
+                        let b: u8 = w.column_biome[((n << 8) + (z << 4) + x).to_u64()]
+                        around[((z + dz * 16i32 + 2i32) * 20i32 + x + dx * 16i32 + 2i32).to_u64()] = b
+                        same = same && b == one
+                    }
+                }
+            }
+        }
+    }
+    let known: u64 = w.biome_colours.len() / 4u64
+    for k in 0u64..4u64 {
+        let base: u64 = c.to_u64() * 1024u64 + k * 256u64
+        if same {
+            let v: u32 = if one.to_u64() < known { w.biome_colours[one.to_u64() * 4u64 + k] } else { 0x91BD59u32 }
+            for i in 0u64..256u64 {
+                w.scene.tints[base + i] = v
+            }
+            continue
+        }
+        for z in 0u64..16u64 {
+            for x in 0u64..16u64 {
+                let (r, g, b, n): (u32, u32, u32, u32) = (0u32, 0u32, 0u32, 0u32)
+                for j in 0u64..5u64 {
+                    for i in 0u64..5u64 {
+                        let id: u64 = around[(z + j) * 20u64 + x + i].to_u64()
+                        if id < known {
+                            let v: u32 = w.biome_colours[id * 4u64 + k]
+                            r += (v >> 16) & 255u32
+                            g += (v >> 8) & 255u32
+                            b += v & 255u32
+                            n += 1u32
+                        }
+                    }
+                }
+                if n > 0u32 {
+                    w.scene.tints[base + z * 16u64 + x] = ((r / n) << 16) | ((g / n) << 8) | (b / n)
+                }
+            }
+        }
+    }
+}

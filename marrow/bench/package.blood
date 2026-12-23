@@ -1,5 +1,4 @@
 Package {
-    name: "diorama_bench"
-    entry: "diorama_bench.main"
-    deps: [Dep { name: "diorama_core", source: .Path { path: "../core" } }]
+    name: "diorama"
+    entry: "diorama.bench.main"
 }

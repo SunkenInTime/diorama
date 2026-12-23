@@ -1,4 +1,4 @@
-namespace diorama_core
+namespace diorama.bake
 
 // The world as a bake reads it: one flat grid of chunks, block ids and bit masks in shared pools.
 // Diorama's Java VoxelReader keeps the same facts per chunk object; here a lookup is index
@@ -46,80 +46,68 @@ pub struct Looks {
     pub boxes: Vec<f32>
 }
 
+/// Chunks each way the scene holds. A chunk's place goes by the low bits of its coordinates, so the
+/// window rolls along with the player and nothing moves.
+pub const WINDOW: i32 = 32i32
+pub const CHUNKS: i32 = 1024i32
+
 pub struct Scene {
     pub min_y: i32
     pub max_y: i32
-    /// One above the highest block seen in the dimension.
+    /// One above the highest block in any chunk.
     pub top_y: i32
     pub min_sec: i32
     pub secs: i32
-    pub gx: i32
-    pub gz: i32
-    pub gw: i32
-    pub gh: i32
-    /// Chunk index per grid cell, -1 where the map has no data.
-    pub grid: Vec<i32>
-    // Per chunk.
+    // Per chunk: which one is there (`at_x` is `LOWEST` for none), and what bakes ask of its columns.
+    pub at_x: Vec<i32>
+    pub at_z: Vec<i32>
     pub chunk_top: Vec<i32>
+    pub solid_top: Vec<i32>
     pub surface: Vec<i32>
     pub tints: Vec<u32>
-    // Per chunk section.
+    /// Per column `(z << 4) | x`, the lowest height with only air from there up.
+    pub open: Vec<i32>
+    // Per chunk section: its one block, or -1 and where its blocks and masks are in the pools.
     pub single: Vec<i32>
     pub ids_at: Vec<u32>
     pub solid_at: Vec<u32>
     pub partial_at: Vec<u32>
     pub max_ly: Vec<i32>
-    // Pools.
+    // Pools, and the places in them given back.
     pub ids: Vec<u16>
-    pub light: Vec<u8>
     pub masks: Vec<u64>
-    // Per chunk, worked out from the masks.
-    pub solid_top: Vec<i32>
-    pub quad_top: Vec<i32>
-    pub col_top: Vec<i32>
-    /// Per column `(z << 4) | x`, the lowest height with only air from there up.
-    pub open: Vec<i32>
+    pub free_ids: Vec<u32>
+    pub free_masks: Vec<u32>
 }
 
-pub fn Scene.new(min_y: i32, max_y: i32, top_y: i32, gx: i32, gz: i32, gw: i32, gh: i32) -> Scene {
+pub fn Scene.new(min_y: i32, max_y: i32) -> Scene {
     let masks: Vec<u64> = Vec.filled<u64>(128u64, 0u64)
     let i: u64 = 64u64
     while i < 128u64 {
         masks[i] = 0xFFFF_FFFF_FFFF_FFFFu64
         i += 1u64
     }
+    let n: u64 = CHUNKS.to_u64()
+    let secs: i32 = (max_y - min_y) >> 4
+    let all: u64 = n * secs.to_u64()
     Scene {
-        min_y, max_y, top_y
+        min_y, max_y
+        top_y: min_y
         min_sec: min_y >> 4
-        secs: (max_y - min_y) >> 4
-        gx, gz, gw, gh
-        grid: Vec.filled<i32>((gw * gh).to_u64(), NONE)
-        chunk_top: [], surface: [], tints: [], single: [], ids_at: [], solid_at: [], partial_at: [], max_ly: []
-        ids: [], light: []
-        masks: move masks
-        solid_top: [], quad_top: [], col_top: [], open: []
+        secs
+        at_x: Vec.filled<i32>(n, LOWEST), at_z: Vec.filled<i32>(n, 0i32), chunk_top: Vec.filled<i32>(n, LOWEST), solid_top: Vec.filled<i32>(n, LOWEST)
+        surface: Vec.filled<i32>(n * 256u64, min_y), tints: Vec.filled<u32>(n * 1024u64, 0xFFFFFFu32), open: Vec.filled<i32>(n * 256u64, min_y)
+        single: Vec.filled<i32>(all, 0i32), ids_at: Vec.filled<u32>(all, 0u32), solid_at: Vec.filled<u32>(all, 0u32), partial_at: Vec.filled<u32>(all, 0u32)
+        max_ly: Vec.filled<i32>(all, -1i32)
+        ids: [], masks: move masks, free_ids: [], free_masks: []
     }
 }
 
 /// The chunk at these chunk coordinates, or -1.
 @inline(always) @overflow(wrap)
 pub fn Scene.chunk(sc: Scene, cx: i32, cz: i32) -> i32 {
-    let x: i32 = cx - sc.gx
-    let z: i32 = cz - sc.gz
-    if x < 0i32 || z < 0i32 || x >= sc.gw || z >= sc.gh {
-        return NONE
-    }
-    sc.grid[(z * sc.gw + x).to_u64()]
-}
-
-/// The section's index, or -1 when `sy` is outside the world.
-@inline(always) @overflow(wrap)
-pub fn Scene.section(sc: Scene, chunk: i32, sy: i32) -> i32 {
-    let s: i32 = sy - sc.min_sec
-    if s < 0i32 || s >= sc.secs {
-        return NONE
-    }
-    chunk * sc.secs + s
+    let c: i32 = ((cz & (WINDOW - 1i32)) << 5) | (cx & (WINDOW - 1i32))
+    if sc.at_x[c.to_u64()] == cx && sc.at_z[c.to_u64()] == cz { c } else { NONE }
 }
 
 /// Block id at a position, 0 (air) outside the world's height, -1 where there's no chunk.
@@ -160,57 +148,99 @@ pub fn Scene.solid(sc: Scene, x: i32, y: i32, z: i32) -> i32 {
     1i32 + ((sc.masks[(sc.partial_at[s] + w).to_u64()] >> bit) & 1u64).to_i32()
 }
 
-@inline @overflow(wrap)
-pub fn Scene.block_light(sc: Scene, x: i32, y: i32, z: i32) -> i32 {
-    if y < sc.min_y || y >= sc.max_y {
-        return 0i32
+/// Empties a place in the window and gives its blocks back to the pools.
+@overflow(wrap)
+pub fn Scene.drop_chunk(mut sc: Scene, c: i32) {
+    if sc.at_x[c.to_u64()] == LOWEST {
+        return
     }
-    let c: i32 = sc.chunk(x >> 4, z >> 4)
-    if c < 0i32 {
-        return 0i32
+    sc.at_x[c.to_u64()] = LOWEST
+    let s: i32 = 0i32
+    while s < sc.secs {
+        sc.drop_section((c * sc.secs + s).to_u64())
+        s += 1i32
     }
-    let s: i32 = c * sc.secs + (y >> 4) - sc.min_sec
-    let i: i32 = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
-    let b: i32 = sc.light[((s << 11) + (i >> 1)).to_u64()].to_i32()
-    if (i & 1i32) == 0i32 { b & 15 } else { b >> 4 }
 }
 
-/// Adds an empty chunk and returns its index; the caller fills its sections, then calls `finish_chunk`.
-pub fn Scene.add_chunk(mut sc: Scene, cx: i32, cz: i32) -> i32 {
-    let c: i32 = sc.chunk_top.len().to_i32()
-    sc.grid[((cz - sc.gz) * sc.gw + cx - sc.gx).to_u64()] = c
-    sc.chunk_top.push(LOWEST)
-    sc.solid_top.push(LOWEST)
-    for i in 0u64..256u64 {
-        sc.surface.push(sc.min_y)
-        sc.col_top.push(LOWEST)
-        sc.open.push(sc.min_y)
+@overflow(wrap)
+fn Scene.drop_section(mut sc: Scene, s: u64) {
+    if sc.single[s] < 0i32 {
+        sc.free_ids.push(sc.ids_at[s])
     }
-    for i in 0u64..1024u64 {
-        sc.tints.push(0xFFFFFFu32)
+    sc.single[s] = 0i32
+    if sc.solid_at[s] > 64u32 {
+        sc.free_masks.push(sc.solid_at[s])
     }
-    for i in 0u64..16u64 {
-        sc.quad_top.push(LOWEST)
+    if sc.partial_at[s] > 64u32 {
+        sc.free_masks.push(sc.partial_at[s])
     }
-    for i in 0u64..sc.secs.to_u64() {
-        sc.single.push(0i32)
-        sc.ids_at.push(0u32)
-        sc.solid_at.push(0u32)
-        sc.partial_at.push(0u32)
-        sc.max_ly.push(-1i32)
-    }
-    for i in 0u64..sc.secs.to_u64() * 2048u64 {
-        sc.light.push(0u8)
-    }
+    sc.solid_at[s] = 0u32
+    sc.partial_at[s] = 0u32
+    sc.max_ly[s] = -1i32
+}
+
+/// Makes room for chunk `(cx, cz)`, in place of whatever its place held, all air. The caller sets its
+/// sections, then calls `finish_chunk`.
+@overflow(wrap)
+pub fn Scene.put_chunk(mut sc: Scene, cx: i32, cz: i32) -> i32 {
+    let c: i32 = ((cz & (WINDOW - 1i32)) << 5) | (cx & (WINDOW - 1i32))
+    sc.drop_chunk(c)
+    sc.at_x[c.to_u64()] = cx
+    sc.at_z[c.to_u64()] = cz
     c
 }
 
-/// Works out the chunk's masks and tops from its block ids.
+/// Sets section `s` (from the bottom) of chunk `c` to one block throughout.
+pub fn Scene.set_single(mut sc: Scene, c: i32, s: i32, id: i32) {
+    let i: u64 = (c * sc.secs + s).to_u64()
+    sc.drop_section(i)
+    sc.single[i] = id
+}
+
+/// Room in `ids` for the 4096 blocks of section `s` of chunk `c`, ordered `(y << 8) | (z << 4) | x`.
+pub fn Scene.set_blocks(mut sc: Scene, c: i32, s: i32) -> u64 {
+    let i: u64 = (c * sc.secs + s).to_u64()
+    sc.drop_section(i)
+    sc.single[i] = -1i32
+    let at: u32 = match (try sc.free_ids.pop()).ok() {
+        .Some(v) => v,
+        .None => {
+            let n: u32 = sc.ids.len().to_u32()
+            for k in 0u64..4096u64 {
+                sc.ids.push(0u16)
+            }
+            n
+        }
+    }
+    sc.ids_at[i] = at
+    at.to_u64()
+}
+
+fn Scene.put_mask(mut sc: Scene, bits: [u64; 64]) -> u32 {
+    let at: u32 = match (try sc.free_masks.pop()).ok() {
+        .Some(v) => v,
+        .None => {
+            let n: u32 = sc.masks.len().to_u32()
+            for k in 0u64..64u64 {
+                sc.masks.push(0u64)
+            }
+            n
+        }
+    }
+    for k in 0u64..64u64 {
+        sc.masks[at.to_u64() + k] = bits[k]
+    }
+    at
+}
+
+/// Works out the chunk's masks and tops once the sections in `changed` (a bit each) have been set.
 @overflow(wrap)
-pub fn Scene.finish_chunk(mut sc: Scene, lk: Looks, c: i32) {
+pub fn Scene.finish_chunk(mut sc: Scene, lk: Looks, c: i32, changed: u64) {
     let s: i32 = 0i32
     while s < sc.secs {
-        finish_section(mut sc, lk, (c * sc.secs + s).to_u64())
+        if ((changed >> s.to_u64()) & 1u64) != 0u64 {
+            finish_section(mut sc, lk, (c * sc.secs + s).to_u64())
+        }
         s += 1i32
     }
     finish_tops(mut sc, lk, c)
@@ -260,17 +290,9 @@ priv fn finish_section(mut sc: Scene, lk: Looks, s: u64) {
         sc.partial_at[s] = 0u32
         return
     }
-    sc.solid_at[s] = sc.masks.len().to_u32()
-    for i in 0u64..64u64 {
-        sc.masks.push(solid[i])
-    }
-    if any == 0u64 {
-        sc.partial_at[s] = 0u32
-        return
-    }
-    sc.partial_at[s] = sc.masks.len().to_u32()
-    for i in 0u64..64u64 {
-        sc.masks.push(partial[i])
+    sc.solid_at[s] = sc.put_mask(solid)
+    if any != 0u64 {
+        sc.partial_at[s] = sc.put_mask(partial)
     }
 }
 
@@ -318,11 +340,6 @@ priv fn finish_tops(mut sc: Scene, lk: Looks, c: i32) {
                 }
             }
             s -= 1i32
-        }
-        sc.col_top[((c << 8) + col).to_u64()] = top
-        let q: u64 = ((c << 4) + ((col >> 6) << 2) + ((col & 15) >> 2)).to_u64()
-        if top > sc.quad_top[q] {
-            sc.quad_top[q] = top
         }
         sc.open[((c << 8) + col).to_u64()] = open
         if top > best {
