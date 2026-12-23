@@ -39,6 +39,7 @@ linear struct Map {
     night: f64
     bake_budget: u32
     tile_ms: f64
+    best_ms: f64
     owed: f64
     parts: [u64; 8]
     part_at: u64
@@ -157,7 +158,7 @@ fn new_map(move world: Option<World>) -> Map {
     }
     Map {
         world: move shared
-        card: Card.off(), chart: Chart.new(0u32, 1u32), caves: Chart.new(0u32, 1u32), in_caves: false, mini_caves: false, under: false, looked_up: 0u64, lit: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32, tile_ms: 0.0f64, owed: 0.0f64, parts: [0u64; 8], part_at: 0u64
+        card: Card.off(), chart: Chart.new(0u32, 1u32), caves: Chart.new(0u32, 1u32), in_caves: false, mini_caves: false, under: false, looked_up: 0u64, lit: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32, tile_ms: 0.0f64, best_ms: 0.0f64, owed: 0.0f64, parts: [0u64; 8], part_at: 0u64
         prefs: Prefs.new(), prefs_state: 0u32, pins: Pins.new(), sketches: Sketches.new(), faces: Faces.new(), hand: Hand.new(), sc: Screen.new(), at: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, over_pin: NOTHING
         screen_w: 0.0f32, screen_h: 0.0f32, gs: 1.0f32, scale_to: 4.0f32, zoom_x: 0.0f32, zoom_y: 0.0f32, follow: true, alive: true, saved_ns: 0u64, fov: 70.0f64, slime_x: 0i32, slime_z: 0i32, slime_seed: 0i64
         done: std.sync.Shared.new_mutex<Vec<Baked>>([])
@@ -181,7 +182,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, owed: _, parts: _, part_at: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, held_x: _, held_z: _, heard: _, win_x: _, win_z: _, news: _, news_since: _, news_last: _, away: _, taken, raw: _, moving: _, moving_ns: _, recut: _, unsaved: _, changed: _, queued: _, dimmed: _, unlit: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _, part: _, places: _, abroad: _, viewed: _, shoot: _, photo: _, photo_size: _ } = move m
+    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, best_ms: _, owed: _, parts: _, part_at: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, held_x: _, held_z: _, heard: _, win_x: _, win_z: _, news: _, news_since: _, news_last: _, away: _, taken, raw: _, moving: _, moving_ns: _, recut: _, unsaved: _, changed: _, queued: _, dimmed: _, unlit: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _, part: _, places: _, abroad: _, viewed: _, shoot: _, photo: _, photo_size: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -428,16 +429,19 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
     // As many tiles a frame as take the card a few milliseconds.
     let ms: f64 = bake_ms()
     if ms > 0.0f64 {
-        // The best of late: a card that has been idling takes several times as long until it wakes up.
-        m.tile_ms = if m.tile_ms <= 0.0f64 || ms < m.tile_ms { ms } else { m.tile_ms + (ms - m.tile_ms) * 0.1f64 }
+        m.tile_ms = if m.tile_ms <= 0.0f64 { ms } else { m.tile_ms + (ms - m.tile_ms) * 0.2f64 }
+        // And the best of late: a card that has been idling takes several times as long until it wakes up.
+        m.best_ms = if m.best_ms <= 0.0f64 || ms < m.best_ms { ms } else { m.best_ms + (ms - m.best_ms) * 0.1f64 }
     }
     // A tile that takes longer than that waits its turn, so slow cards keep their frame rate.
     // Once the world is up it takes less of a frame, unless the whole map is on show.
     let eager: bool = m.open || now - m.joined_ns < 15000000000u64
     // And while part of that is blank, filling it in comes before the frame rate.
-    let spare: f64 = if m.open && m.chart.blank() { 12.0f64 } else if eager { 5.0f64 } else { 1.5f64 }
-    m.owed = std.f64.max(0.0f64, m.owed - spare)
-    let budget: u32 = if m.owed > 0.0f64 || m.moving { 0u32 } else if m.tile_ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(12u32, (spare / m.tile_ms).to_u32())) }
+    let blank: bool = m.open && m.chart.blank()
+    let spare: f64 = if blank { 12.0f64 } else if eager { 5.0f64 } else { 1.5f64 }
+    let each: f64 = if blank { m.best_ms } else { m.tile_ms }
+    m.owed = if blank { 0.0f64 } else { std.f64.max(0.0f64, m.owed - spare) }
+    let budget: u32 = if m.owed > 0.0f64 || m.moving { 0u32 } else if each <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(12u32, (spare / each).to_u32())) }
     let (cu, cv): (f64, f64) = if m.open { (m.at_u, m.at_v) } else { centre(pos) }
     let traced: u32 = 0u32
     if m.chart.folder.len() > 0u64 && m.chart.listed >= LODS && m.chart.errands == 0u32 || m.chart.traced > 0u64 {
