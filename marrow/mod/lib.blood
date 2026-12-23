@@ -428,14 +428,16 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
     // As many tiles a frame as take the card a few milliseconds.
     let ms: f64 = bake_ms()
     if ms > 0.0f64 {
-        m.tile_ms = ms
+        // The best of late: a card that has been idling takes several times as long until it wakes up.
+        m.tile_ms = if m.tile_ms <= 0.0f64 || ms < m.tile_ms { ms } else { m.tile_ms + (ms - m.tile_ms) * 0.1f64 }
     }
     // A tile that takes longer than that waits its turn, so slow cards keep their frame rate.
     // Once the world is up it takes less of a frame, unless the whole map is on show.
     let eager: bool = m.open || now - m.joined_ns < 15000000000u64
-    let spare: f64 = if eager { 5.0f64 } else { 1.5f64 }
+    // And while part of that is blank, filling it in comes before the frame rate.
+    let spare: f64 = if m.open && m.chart.blank() { 12.0f64 } else if eager { 5.0f64 } else { 1.5f64 }
     m.owed = std.f64.max(0.0f64, m.owed - spare)
-    let budget: u32 = if m.owed > 0.0f64 || m.moving { 0u32 } else if m.tile_ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(6u32, (spare / m.tile_ms).to_u32())) }
+    let budget: u32 = if m.owed > 0.0f64 || m.moving { 0u32 } else if m.tile_ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(12u32, (spare / m.tile_ms).to_u32())) }
     let (cu, cv): (f64, f64) = if m.open { (m.at_u, m.at_v) } else { centre(pos) }
     let traced: u32 = 0u32
     if m.chart.folder.len() > 0u64 && m.chart.listed >= LODS && m.chart.errands == 0u32 || m.chart.traced > 0u64 {

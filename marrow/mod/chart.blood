@@ -182,6 +182,16 @@ pub fn file_of(folder: str, p: Plate) -> str {
     if p.lod == 0i32 { "$folder/${p.u}_${p.v}.omt" } else { "$folder/lod${p.lod}/${p.u}_${p.v}.omt" }
 }
 
+/// Whether a tile is waiting to be drawn for the first time.
+pub fn Chart.blank(c: Chart) -> bool {
+    for i in 0u64..c.plates.len() {
+        if c.plates[i].stale && !c.plates[i].drawn && c.plates[i].lod == 0i32 {
+            return true
+        }
+    }
+    false
+}
+
 /// Traces the stale tiles nearest to `(u, v)`, as many as `budget`, and gathers a few zoomed out ones. How many it traced.
 pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v: f64, now: u64, budget: u32, eager: bool, win_x: i32, win_z: i32) -> u32 {
     let done: u32 = 0u32

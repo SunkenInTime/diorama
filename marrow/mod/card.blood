@@ -502,12 +502,12 @@ pub fn take(handle: i64, bytes: u64) -> Option<Vec<u8>> needs { marrow.GpuV2 } {
     .Some(move out)
 }
 
-/// Milliseconds the card has spent on a tile of late, or 0 while that isn't known.
+/// Milliseconds the card spent on a tile since this was last asked, or 0 if it finished none.
 pub fn bake_ms() -> f64 needs { marrow.GpuV2 } {
     let out: [u8; 24] = [0u8; 24]
     let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_TIME, 0u64, 0u64, "", mut out)
     let (total, tiles): (f64, f64) = (std.bytes.load_u64_le(out, 8u64).to_f64(), std.bytes.load_u64_le(out, 16u64).to_f64())
-    if tiles > 200.0f64 {
+    if tiles > 0.0f64 {
         let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_TIME, 1u64, 0u64, "", mut out)
     }
     if tiles <= 0.0f64 { 0.0f64 } else { total / tiles / 1.0e6f64 }
