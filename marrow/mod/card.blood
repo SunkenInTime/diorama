@@ -63,17 +63,9 @@ pub struct Card {
     extra: u32
     mini: u32
     full: u32
-    // What changed since the last frame, a list a buffer.
-    chunks: Outbox
-    sections: Outbox
-    columns: Outbox
-    ids: Outbox
-    solid: Outbox
-    tints: Outbox
-    glow: Outbox
+    /// What changed since the last frame.
+    parcel: Parcel
     pub sent: u64
-    /// Per section, whether any light was sent for it.
-    lit: Vec<bool>
 }
 
 /// What there is where the card can't be used.
@@ -81,7 +73,7 @@ pub fn Card.off() -> Card {
     Card {
         on: false, wipe: 0u32, trace: 0u32, mark: 0u32, sky: 0u32, finish: 0u32, shrink: 0u32, gather: 0u32, line: 0u32, line_buffer: 0u32, lines: Outbox.new(), line_words: 0u64, mask: 0u32, blur: 0u32, view: 0u32, buffers: [0u32; 12], table: 0u32, cave_table: 0u32, slime: 0u32, layers: 0u32
         pictures: 0u32, spots: 0u32, extra: 0u32, mini: 0u32, full: 0u32
-        chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new(), sent: 0u64, lit: []
+        parcel: Parcel.new(), sent: 0u64
     }
 }
 
@@ -172,8 +164,7 @@ pub fn Card.new(looks: diorama.bake.Looks, look: diorama.bake.Look) -> Option<Ca
     let c: Card = Card {
         on: true, wipe, trace, mark, sky, finish, shrink, gather, line, line_buffer: line_buffer.to_u32(), lines: Outbox.new(), line_words: 0u64, mask, blur, view, buffers, table: table.to_u32(), cave_table: cave_table.to_u32(), slime: slime.to_u32(), layers
         pictures: pictures.to_u32(), spots: spots.to_u32(), extra: extra.to_u32(), mini: mini.to_u32(), full: full.to_u32()
-        chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new()
-        sent: 0u64, lit: Vec.filled<bool>(places * secs, false)
+        parcel: Parcel.new(), sent: 0u64
     }
     write_words(buffers[6u64], all)
     write_words(buffers[7u64], shapes)
@@ -312,56 +303,56 @@ fn Passes.run(move p: Passes) needs { marrow.GpuV2 } {
 /// Queues chunk place `c` for the card: its columns, and the sections in `changed`. `glow` is the light of the
 /// sections in it, 2048 bytes each, in order.
 @overflow(wrap)
-pub fn Card.put_chunk(mut card: Card, sc: diorama.bake.Scene, c: i32, changed: u64) {
+pub fn Parcel.put_chunk(mut p: Parcel, sc: diorama.bake.Scene, c: i32, changed: u64) {
     let i: u64 = c.to_u64()
-    card.chunks.head(i * 16u64, 16u64)
-    card.chunks.raw.push_u32_le(sc.at_x[i].to_u32())
-    card.chunks.raw.push_u32_le(sc.at_z[i].to_u32())
-    card.chunks.raw.push_u32_le(sc.chunk_top[i].to_u32())
-    card.chunks.raw.push_u32_le(sc.solid_top[i].to_u32())
+    p.chunks.head(i * 16u64, 16u64)
+    p.chunks.raw.push_u32_le(sc.at_x[i].to_u32())
+    p.chunks.raw.push_u32_le(sc.at_z[i].to_u32())
+    p.chunks.raw.push_u32_le(sc.chunk_top[i].to_u32())
+    p.chunks.raw.push_u32_le(sc.solid_top[i].to_u32())
     if changed == 0u64 {
         return
     }
-    card.columns.head(i * 1024u64, 1024u64)
+    p.columns.head(i * 1024u64, 1024u64)
     for k in i * 256u64..i * 256u64 + 256u64 {
-        card.columns.raw.push_u32_le((sc.open[k].to_u32() & 0xFFFFu32) | (sc.surface[k].to_u32() << 16))
+        p.columns.raw.push_u32_le((sc.open[k].to_u32() & 0xFFFFu32) | (sc.surface[k].to_u32() << 16))
     }
     for s in 0u64..sc.secs.to_u64() {
         if ((changed >> s) & 1u64) == 0u64 {
             continue
         }
         let si: u64 = i * sc.secs.to_u64() + s
-        card.sections.head(si * 8u64, 8u64)
-        card.sections.raw.push_u32_le(sc.single[si].to_u32())
-        card.sections.raw.push_u32_le(sc.ids_at[si])
+        p.sections.head(si * 8u64, 8u64)
+        p.sections.raw.push_u32_le(sc.single[si].to_u32())
+        p.sections.raw.push_u32_le(sc.ids_at[si])
         if sc.single[si] < 0i32 && sc.ids_at[si].to_u64() + 4096u64 <= SLOTS * 4096u64 {
-            card.ids.head(sc.ids_at[si].to_u64() * 2u64, 8192u64)
+            p.ids.head(sc.ids_at[si].to_u64() * 2u64, 8192u64)
             for k in sc.ids_at[si].to_u64()..sc.ids_at[si].to_u64() + 4096u64 {
-                card.ids.raw.push_u16_le(sc.ids[k])
+                p.ids.raw.push_u16_le(sc.ids[k])
             }
         }
         for half in 0u64..2u64 {
             let from: u64 = (if half == 0u64 { sc.solid_at[si] } else { sc.partial_at[si] }).to_u64()
-            card.solid.head((si + half * diorama.bake.CHUNKS.to_u64() * sc.secs.to_u64()) * MASK_WORDS * 4u64, MASK_WORDS * 4u64)
+            p.solid.head((si + half * diorama.bake.CHUNKS.to_u64() * sc.secs.to_u64()) * MASK_WORDS * 4u64, MASK_WORDS * 4u64)
             for k in from..from + 64u64 {
-                card.solid.raw.push_u64_le(sc.masks[k])
+                p.solid.raw.push_u64_le(sc.masks[k])
             }
         }
     }
 }
 
 /// Queues the biome colours of chunk place `c`.
-pub fn Card.put_tints(mut card: Card, sc: diorama.bake.Scene, c: i32) {
+pub fn Parcel.put_tints(mut p: Parcel, sc: diorama.bake.Scene, c: i32) {
     let i: u64 = c.to_u64()
-    card.tints.head(i * 4096u64, 4096u64)
+    p.tints.head(i * 4096u64, 4096u64)
     for k in i * 1024u64..i * 1024u64 + 1024u64 {
-        card.tints.raw.push_u32_le(sc.tints[k])
+        p.tints.raw.push_u32_le(sc.tints[k])
     }
 }
 
-/// Queues a section's block light, 4 bits a block, unless it's dark and always was.
-/// Then the sky's.
-pub fn Card.put_light(mut card: Card, section: u64, light: [u8]) {
+/// Queues a section's block light, 4 bits a block, then the sky's, unless it's dark and always was. `lit` is
+/// whether any light was sent for each section.
+pub fn Parcel.put_light(mut p: Parcel, mut lit: Vec<bool>, section: u64, light: [u8]) {
     let any: bool = false
     for b in light {
         if b != 0u8 {
@@ -369,18 +360,18 @@ pub fn Card.put_light(mut card: Card, section: u64, light: [u8]) {
             break
         }
     }
-    if !any && !card.lit[section] {
+    if !any && !lit[section] {
         return
     }
-    card.lit[section] = any
+    lit[section] = any
     let whole: bool = light.len() == 4096u64
     for half in 0u64..2u64 {
-        card.glow.head((section + half * diorama.bake.CHUNKS.to_u64() * 24u64) * 2048u64, 2048u64)
+        p.glow.head((section + half * diorama.bake.CHUNKS.to_u64() * 24u64) * 2048u64, 2048u64)
         if whole {
-            card.glow.raw.push_bytes(light[half * 2048u64..half * 2048u64 + 2048u64])
+            p.glow.raw.push_bytes(light[half * 2048u64..half * 2048u64 + 2048u64])
         } else {
             for k in 0u64..256u64 {
-                card.glow.raw.push_u64_le(0u64)
+                p.glow.raw.push_u64_le(0u64)
             }
         }
     }
@@ -396,12 +387,20 @@ fn send(mut card: Card, mut o: Outbox, buffer: u32) needs { marrow.GpuV2 } {
     let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_WRITE, buffer.to_u64(), 0u64, raw.into_vec(), mut none[0u64..0u64])
 }
 
+/// Queues what a worker thread made of the chunks it took in.
+pub fn Card.post(mut card: Card, move parcel: Parcel) {
+    let was: Parcel = std.mem.replace<Parcel>(mut card.parcel, move parcel)
+    // Only ever chunk places that were emptied, for a world that's gone; those go first.
+    if was.chunks.raw.len() > 0u64 {
+        let now: Outbox = std.mem.replace<Outbox>(mut card.parcel.chunks, move was.chunks)
+        card.parcel.chunks.raw.push_bytes(now.raw.into_vec())
+    }
+}
+
 /// Sends the card everything queued.
 pub fn Card.flush(mut card: Card) needs { marrow.GpuV2 } {
-    let boxes: [Outbox; 7] = [
-        std.mem.replace<Outbox>(mut card.chunks, Outbox.new()), std.mem.replace<Outbox>(mut card.sections, Outbox.new()), std.mem.replace<Outbox>(mut card.columns, Outbox.new())
-        std.mem.replace<Outbox>(mut card.ids, Outbox.new()), std.mem.replace<Outbox>(mut card.solid, Outbox.new()), std.mem.replace<Outbox>(mut card.tints, Outbox.new()), std.mem.replace<Outbox>(mut card.glow, Outbox.new())
-    ]
+    let Parcel { chunks, sections, columns, ids, solid, tints, glow } = std.mem.replace<Parcel>(mut card.parcel, Parcel.new())
+    let boxes: [Outbox; 7] = [move chunks, move sections, move columns, move ids, move solid, move tints, move glow]
     let to: [u64; 7] = [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 11u64]
     for i in 0u64..7u64 {
         send(mut card, mut boxes[i], card.buffers[to[i]])
@@ -575,11 +574,11 @@ pub fn Card.send_lines(mut card: Card) needs { marrow.GpuV2 } {
 
 /// Empties every chunk place, for another dimension.
 pub fn Card.forget(mut card: Card) {
-    card.chunks.head(0u64, 16384u64)
+    card.parcel.chunks.head(0u64, 16384u64)
     for i in 0u64..1024u64 {
-        card.chunks.raw.push_u32_le(0x80000000u32)
-        card.chunks.raw.push_u32_le(0x80000000u32)
-        card.chunks.raw.push_u32_le(0x80000000u32)
-        card.chunks.raw.push_u32_le(0x80000000u32)
+        card.parcel.chunks.raw.push_u32_le(0x80000000u32)
+        card.parcel.chunks.raw.push_u32_le(0x80000000u32)
+        card.parcel.chunks.raw.push_u32_le(0x80000000u32)
+        card.parcel.chunks.raw.push_u32_le(0x80000000u32)
     }
 }

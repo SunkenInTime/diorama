@@ -38,6 +38,8 @@ pub fn on_job(arg: u64) needs { std.sys.Fs } {
         .None => {
             if std.hot.try_box_into_inner<FileJob>(arg) is .Some(file) {
                 run_file(move file)
+            } else if std.hot.try_box_into_inner<Intake>(arg) is .Some(chunks) {
+                run_intake(move chunks)
             }
         }
         .Some(job) => {

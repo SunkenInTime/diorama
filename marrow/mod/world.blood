@@ -15,6 +15,8 @@ pub struct World {
     cells: Vec<u8>
     /// Per chunk place, the biome on top of each column.
     column_biome: Vec<u8>
+    /// Per section, whether the card was sent any light for it.
+    pub lit: Vec<bool>
 }
 
 struct Table { data: Vec<u8>, at: u64 }
@@ -75,6 +77,7 @@ pub fn World.read(move data: Vec<u8>) -> Option<World> {
     .Some(World {
         cells: Vec.filled<u8>(places * scene.secs.to_u64() * 64u64, 0u8)
         column_biome: Vec.filled<u8>(places * 256u64, 0u8)
+        lit: Vec.filled<bool>(places * scene.secs.to_u64(), false)
         scene: move scene, looks: move l, look: diorama.bake.Look.standard(), biome_colours: move colours
     })
 }
@@ -137,8 +140,8 @@ pub fn World.set_section(mut w: World, c: i32, s: i32, raw: [u8]) -> bool {
     true
 }
 
-/// Works a chunk out once its sections are in: tops, biomes, and its own and its neighbours' colours,
-/// which blend over the chunks' edges.
+/// Works a chunk out once its sections are in: tops and biomes. Its colours and its neighbours', which blend
+/// over the chunks' edges, are for `blend`.
 @overflow(wrap)
 pub fn World.finish(mut w: World, c: i32, changed: u64) {
     w.scene.finish_chunk(w.looks, c, changed)
@@ -159,18 +162,11 @@ pub fn World.finish(mut w: World, c: i32, changed: u64) {
     }
     w.scene.chunk_top[c.to_u64()] = top
     w.scene.top_y = std.num.max(w.scene.top_y, top)
-    let cx: i32 = w.scene.at_x[c.to_u64()]
-    let cz: i32 = w.scene.at_z[c.to_u64()]
-    for dz in -1i32..2i32 {
-        for dx in -1i32..2i32 {
-            blend(mut w, cx + dx, cz + dz)
-        }
-    }
 }
 
 /// Averages each column's biome colours over the five by five columns around it, as the game does.
 @overflow(wrap)
-fn blend(mut w: World, cx: i32, cz: i32) {
+fn World.blend(mut w: World, cx: i32, cz: i32) {
     let c: i32 = w.scene.chunk(cx, cz)
     if c < 0i32 {
         return

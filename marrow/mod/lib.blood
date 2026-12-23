@@ -7,8 +7,9 @@ namespace diorama
 const SCREEN: u16 = 1u16
 /// Bakes running at once. The game's own threads want the rest of the cores.
 const JOBS: u32 = 6u32
-/// Time spent taking chunks in, a frame.
-const INTAKE_NS: u64 = 2500000u64
+/// Time a frame spends copying chunks out of the host, while a world loads and after.
+const INTAKE_LOADING_NS: u64 = 2500000u64
+const INTAKE_NS: u64 = 1000000u64
 /// How long a drawn tile waits for more changes before it's baked again.
 const SETTLE_NS: u64 = 250000000u64
 /// Tiles that keep their full-size picture (1 MB each), and that keep the half-size one (a quarter of
@@ -28,9 +29,8 @@ linear struct Map {
     pub mini_caves: bool
     under: bool
     looked_up: u64
-    /// Per chunk place, its light's revision at the last look, and at the last intake.
-    lights: Vec<u32>
-    relit: Vec<u32>
+    /// Per section of each chunk place, the light's revision this map has.
+    lit: Vec<u32>
     filed: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>
     here: Here
     /// Whether each canvas has its sprites in the HUD's atlas.
@@ -75,12 +75,28 @@ linear struct Map {
     dim: i32
     /// Per section of each chunk place, the host's revision this map has; the place's chunk is the scene's.
     seen: Vec<u32>
-    /// Per chunk place, the host's revisions added up at the last look, to tell when a chunk has stopped arriving.
-    sums: Vec<u32>
+    /// Per chunk place, which chunk this map has there.
+    held_x: Vec<i32>
+    held_z: Vec<i32>
+    /// How far the host's list of changes has been read, and the corner of the window then.
+    heard: u64
+    win_x: i32
+    win_z: i32
+    /// Chunk places with news that hasn't settled yet, and per place since when and when the last came.
+    news: Vec<i32>
+    news_since: Vec<u64>
+    news_last: Vec<u64>
+    /// The world is with a worker thread, taking chunks in.
+    away: bool
+    taken: std.sync.Shared<std.sync.Mutex<Vec<Taken>>>
+    raw: Vec<u8>
+    /// Another world or dimension to start over for, once the world is back.
+    moving: bool
     /// Chunk places to read again, oldest first, and whether each is in there.
     changed: std.VecDeque<i32>
     queued: Vec<bool>
-    scan: u32
+    /// Those that only have light to take in, for once the map is whole.
+    dimmed: Vec<i32>
     broken: bool
     /// Screen pixels a block across, on each map.
     mini_scale: f32
@@ -111,6 +127,7 @@ linear struct Map {
     frames: u64
     cost_ns: u64
     worst_ns: u64
+    part: str
 }
 
 /// Tile places in `Map.tiles`, by `tile_key`.
@@ -124,15 +141,17 @@ fn new_map(move world: Option<World>) -> Map {
     }
     Map {
         world: move shared
-        card: Card.off(), chart: Chart.new(0u32, 1u32), caves: Chart.new(0u32, 1u32), in_caves: false, mini_caves: false, under: false, looked_up: 0u64, lights: Vec.filled<u32>(1024u64, 0u32), relit: Vec.filled<u32>(1024u64, 0u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32, tile_ms: 0.0f64, owed: 0.0f64, parts: [0u64; 8], part_at: 0u64
+        card: Card.off(), chart: Chart.new(0u32, 1u32), caves: Chart.new(0u32, 1u32), in_caves: false, mini_caves: false, under: false, looked_up: 0u64, lit: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32, tile_ms: 0.0f64, owed: 0.0f64, parts: [0u64; 8], part_at: 0u64
         prefs: Prefs.new(), prefs_state: 0u32, pins: Pins.new(), sketches: Sketches.new(), faces: Faces.new(), hand: Hand.new(), sc: Screen.new(), at: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, over_pin: NOTHING
         screen_w: 0.0f32, screen_h: 0.0f32, gs: 1.0f32, scale_to: 4.0f32, zoom_x: 0.0f32, zoom_y: 0.0f32, follow: true, alive: true, saved_ns: 0u64, fov: 70.0f64, slime_x: 0i32, slime_z: 0i32, slime_seed: 0i64
         done: std.sync.Shared.new_mutex<Vec<Baked>>([])
         running: 0u32, kits: [], tiles: [], index: Map2 { by_key: std.Map.new() }, atlas: Atlas.new(), dim: 0i32
-        seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), sums: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64(), 0u32)
-        changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
+        seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32)
+        held_x: Vec.filled<i32>(1024u64, LOWEST), held_z: Vec.filled<i32>(1024u64, LOWEST), heard: 0u64, win_x: LOWEST, win_z: LOWEST, news: [], news_since: Vec.filled<u64>(1024u64, 0u64), news_last: Vec.filled<u64>(1024u64, 0u64)
+        away: false, taken: std.sync.Shared.new_mutex<Vec<Taken>>([]), raw: [], moving: false
+        changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), dimmed: []
         broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
-        arrows: 0u64, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, whole_ns: 0u64, placed_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64
+        arrows: 0u64, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, whole_ns: 0u64, placed_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64, part: ""
     }
 }
 
@@ -146,12 +165,13 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lights: _, relit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, owed: _, parts: _, part_at: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
+    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, owed: _, parts: _, part_at: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, held_x: _, held_z: _, heard: _, win_x: _, win_z: _, news: _, news_since: _, news_last: _, away: _, taken, raw: _, moving: _, changed: _, queued: _, dimmed: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _, part: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
     std.sync.Shared.release_mutex<Vec<Baked>>(move done)
     std.sync.Shared.release_mutex<Vec<Filed>>(move filed)
+    std.sync.Shared.release_mutex<Vec<Taken>>(move taken)
 }
 
 /// Subscribing to chunk loads is what has the host mirror the client's chunks for `WorldRead`; the
@@ -202,19 +222,20 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
     m.part_at = began
     collect(mut m)
     let moved: bool = m.here.read(now)
-    if dim != m.dim || (moved && settle_in(m)) {
+    take_back(mut m, now)
+    if dim != m.dim || m.moving || (moved && settle_in(m)) {
+        m.moving = true
         forget(mut m, dim)
     }
     if !m.card.on {
         let_go(mut m, pos)
     }
     lap(mut m, 0u64)
-    look_over(mut m, pos)
+    look_over(mut m, pos, now)
     lap(mut m, 1u64)
-    take_in(mut m, now)
-    lap(mut m, 2u64)
     if m.card.on {
         on_card(mut m, pos, now)
+        let _: bool = canvases(mut m)
     }
     lap(mut m, 3u64)
     m.atlas.next_frame()
@@ -222,7 +243,6 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
     follow_events(mut m, now)
     keep_files(mut m, now)
     dig(mut m, now)
-    relight(mut m, now)
     let target: f64 = if m.prefs.value[P_NIGHT] == 1i32 { 0.0f64 } else if m.prefs.value[P_NIGHT] == 2i32 { 1.0f64 } else { night_at(m.here.time) }
     m.night += std.f64.clamp(target - m.night, -0.02f64, 0.02f64)
     if m.prefs.value[P_NIGHT] == 0i32 && !m.here.dim.ends_with("overworld") {
@@ -251,10 +271,46 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
     if !m.card.on {
         send_out(mut m, pos, now)
     }
+    // Last, so that the world's back when the next frame wants it.
+    take_in(mut m, now)
+    lap(mut m, 2u64)
     let cost: u64 = std.perf.now_ns() - began
     m.frames += 1u64
     m.cost_ns += cost
     m.worst_ns = std.num.max(m.worst_ns, cost)
+    tell_costs(mut m)
+}
+
+/// Says what the map cost over each stretch of a script that's being timed.
+fn tell_costs(mut m: Map) needs { marrow.Core, marrow.WorldRead } {
+    let part: str = marrow.Core.cfg_get_str("client.puppet", "")
+    if part == m.part {
+        return
+    }
+    if m.part.len() > 1u64 && m.frames > 0u64 {
+        let said: str = ""
+        let names: [str; 8] = ["news", "look", "take", "card", "keep", "draw", "view", "marks"]
+        for i in 0u64..8u64 {
+            said = "$said ${names[i]} ${m.parts[i] / m.frames / 1000u64}"
+        }
+        let (held, there): (u32, u32) = (0u32, 0u32)
+        for i in 0u64..1024u64 {
+            let gens: [u32; 24] = [0u32; 24]
+            let (cx, cz): (i32, i32) = chunk_at(i.to_i32(), m.at)
+            if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut gens) != 0u32 {
+                there += 1u32
+            }
+            if m.held_x[i] == cx && m.held_z[i] == cz {
+                held += 1u32
+            }
+        }
+        marrow.Core.log(.Info, "Diorama: ${m.part}: $held chunks on the map of $there the host has; ${m.cost_ns / m.frames / 1000u64} us a frame, worst ${m.worst_ns / 1000u64}, of it$said; ${m.baked} tiles, ${std.f64.round(m.tile_ms * 100.0f64) / 100.0f64} ms each")
+    }
+    m.part = part.clone()
+    m.parts = [0u64; 8]
+    m.frames = 0u64
+    m.cost_ns = 0u64
+    m.worst_ns = 0u64
 }
 
 /// Takes back finished bakes.
@@ -334,8 +390,11 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
         m.tile_ms = ms
     }
     // A tile that takes longer than that waits its turn, so slow cards keep their frame rate.
-    m.owed = std.f64.max(0.0f64, m.owed - 5.0f64)
-    let budget: u32 = if m.owed > 0.0f64 { 0u32 } else if m.tile_ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(6u32, (5.0f64 / m.tile_ms).to_u32())) }
+    // Once the world is up it takes less of a frame, unless the whole map is on show.
+    let eager: bool = m.open || now - m.joined_ns < 15000000000u64
+    let spare: f64 = if eager { 5.0f64 } else { 1.5f64 }
+    m.owed = std.f64.max(0.0f64, m.owed - spare)
+    let budget: u32 = if m.owed > 0.0f64 { 0u32 } else if m.tile_ms <= 0.0f64 { 1u32 } else { std.num.max(1u32, std.num.min(6u32, (spare / m.tile_ms).to_u32())) }
     let (cu, cv): (f64, f64) = if m.open { (m.at_u, m.at_v) } else { centre(pos) }
     let traced: u32 = 0u32
     if m.chart.folder.len() > 0u64 && m.chart.listed >= LODS && m.chart.errands == 0u32 || m.chart.traced > 0u64 {
@@ -345,10 +404,10 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
             let z0: i32 = (std.f64.floor(pos.z).to_i32() >> 4) - 16i32
             std.sync.Shared.with<World, ()>(shared, |w: World| {
                 if m.in_caves || m.mini_caves {
-                    traced = m.caves.trace(m.card, mut p, w, cu, cv, now, budget, x0, z0)
+                    traced = m.caves.trace(m.card, mut p, w, cu, cv, now, budget, eager, x0, z0)
                 }
                 if traced < budget {
-                    traced += m.chart.trace(m.card, mut p, w, cu, cv, now, budget - traced, x0, z0)
+                    traced += m.chart.trace(m.card, mut p, w, cu, cv, now, budget - traced, eager, x0, z0)
                 }
             })
             put_world(mut m, move shared)
@@ -361,7 +420,7 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
         m.bake_budget = traced
         m.last_ns = now
         m.baked += traced.to_u64()
-    } else if m.whole_ns == 0u64 && m.changed.len() == 0u64 && m.baked > 0u64 && m.chart.idle() {
+    } else if m.whole_ns == 0u64 && !m.away && m.news.len() == 0u64 && m.changed.len() == 0u64 && m.baked > 0u64 && m.chart.idle() {
         m.whole_ns = now
     }
     if m.whole_ns != 0u64 && m.logged != m.baked && now - m.last_ns > 2000000000u64 {
@@ -377,6 +436,23 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
     m.chart.flush(mut m.card, main)
     m.caves.frame = m.chart.frame
     m.caves.flush(mut m.card, cave)
+}
+
+/// Makes the sprites views are drawn to, one a call, while a world loads: the fullscreen map's are 16 MB each,
+/// which would show as a hitch when it's first opened. Whether they're all there.
+fn canvases(mut m: Map) -> bool needs { marrow.UiV2 } {
+    for i in 0u64..8u64 {
+        let bit: u32 = 1u32 << i.to_u32()
+        if (i > 0u64 && i < 4u64) || (m.canvas & bit) != 0u32 {
+            continue
+        }
+        let piece: u64 = (if i == 0u64 { MINI_CANVAS } else { CANVAS }).to_u64()
+        if marrow.UiV2.sprite_upload(CANVAS_KEY + i, piece.to_u32(), piece.to_u32(), Vec.filled<u8>(piece * piece * 4u64, 0u8)) {
+            m.canvas = m.canvas | bit
+        }
+        return false
+    }
+    true
 }
 
 const CANVAS_KEY: u64 = 0x44494F43414E0000u64
@@ -416,9 +492,7 @@ fn draw_picture(mut m: Map, canvas: u64, r: marrow.Rect, u: f64, v: f64, scale: 
         let key: u64 = CANVAS_KEY + canvas * 4u64 + i.to_u64()
         let bit: u32 = 1u32 << (canvas * 4u64 + i.to_u64()).to_u32()
         if (m.canvas & bit) == 0u32 {
-            if marrow.UiV2.sprite_upload(key, piece.to_u32(), piece.to_u32(), Vec.filled<u8>(piece.to_u64() * piece.to_u64() * 4u64, 0u8)) {
-                m.canvas = m.canvas | bit
-            }
+            let _: bool = canvases(mut m)
             continue
         }
         if marrow.UiV2.sprite_from_image(key, image, 0u32, x.to_u32(), y.to_u32(), pw.to_u32(), ph.to_u32()) {
@@ -454,9 +528,10 @@ fn let_go(mut m: Map, pos: marrow.Vec3d) {
 
 /// Starts over for another dimension.
 fn forget(mut m: Map, dim: i32) needs { marrow.Core } {
-    if m.running > 0u32 {
+    if m.running > 0u32 || m.away {
         return
     }
+    m.moving = false
     m.dim = dim
     m.tiles.clear()
     let folder: str = if m.here.world.len() > 0u64 { "${marrow.Core.cfg_get_str("game_dir", ".")}/diorama/${m.here.world}/${m.here.dim_folder}/$SURFACE_FOLDER" } else { "" }
@@ -469,15 +544,21 @@ fn forget(mut m: Map, dim: i32) needs { marrow.Core } {
         m.card.forget()
     }
     for i in 0u64..1024u64 {
-        m.relit[i] = 0u32
+        m.held_x[i] = LOWEST
+        m.news_since[i] = 0u64
     }
     m.index.by_key = std.Map.new()
     m.changed.clear()
+    m.news.clear()
+    m.dimmed.clear()
+    m.heard = 0u64
+    m.win_x = LOWEST
     for i in 0u64..m.queued.len() {
         m.queued[i] = false
     }
     for i in 0u64..m.seen.len() {
         m.seen[i] = 0u32
+        m.lit[i] = 0u32
     }
     let _: bool = change(mut m, |mut w: World| {
         for c in 0i32..diorama.bake.CHUNKS {
@@ -520,150 +601,22 @@ fn chunk_at(place: i32, pos: marrow.Vec3d) -> (i32, i32) {
     (x0 + (((place & 31) - x0) & 31), z0 + (((place >> 5) - z0) & 31))
 }
 
-/// Compares some of the window's chunks with the host's, and queues those it has a newer version of.
-fn look_over(mut m: Map, pos: marrow.Vec3d) needs { marrow.WorldRead, marrow.Core } {
-    // All of them come round four times a second, three times as often while a world loads.
-    let rate: f32 = if m.whole_ns == 0u64 { 12288.0f32 } else { 4096.0f32 }
-    let n: u32 = std.num.max(8u32, std.num.min(128u32, (std.f32.clamp(marrow.Core.dt(), 0.001f32, 0.1f32) * rate).to_u32()))
-    for i in 0u32..n {
-        let place: i32 = (m.scan & 1023u32).to_i32()
-        m.scan = m.scan.wrapping_add(1u32)
-        if m.queued[place.to_u64()] {
-            continue
-        }
-        let (cx, cz): (i32, i32) = chunk_at(place, pos)
-        let now: [u32; 24] = [0u32; 24]
-        if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut now) == 0u32 {
-            continue
-        }
-        // The host hands a chunk over a few sections a frame. Drawn halfway, it would show its caves.
-        let sum: u32 = 0u32
-        for s in 0u64..24u64 {
-            sum = sum.wrapping_mul(31u32).wrapping_add(now[s])
-        }
-        if sum != m.sums[place.to_u64()] {
-            m.sums[place.to_u64()] = sum
-            continue
-        }
-        let base: u64 = place.to_u64() * 24u64
-        for s in 0u64..24u64 {
-            if now[s] != m.seen[base + s] {
-                m.queued[place.to_u64()] = true
-                m.changed.push_back(place)
-                break
-            }
-        }
-    }
-}
-
-/// Reads queued chunks into the world, for as long as a frame can spare, once no bake is reading it.
-fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
-    if m.changed.len() == 0u64 || m.running > 0u32 {
-        return
-    }
-    let .Some(shared) = std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .None) else {
-        return
-    }
-    match std.sync.Shared.try_unwrap<World>(move shared) {
-        .Err(back) => {
-            put_world(mut m, move back)
-        }
-        .Ok(own) => {
-            let w: World = move own
-            let pos: marrow.Vec3d = marrow.WorldRead.player_pos()
-            let raw: Vec<u8> = Vec.filled<u8>(marrow.SECTION_WIRE_BYTES, 0u8)
-            // The game's own clock stands still within a frame.
-            let began: u64 = std.perf.now_ns()
-            while m.changed.len() > 0u64 && std.perf.now_ns() - began < INTAKE_NS {
-                let place: i32 = m.changed.pop_front() ?? 0i32
-                m.queued[place.to_u64()] = false
-                let (cx, cz): (i32, i32) = chunk_at(place, pos)
-                let gens: [u32; 24] = [0u32; 24]
-                if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut gens) == 0u32 {
-                    continue
-                }
-                let base: u64 = place.to_u64() * 24u64
-                let c: i32 = w.scene.chunk(cx, cz)
-                let new: bool = false
-                if c < 0i32 {
-                    c = w.scene.put_chunk(cx, cz)
-                    // The card may still hold another chunk's sections here, so all of this one's go.
-                    new = true
-                    m.whole_ns = 0u64
-                    m.placed_ns = now
-                    for s in 0u64..24u64 {
-                        m.seen[base + s] = 0u32
-                    }
-                }
-                let fresh: u64 = 0u64
-                for s in 0i32..24i32 {
-                    let i: u64 = s.to_u64()
-                    if gens[i] == m.seen[base + i] {
-                        if new && m.card.on {
-                            m.card.put_light((c * 24i32 + s).to_u64(), "")
-                        }
-                        continue
-                    }
-                    m.seen[base + i] = gens[i]
-                    let n: u64 = marrow.WorldRead.read_section(m.dim, cx, s - 4i32, cz, mut raw.view_of_mut())
-                    if m.card.on {
-                        m.card.put_light((c * 24i32 + s).to_u64(), if n >= marrow.SECTION_AIR_WIRE_BYTES { raw[264u64..4360u64] } else { "" })
-                    }
-                    let changed: bool = if n > 0u64 {
-                        w.set_section(c, s, raw[0u64..n])
-                    } else if w.scene.single[(c * 24i32 + s).to_u64()] != 0i32 {
-                        w.scene.set_single(c, s, 0i32)
-                        true
-                    } else {
-                        false
-                    }
-                    if changed {
-                        fresh = fresh | (1u64 << i)
-                    }
-                }
-                if fresh != 0u64 {
-                    w.finish(c, fresh)
-                    if m.card.on {
-                        m.card.put_chunk(w.scene, c, if new { 0xFFFFFFu64 } else { fresh })
-                        for dz in -1i32..2i32 {
-                            for dx in -1i32..2i32 {
-                                let near: i32 = w.scene.chunk(cx + dx, cz + dz)
-                                if near >= 0i32 {
-                                    m.card.put_tints(w.scene, near)
-                                }
-                            }
-                        }
-                    }
-                    touch(mut m, w, c, now)
-                }
-            }
-            put_world(mut m, std.sync.Shared.new<World>(move w))
-        }
-    }
-}
-
-/// Marks the tiles a chunk's blocks or their shadows show on.
-fn touch(mut m: Map, w: World, c: i32, now: u64) {
-    let i: u64 = c.to_u64()
-    let x: f64 = w.scene.at_x[i].to_f64() * 16.0f64
-    let z: f64 = w.scene.at_z[i].to_f64() * 16.0f64
-    let low: i32 = 320i32
-    for k in 0u64..256u64 {
-        low = std.num.min(low, w.scene.surface[i * 256u64 + k])
-    }
-    let high: f64 = std.num.max(w.scene.chunk_top[i], w.scene.min_y).to_f64()
-    let bottom: f64 = std.num.max(low - 24i32, w.scene.min_y).to_f64()
-    let u0: i32 = std.f64.floor((x - 13.0f64) / 128.0f64).to_i32()
-    let u1: i32 = std.f64.floor((x + 16.0f64 + w.look.reach_x.to_f64()) / 128.0f64).to_i32()
-    let v0: i32 = std.f64.floor(((z - w.look.reach_z.to_f64()) * w.look.sin - high * w.look.cos) / 128.0f64).to_i32()
-    let v1: i32 = std.f64.floor(((z + 29.0f64) * w.look.sin - bottom * w.look.cos) / 128.0f64).to_i32()
+/// Marks the tiles a chunk that was taken in shows on.
+fn touch(mut m: Map, t: Touched, now: u64) {
+    let (u0, u1, v0, v1): (i32, i32, i32, i32) = (t.u0, t.u1, t.v0, t.v1)
     if m.card.on {
-        for u in u0..u1 + 1i32 {
-            for v in v0..v1 + 1i32 {
-                m.chart.touch(u, v, now)
+        // The surface only shows its light at night, and where mobs spawn.
+        if t.blocks || m.night > 0.0f64 || m.prefs.on(P_SPAWNS) {
+            for u in u0..u1 + 1i32 {
+                for v in v0..v1 + 1i32 {
+                    m.chart.touch(u, v, now)
+                }
             }
         }
-        touch_caves(mut m, x, z, now)
+        touch_caves(mut m, t.x, t.z, now)
+        return
+    }
+    if !t.blocks {
         return
     }
     for u in u0..u1 + 1i32 {
@@ -1311,7 +1264,8 @@ fn cut_for(y: f64) -> i32 { ((std.f64.floor(y).to_i32() + 7i32) >> 2) << 2 }
 pub fn flip_caves(mut m: Map) {
     m.in_caves = !m.in_caves
     if m.in_caves {
-        m.caves.recut(cut_for(m.at.y))
+        // From above ground there's nothing to see at the player's own height: a common depth for caves instead.
+        m.caves.recut(if m.under { cut_for(m.at.y) } else { std.num.min(cut_for(m.at.y), 28i32) })
         touch_all_caves(mut m, 0u64)
     }
 }
@@ -1394,47 +1348,6 @@ fn covered(m: Map, x: i32, y: i32, z: i32) -> bool {
         })
     }
     n >= 3i32
-}
-
-/// Takes in light that changed without any block changing, a chunk every few frames, once the map is whole.
-fn relight(mut m: Map, now: u64) needs { marrow.WorldRead } {
-    if !m.card.on || m.whole_ns == 0u64 || m.changed.len() > 0u64 {
-        return
-    }
-    let raw: Vec<u8> = []
-    for n in 0u32..12u32 {
-        let place: i32 = (m.scan.wrapping_add(n * 85u32) & 1023u32).to_i32()
-        let (cx, cz): (i32, i32) = chunk_at(place, m.at)
-        let gens: [u32; 24] = [0u32; 24]
-        if marrow.WorldRead.column_light_generations(m.dim, cx, cz, -4i32, mut gens) == 0u32 {
-            continue
-        }
-        let sum: u32 = 1u32
-        for s in 0u64..24u64 {
-            sum = sum.wrapping_mul(31u32).wrapping_add(gens[s])
-        }
-        let i: u64 = place.to_u64()
-        let settled: bool = m.lights[i] == sum
-        m.lights[i] = sum
-        if !settled || m.relit[i] == sum {
-            continue
-        }
-        m.relit[i] = sum
-        if raw.len() == 0u64 {
-            raw = Vec.filled<u8>(marrow.SECTION_WIRE_BYTES, 0u8)
-        }
-        for s in 0i32..24i32 {
-            if gens[s.to_u64()] != 0u32 && marrow.WorldRead.read_section(m.dim, cx, s - 4i32, cz, mut raw.view_of_mut()) >= marrow.SECTION_AIR_WIRE_BYTES {
-                m.card.put_light((place * 24i32 + s).to_u64(), raw[264u64..4360u64])
-            }
-        }
-        touch_caves(mut m, cx.to_f64() * 16.0f64, cz.to_f64() * 16.0f64, now)
-        if m.night > 0.0f64 || m.prefs.on(P_SPAWNS) {
-            let v: i32 = std.f64.floor((cz.to_f64() * 16.0f64 * SIN - 72.0f64 * COS) / 128.0f64).to_i32()
-            m.chart.touch(cx >> 3, v, now)
-        }
-        return
-    }
 }
 
 /// Adds the time since the last call to one part of what a frame costs.

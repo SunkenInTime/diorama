@@ -4,8 +4,14 @@ namespace diorama
 // 128 map units of the picture; `lod` 1 and up are the zoomed out ones, each drawn from the four under it.
 
 const SURFACE_FOLDER: str = "surface"
-/// A tile isn't traced again sooner than this after the last time, while its chunks arrive.
+/// A tile isn't traced again sooner than this after the last time.
 const AGAIN_NS: u64 = 120000000u64
+/// While its chunks arrive a tile waits until they've all come, or for this long at most. One that isn't on show
+/// has more time.
+const REST_NS: u64 = 150000000u64
+const REST_MOST_NS: u64 = 500000000u64
+const UNSEEN_REST_NS: u64 = 400000000u64
+const UNSEEN_REST_MOST_NS: u64 = 2500000000u64
 /// A tile that hasn't changed for this long is saved.
 const SAVE_NS: u64 = 4000000000u64
 
@@ -22,6 +28,8 @@ pub struct Plate {
     /// It has a picture on the card.
     pub drawn: bool
     pub changed_ns: u64
+    /// When it first changed since it was traced.
+    since_ns: u64
     traced_ns: u64
     /// Its picture is newer than its file.
     unsaved: bool
@@ -88,15 +96,27 @@ pub fn Chart.at(mut c: Chart, lod: i32, u: i32, v: i32) -> u64 {
         return i.to_u64()
     }
     c.by_key.insert(key, c.plates.len().to_u32())
-    c.plates.push(Plate { u, v, lod, layer: -1i32, stale: false, quarters: 0u32, drawn: false, changed_ns: 0u64, traced_ns: 0u64, unsaved: false, on_disk: false, loading: false, asked: false, reading: (0i64, 0i64), used: 0u64 })
+    c.plates.push(Plate { u, v, lod, layer: -1i32, stale: false, quarters: 0u32, drawn: false, changed_ns: 0u64, since_ns: 0u64, traced_ns: 0u64, unsaved: false, on_disk: false, loading: false, asked: false, reading: (0i64, 0i64), used: 0u64 })
     c.plates.len() - 1u64
 }
 
 /// Marks a tile's blocks as changed.
 pub fn Chart.touch(mut c: Chart, u: i32, v: i32, now: u64) {
     let i: u64 = c.at(0i32, u, v)
+    if !c.plates[i].stale {
+        c.plates[i].since_ns = now
+    }
     c.plates[i].stale = true
     c.plates[i].changed_ns = now
+}
+
+/// Whether it's worth tracing a changed tile yet.
+fn Plate.rested(t: Plate, now: u64, seen: bool) -> bool {
+    if seen && !t.drawn {
+        return true
+    }
+    let (rest, most): (u64, u64) = if seen { (REST_NS, REST_MOST_NS) } else { (UNSEEN_REST_NS, UNSEEN_REST_MOST_NS) }
+    now - t.changed_ns >= rest || now - t.since_ns >= most
 }
 
 /// A layer for a tile: a free one, or the one used longest ago whose picture is safe on disk.
@@ -157,7 +177,7 @@ pub fn file_of(folder: str, p: Plate) -> str {
 }
 
 /// Traces the stale tiles nearest to `(u, v)`, as many as `budget`, and gathers a few zoomed out ones. How many it traced.
-pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v: f64, now: u64, budget: u32, win_x: i32, win_z: i32) -> u32 {
+pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v: f64, now: u64, budget: u32, eager: bool, win_x: i32, win_z: i32) -> u32 {
     let done: u32 = 0u32
     while done < budget {
         let best: u64 = c.plates.len()
@@ -166,7 +186,7 @@ pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v:
             let t: Plate = c.plates[i]
             // One with a file waits for it: tracing over an empty picture would lose what's only saved.
             // Of a cave slice, only what's on show: there's one every four blocks of height.
-            if !t.stale || t.lod != 0i32 || (c.mode == 1i32 && t.used + 3u64 < c.frame) || t.loading || t.reading.0 != 0i64 || (t.drawn && now - t.traced_ns < AGAIN_NS) {
+            if !t.stale || t.lod != 0i32 || (c.mode == 1i32 && t.used + 3u64 < c.frame) || t.loading || t.reading.0 != 0i64 || (t.drawn && now - t.traced_ns < AGAIN_NS) || !t.rested(now, eager || t.used + 3u64 >= c.frame) {
                 continue
             }
             let du: f64 = (t.u.to_f64() + 0.5f64) * 128.0f64 - u

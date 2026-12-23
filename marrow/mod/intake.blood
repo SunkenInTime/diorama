@@ -1,0 +1,339 @@
+namespace diorama
+
+// Taking chunks in. The frame only copies the changed sections out of the host; a worker thread turns them
+// into what the map keeps and what the card is sent. The world goes along with it, and comes back with the
+// result, usually by the next frame.
+
+/// Sections copied for one job at most, 20 KB each.
+const BATCH: u64 = 256u64
+/// A chunk is taken in once it hasn't changed for this long, so not halfway, or once it's had this much longer.
+const QUIET_NS: u64 = 40000000u64
+const PATIENCE_NS: u64 = 500000000u64
+
+/// What's queued for the card's copy of the world, a list a buffer.
+pub struct Parcel {
+    chunks: Outbox
+    sections: Outbox
+    columns: Outbox
+    ids: Outbox
+    solid: Outbox
+    tints: Outbox
+    glow: Outbox
+}
+
+pub fn Parcel.new() -> Parcel {
+    Parcel { chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new() }
+}
+
+/// A chunk to take in: which of its sections were copied, in order, and which of those aren't there.
+struct Item { cx: i32, cz: i32, mask: u32, gone: u32 }
+
+/// Where the pictures change for a chunk that was taken in.
+struct Touched { x: f64, z: f64, u0: i32, u1: i32, v0: i32, v1: i32, blocks: bool }
+
+linear struct Intake {
+    done: std.sync.Shared<std.sync.Mutex<Vec<Taken>>>
+    world: World
+    items: Vec<Item>
+    raw: Vec<u8>
+    on_card: bool
+}
+
+pub struct Taken {
+    world: World
+    raw: Vec<u8>
+    parcel: Parcel
+    touched: Vec<Touched>
+}
+
+fn run_intake(move job: Intake) {
+    let Intake { done, world, items, raw, on_card } = move job
+    let back: Option<Taken> = .Some(work_in(move world, items, move raw, on_card))
+    std.sync.Shared.with_mutex<Vec<Taken>, ()>(done, |mut list: Vec<Taken>| {
+        if std.mem.replace<Option<Taken>>(mut back, .None) is .Some(b) {
+            list.push(move b)
+        }
+    })
+    std.sync.Shared.release_mutex<Vec<Taken>>(move done)
+}
+
+fn work_in(move world: World, items: [Item], move raw: Vec<u8>, on_card: bool) -> Taken {
+    let w: World = move world
+    let p: Parcel = Parcel.new()
+    let touched: Vec<Touched> = []
+    // Chunks whose colours change: those with new biomes, and the ones they blend into.
+    let tinted: Vec<i32> = []
+    let marked: Vec<bool> = Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false)
+    let ready: Vec<(i32, u32)> = []
+    let at: u64 = 0u64
+    for n in 0u64..items.len() {
+        let it: Item = items[n]
+        let c: i32 = w.scene.chunk(it.cx, it.cz)
+        let new: bool = c < 0i32
+        if new {
+            c = w.scene.put_chunk(it.cx, it.cz)
+        }
+        let fresh: u64 = 0u64
+        for s in 0i32..24i32 {
+            let bit: u32 = 1u32 << s.to_u32()
+            let si: u64 = (c * 24i32 + s).to_u64()
+            if (it.mask & bit) == 0u32 {
+                if new && on_card {
+                    p.put_light(mut w.lit, si, "")
+                }
+                continue
+            }
+            let part: u64 = at
+            at += marrow.SECTION_WIRE_BYTES
+            let gone: bool = (it.gone & bit) != 0u32
+            if on_card {
+                p.put_light(mut w.lit, si, if gone { "" } else { raw[part + 264u64..part + 4360u64] })
+            }
+            let changed: bool = if !gone {
+                w.set_section(c, s, raw[part..part + marrow.SECTION_WIRE_BYTES])
+            } else if w.scene.single[si] != 0i32 {
+                w.scene.set_single(c, s, 0i32)
+                true
+            } else {
+                false
+            }
+            if changed {
+                fresh = fresh | (1u64 << s.to_u64())
+            }
+        }
+        if fresh != 0u64 {
+            w.finish(c, fresh)
+            ready.push((c, if new { 0xFFFFFFu32 } else { fresh.to_u32() }))
+            for dz in -1i32..2i32 {
+                for dx in -1i32..2i32 {
+                    let near: i32 = w.scene.chunk(it.cx + dx, it.cz + dz)
+                    if near >= 0i32 && !marked[near.to_u64()] {
+                        marked[near.to_u64()] = true
+                        tinted.push(near)
+                    }
+                }
+            }
+        }
+        touched.push(w.shown_on(c, fresh != 0u64))
+    }
+    for c in tinted {
+        w.blend(w.scene.at_x[c.to_u64()], w.scene.at_z[c.to_u64()])
+        if on_card {
+            p.put_tints(w.scene, c)
+        }
+    }
+    if on_card {
+        for i in 0u64..ready.len() {
+            let (c, fresh): (i32, u32) = ready[i]
+            p.put_chunk(w.scene, c, fresh.to_u64())
+        }
+    }
+    Taken { world: move w, raw: move raw, parcel: move p, touched: move touched }
+}
+
+/// The tiles a chunk's blocks or their shadows show on.
+fn World.shown_on(w: World, c: i32, blocks: bool) -> Touched {
+    let i: u64 = c.to_u64()
+    let x: f64 = w.scene.at_x[i].to_f64() * 16.0f64
+    let z: f64 = w.scene.at_z[i].to_f64() * 16.0f64
+    let low: i32 = 320i32
+    for k in 0u64..256u64 {
+        low = std.num.min(low, w.scene.surface[i * 256u64 + k])
+    }
+    let high: f64 = std.num.max(w.scene.chunk_top[i], w.scene.min_y).to_f64()
+    let bottom: f64 = std.num.max(low - 24i32, w.scene.min_y).to_f64()
+    Touched {
+        x, z, blocks
+        u0: std.f64.floor((x - 13.0f64) / 128.0f64).to_i32()
+        u1: std.f64.floor((x + 16.0f64 + w.look.reach_x.to_f64()) / 128.0f64).to_i32()
+        v0: std.f64.floor(((z - w.look.reach_z.to_f64()) * w.look.sin - high * w.look.cos) / 128.0f64).to_i32()
+        v1: std.f64.floor(((z + 29.0f64) * w.look.sin - bottom * w.look.cos) / 128.0f64).to_i32()
+    }
+}
+
+/// Notes that a chunk place has news.
+fn news_of(mut m: Map, place: u64, now: u64) {
+    if m.news_since[place] == 0u64 {
+        m.news_since[place] = now
+        m.news.push(place.to_i32())
+    }
+    m.news_last[place] = now
+}
+
+/// Finds the chunks around the player that changed, from the host's list, and queues those that have settled.
+@overflow(wrap)
+fn look_over(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.WorldRead } {
+    let x0: i32 = (std.f64.floor(pos.x).to_i32() >> 4) - 16i32
+    let z0: i32 = (std.f64.floor(pos.z).to_i32() >> 4) - 16i32
+    let pairs: [i32; 124] = [0i32; 124]
+    let all: bool = false
+    for turn in 0u32..64u32 {
+        let (next, n): (u64, u32) = marrow.WorldRead.column_changes(m.dim, m.heard, mut pairs)
+        m.heard = next
+        if n == 0u32 {
+            break
+        }
+        if n == 0xFFFFFFFFu32 {
+            all = true
+            break
+        }
+        for i in 0u64..n.to_u64() {
+            let (cx, cz): (i32, i32) = (pairs[i * 2u64], pairs[i * 2u64 + 1u64])
+            if cx >= x0 && cx < x0 + 32i32 && cz >= z0 && cz < z0 + 32i32 {
+                news_of(mut m, (((cz & 31) << 5) | (cx & 31)).to_u64(), now)
+            }
+        }
+    }
+    if all || m.win_x != x0 || m.win_z != z0 {
+        // Chunks that came within reach, which the host may have had for a while.
+        for place in 0i32..1024i32 {
+            let (cx, cz): (i32, i32) = chunk_at(place, pos)
+            if all || cx < m.win_x || cx >= m.win_x + 32i32 || cz < m.win_z || cz >= m.win_z + 32i32 {
+                news_of(mut m, place.to_u64(), now)
+            }
+        }
+        m.win_x = x0
+        m.win_z = z0
+    }
+    let kept: u64 = 0u64
+    for k in 0u64..m.news.len() {
+        let place: i32 = m.news[k]
+        let i: u64 = place.to_u64()
+        if now - m.news_last[i] < QUIET_NS && now - m.news_since[i] < PATIENCE_NS {
+            m.news[kept] = place
+            kept += 1u64
+            continue
+        }
+        m.news_since[i] = 0u64
+        if !m.queued[i] {
+            m.queued[i] = true
+            m.changed.push_back(place)
+        }
+    }
+    m.news.truncate(kept)
+}
+
+/// Copies queued chunks out of the host and sends the world off to take them in.
+fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
+    if m.whole_ns != 0u64 {
+        for place in std.mem.take<Vec<i32>>(mut m.dimmed) {
+            m.changed.push_back(place)
+        }
+    }
+    if m.changed.len() == 0u64 || m.running > 0u32 || m.away {
+        return
+    }
+    let pos: marrow.Vec3d = marrow.WorldRead.player_pos()
+    let items: Vec<Item> = []
+    let raw: Vec<u8> = std.mem.take<Vec<u8>>(mut m.raw)
+    if raw.len() == 0u64 {
+        raw = Vec.filled<u8>(BATCH * marrow.SECTION_WIRE_BYTES, 0u8)
+    }
+    let most: u64 = if now - m.joined_ns < 15000000000u64 { INTAKE_LOADING_NS } else { INTAKE_NS }
+    let used: u64 = 0u64
+    let began: u64 = std.perf.now_ns()
+    let turns: u64 = m.changed.len()
+    while turns > 0u64 && used + 24u64 <= BATCH && std.perf.now_ns() - began < most {
+        turns -= 1u64
+        let place: i32 = m.changed.pop_front() ?? 0i32
+        let i: u64 = place.to_u64()
+        let (cx, cz): (i32, i32) = chunk_at(place, pos)
+        let (gens, lights): ([u32; 24], [u32; 24]) = ([0u32; 24], [0u32; 24])
+        if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut gens) == 0u32 || marrow.WorldRead.column_light_generations(m.dim, cx, cz, -4i32, mut lights) == 0u32 {
+            m.queued[i] = false
+            continue
+        }
+        let base: u64 = i * 24u64
+        let new: bool = m.held_x[i] != cx || m.held_z[i] != cz
+        let (blocks, light): (u32, u32) = (0u32, 0u32)
+        for s in 0u64..24u64 {
+            if new || gens[s] != m.seen[base + s] {
+                if !new || gens[s] != 0u32 {
+                    blocks = blocks | (1u32 << s.to_u32())
+                }
+            }
+            if lights[s] != m.lit[base + s] {
+                light = light | (1u32 << s.to_u32())
+            }
+        }
+        if blocks == 0u32 && light != 0u32 && (m.whole_ns == 0u64 || !m.card.on) {
+            // Light alone settles for a while after a chunk comes, so that waits until the map is whole.
+            if m.card.on {
+                m.dimmed.push(place)
+            } else {
+                m.queued[i] = false
+            }
+            continue
+        }
+        m.queued[i] = false
+        let mask: u32 = blocks | light
+        if mask == 0u32 {
+            continue
+        }
+        if new {
+            m.held_x[i] = cx
+            m.held_z[i] = cz
+            m.whole_ns = 0u64
+            m.placed_ns = now
+        }
+        let gone: u32 = 0u32
+        for s in 0u64..24u64 {
+            m.seen[base + s] = gens[s]
+            m.lit[base + s] = lights[s]
+            let bit: u32 = 1u32 << s.to_u32()
+            if (mask & bit) != 0u32 {
+                let n: u64 = marrow.WorldRead.read_section(m.dim, cx, s.to_i32() - 4i32, cz, mut raw[used * marrow.SECTION_WIRE_BYTES..(used + 1u64) * marrow.SECTION_WIRE_BYTES])
+                if n < marrow.SECTION_WIRE_BYTES {
+                    gone = gone | bit
+                }
+                used += 1u64
+            }
+        }
+        items.push(Item { cx, cz, mask, gone })
+    }
+    if items.len() == 0u64 {
+        m.raw = move raw
+        return
+    }
+    let world: Option<World> = .None
+    if std.mem.replace<Option<std.sync.Shared<World>>>(mut m.world, .None) is .Some(shared) {
+        match std.sync.Shared.try_unwrap<World>(move shared) {
+            .Ok(w) => world = .Some(move w),
+            .Err(back) => put_world(mut m, move back),
+        }
+    }
+    if move world is .Some(w) {
+        m.away = true
+        let job: Intake = Intake { done: std.sync.Shared.share<std.sync.Mutex<Vec<Taken>>>(m.taken), world: move w, items: move items, raw: move raw, on_card: m.card.on }
+        match std.hot.try_box_new_shared<Intake>(move job) {
+            .Err(back) => run_intake(move back),
+            .Ok(arg) => {
+                if !marrow.Core.run_job(arg) {
+                    if std.hot.try_box_into_inner<Intake>(arg) is .Some(back) {
+                        run_intake(move back)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes the world back from a worker thread, with what the card has to be sent.
+fn take_back(mut m: Map, now: u64) {
+    if !m.away {
+        return
+    }
+    let list: Vec<Taken> = std.sync.Shared.with_mutex<Vec<Taken>, Vec<Taken>>(m.taken, |mut l: Vec<Taken>| -> Vec<Taken> {
+        std.mem.take<Vec<Taken>>(mut l)
+    })
+    for t in move list {
+        let Taken { world, raw, parcel, touched } = move t
+        m.away = false
+        m.raw = move raw
+        m.card.post(move parcel)
+        put_world(mut m, std.sync.Shared.new<World>(move world))
+        for k in 0u64..touched.len() {
+            touch(mut m, touched[k], now)
+        }
+    }
+}
