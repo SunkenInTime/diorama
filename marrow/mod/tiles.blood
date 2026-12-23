@@ -171,9 +171,13 @@ pub fn tile_key(u: i32, v: i32) -> u64 {
 
 /// Draws a tile's picture at one size into `to`, sending it to the graphics card first if there's
 /// budget left this frame. Until its latest picture is there, the last one stands in.
-pub fn Atlas.draw(mut a: Atlas, t: Tile, level: u64, to: marrow.Rect, tint: u32) needs { marrow.UiV2 } {
+pub fn Atlas.draw(mut a: Atlas, t: Tile, wanted: u64, to: marrow.Rect, tint: u32) needs { marrow.UiV2 } {
     if t.version == 0u32 {
         return
+    }
+    let level: u64 = wanted
+    while level + 1u64 < LEVELS && t.sizes[level].len() == 0u64 {
+        level += 1u64
     }
     let key: u64 = tile_key(t.u, t.v)
     let list: u64 = a.sprites[level].len()

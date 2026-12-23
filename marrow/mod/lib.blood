@@ -13,8 +13,9 @@ const SCAN: u32 = 72u32
 const INTAKE_NS: u64 = 2500000u64
 /// How long a drawn tile waits for more changes before it's baked again.
 const SETTLE_NS: u64 = 250000000u64
-/// Tiles' pictures kept, at up to 1.4 MB each; the furthest go first.
-const KEPT: u64 = 160u64
+/// Tiles that keep their full-size picture (1 MB each), and that keep the half-size one (a quarter of
+/// that). Past those the furthest let go of theirs, and draw from the next size down.
+const KEPT: [u64; 2] = [128u64, 512u64]
 
 const KEY_M: u32 = 77u32
 const KEY_MINUS: u32 = 45u32
@@ -60,6 +61,10 @@ linear struct Map {
     /// When the last bake came back, and how many had when that was last logged.
     last_ns: u64
     logged: u64
+    // What the map cost the frames since that was last logged: how many, all together, and the worst.
+    frames: u64
+    cost_ns: u64
+    worst_ns: u64
 }
 
 /// Tile places in `Map.tiles`, by `tile_key`.
@@ -78,7 +83,7 @@ fn new_map(move world: Option<World>) -> Map {
         seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), sums: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64(), 0u32)
         changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
         broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
-        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, last_ns: 0u64, logged: 0u64
+        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64
     }
 }
 
@@ -92,7 +97,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, last_ns: _, logged: _ } = move m
+    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -130,6 +135,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
         }
         marrow.Core.state_handle_set(h)
     }
+    let began: u64 = std.perf.now_ns()
     let m: Map = std.hot.box_take<Map>(h)
     defer std.hot.box_put<Map>(h, move m)
     if m.broken {
@@ -143,6 +149,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
     if dim != m.dim {
         forget(mut m, dim)
     }
+    let_go(mut m, pos)
     look_over(mut m, pos)
     take_in(mut m, now)
     m.atlas.next_frame()
@@ -153,6 +160,10 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
         draw_mini(mut m, pos)
     }
     send_out(mut m, pos, now)
+    let cost: u64 = std.perf.now_ns() - began
+    m.frames += 1u64
+    m.cost_ns += cost
+    m.worst_ns = std.num.max(m.worst_ns, cost)
 }
 
 /// Takes back finished bakes.
@@ -175,6 +186,31 @@ fn collect(mut m: Map) needs { marrow.Core } {
             m.tiles[t].baking = false
             m.tiles[t].version += 1u32
             m.tiles[t].sizes = move sizes
+        }
+    }
+}
+
+/// Lets go of the furthest tiles' largest pictures, one a frame, once there are more than are kept.
+fn let_go(mut m: Map, pos: marrow.Vec3d) {
+    let (cu, cv): (f64, f64) = if m.open { (m.at_u, m.at_v) } else { centre(pos) }
+    for level in 0u64..2u64 {
+        let held: u64 = 0u64
+        let far: f64 = -1.0f64
+        let which: u64 = 0u64
+        for i in 0u64..m.tiles.len() {
+            if m.tiles[i].version == 0u32 || m.tiles[i].sizes[level].len() == 0u64 {
+                continue
+            }
+            held += 1u64
+            let du: f64 = (m.tiles[i].u.to_f64() + 0.5f64) * 128.0f64 - cu
+            let dv: f64 = (m.tiles[i].v.to_f64() + 0.5f64) * 128.0f64 - cv
+            if du * du + dv * dv > far {
+                far = du * du + dv * dv
+                which = i
+            }
+        }
+        if held > KEPT[level] {
+            m.tiles[which].sizes[level] = Vec.new<u8>()
         }
     }
 }
@@ -385,7 +421,10 @@ fn send_out(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core } {
                         chunks += 1u64
                     }
                 }
-                marrow.Core.log(.Info, "Diorama: map complete ${(m.last_ns - m.joined_ns) / 1000000u64} ms after joining: $chunks chunks, ${m.tiles.len()} tiles, ${m.baked} bakes of ${m.bake_ns / m.baked / 1000u64} us")
+                marrow.Core.log(.Info, "Diorama: map complete ${(m.last_ns - m.joined_ns) / 1000000u64} ms after joining: $chunks chunks, ${m.tiles.len()} tiles, ${m.baked} bakes of ${m.bake_ns / m.baked / 1000u64} us; ${m.cost_ns / m.frames / 1000u64} us a frame over ${m.frames}, worst ${m.worst_ns / 1000u64} us")
+                m.frames = 0u64
+                m.cost_ns = 0u64
+                m.worst_ns = 0u64
             }
             return
         }
@@ -556,8 +595,12 @@ fn draw_full(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2, ma
     m.drag = down
     m.last_x = mx
     m.last_y = my
-    let wheel: f32 = marrow.Input.scroll_delta()
+    // The wheel as the UI keeps it: how far a list a thousand lines either way would have scrolled.
+    let wheel: f32 = 1000.0f32 - marrow.UiV2.scroll_offset("zoom", r, 2000.0f32 + h, h, 1.0f32)
     if wheel != 0.0f32 {
+        marrow.UiV2.set_scroll_offset("zoom", 1000.0f32)
+    }
+    if wheel != 0.0f32 && wheel != 1000.0f32 {
         // Zooms about the pointer.
         let old: f32 = m.scale
         m.scale = std.f32.clamp(if wheel > 0.0f32 { old * 2.0f32 } else { old * 0.5f32 }, 0.5f32, 16.0f32)
