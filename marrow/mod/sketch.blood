@@ -11,6 +11,8 @@ pub struct Sketch {
     pub colour: u32
     pub points: Vec<f64>
     pub text: str
+    /// The fields its file has that this mod doesn't know, as they were.
+    rest: str
 }
 
 pub struct Sketches {
@@ -19,9 +21,11 @@ pub struct Sketches {
     pub changed: bool
     pub read: bool
     asked: bool
+    /// Entries this map doesn't show: another map's, and those drawn with it turned. Written back as they were.
+    kept: Vec<str>
 }
 
-pub fn Sketches.new() -> Sketches { Sketches { all: [], path: "", changed: false, read: false, asked: false } }
+pub fn Sketches.new() -> Sketches { Sketches { all: [], path: "", changed: false, read: false, asked: false, kept: [] } }
 
 pub fn Sketches.load(mut s: Sketches, raw: [u8]) {
     s.read = true
@@ -29,7 +33,11 @@ pub fn Sketches.load(mut s: Sketches, raw: [u8]) {
     for n in 0u64..20000u64 {
         let got: Option<std.json.Cursor> = match (try list.next_elem()) {
             .Ok(v) => v,
-            .Err(_) => .None,
+            .Err(_) => {
+                // Not a file this can read to its end, so not one to write over.
+                s.read = false
+                .None
+            }
         }
         let .Some(c) = got else {
             break
@@ -55,8 +63,10 @@ pub fn Sketches.load(mut s: Sketches, raw: [u8]) {
             }
         }
         // Only ones drawn with north up: this map doesn't turn its camera.
-        if points.len() >= 2u64 && int_in(c, "turns", 0i64) == 0i64 {
-            s.all.push(Sketch { id: text_in(c, "id", ""), kind: text_in(c, "kind", "STROKE"), dimension: text_in(c, "dimension", ""), colour: (int_in(c, "color", -1i64) & 0xFFFFFFi64).to_u32(), points: move points, text: text_in(c, "text", "") })
+        if points.len() < 2u64 || int_in(c, "turns", 0i64) != 0i64 || text_in(c, "map", "").len() > 0u64 {
+            s.kept.push(raw_of(c))
+        } else {
+            s.all.push(Sketch { id: text_in(c, "id", ""), kind: text_in(c, "kind", "STROKE"), dimension: text_in(c, "dimension", ""), colour: (int_in(c, "color", -1i64) & 0xFFFFFFi64).to_u32(), points: move points, text: text_in(c, "text", ""), rest: rest_of(c, ["id", "kind", "dimension", "color", "turns", "text", "points"]) })
         }
     }
 }
@@ -82,7 +92,11 @@ pub fn Sketches.write(s: Sketches) -> str {
             }
             b.push_str(plain(d.points[k]))
         }
-        b.push_str("]}")
+        b.push_str("]${d.rest}}")
+    }
+    for k in 0u64..s.kept.len() {
+        b.push_str(if k == 0u64 && s.all.len() == 0u64 { "\n  " } else { ",\n  " })
+        b.push_str(s.kept[k])
     }
     b.push_str("\n]\n")
     b.finish()
@@ -93,7 +107,7 @@ pub fn Sketches.add(mut s: Sketches, kind: str, dimension: str, colour: u32, mov
     let b: u64 = std.hash.xxh64("$kind/$now", a)
     s.all.push(Sketch {
         id: "${hex(a >> 32u64, 8u32)}-${hex((a >> 16u64) & 0xFFFFu64, 4u32)}-4${hex(a & 0xFFFu64, 3u32)}-8${hex(b >> 52u64, 3u32)}-${hex(b & 0xFFFFFFFFFFFFu64, 12u32)}"
-        kind: kind.clone(), dimension: dimension.clone(), colour, points: move points, text: text.clone()
+        kind: kind.clone(), dimension: dimension.clone(), colour, points: move points, text: text.clone(), rest: ""
     })
     s.changed = true
 }

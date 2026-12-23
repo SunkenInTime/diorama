@@ -73,6 +73,8 @@ fn work_in(move world: World, items: [Item], move raw: Vec<u8>, on_card: bool) -
         if new {
             c = w.scene.put_chunk(it.cx, it.cz)
         }
+        // Where it showed before counts too: a tower that's gone has to go from the tiles its top was on.
+        let was: Option<Touched> = if new { .None } else { .Some(w.shown_on(c, true)) }
         let fresh: u64 = 0u64
         for s in 0i32..24i32 {
             let bit: u32 = 1u32 << s.to_u32()
@@ -114,7 +116,12 @@ fn work_in(move world: World, items: [Item], move raw: Vec<u8>, on_card: bool) -
                 }
             }
         }
-        touched.push(w.shown_on(c, fresh != 0u64))
+        let now: Touched = w.shown_on(c, fresh != 0u64)
+        if was is .Some(b) {
+            now.v0 = std.num.min(now.v0, b.v0)
+            now.v1 = std.num.max(now.v1, b.v1)
+        }
+        touched.push(now)
     }
     for c in tinted {
         w.blend(w.scene.at_x[c.to_u64()], w.scene.at_z[c.to_u64()])
@@ -283,8 +290,13 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
             let bit: u32 = 1u32 << s.to_u32()
             if (mask & bit) != 0u32 {
                 let n: u64 = marrow.WorldRead.read_section(m.dim, cx, s.to_i32() - 4i32, cz, mut raw[used * marrow.SECTION_WIRE_BYTES..(used + 1u64) * marrow.SECTION_WIRE_BYTES])
-                if n < marrow.SECTION_WIRE_BYTES {
+                if n < marrow.SECTION_AIR_WIRE_BYTES {
                     gone = gone | bit
+                } else if n < marrow.SECTION_WIRE_BYTES {
+                    // Nothing but air, sent without its blocks. It still has its light.
+                    for k in used * marrow.SECTION_WIRE_BYTES + n..(used + 1u64) * marrow.SECTION_WIRE_BYTES {
+                        raw[k] = 0u8
+                    }
                 }
                 used += 1u64
             }
@@ -334,6 +346,9 @@ fn take_back(mut m: Map, now: u64) {
         put_world(mut m, std.sync.Shared.new<World>(move world))
         for k in 0u64..touched.len() {
             touch(mut m, touched[k], now)
+        }
+        if m.recut {
+            touch_all_caves(mut m, now)
         }
     }
 }

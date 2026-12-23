@@ -263,6 +263,8 @@ pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v:
     done
 }
 
+pub fn Chart.room_for(c: Chart) -> u64 { c.owner.len() }
+
 /// Notes which tiles a view shows, and asks for those that are only on disk.
 pub fn Chart.want(mut c: Chart, view: View) {
     let lod: i32 = 0i32
@@ -270,6 +272,15 @@ pub fn Chart.want(mut c: Chart, view: View) {
     while t >= 2.0f64 && lod < LODS - 1i32 {
         t = t * 0.5f64
         lod += 1i32
+    }
+    lod = std.num.max(lod, view.least)
+    if c.mode == 1i32 {
+        // Zoomed out, a slice is still drawn from its smallest tiles, and there are few enough to trace them all.
+        for i in 0u64..c.plates.len() {
+            if c.plates[i].lod == 0i32 {
+                c.plates[i].used = c.frame
+            }
+        }
     }
     let size: f64 = (128i32 << lod).to_f64()
     let reach: f64 = std.f64.sqrt((view.w * view.w + view.h * view.h).to_f64()) * 0.5f64 * view.unit
@@ -435,6 +446,16 @@ pub fn Chart.filed(mut c: Chart, card: Card, mut p: Passes, move f: Filed, now: 
             c.found(f.key.to_i32(), n)
         }
         return
+    }
+    if f.what == .Write && !f.ok {
+        // It still has to be saved, if it's still here.
+        if c.by_key.lookup(f.key) is .Some(at) {
+            let i: u64 = at.to_u64()
+            if file_of(c.folder, c.plates[i]) == f.path && c.plates[i].drawn {
+                c.plates[i].unsaved = true
+                c.plates[i].traced_ns = now
+            }
+        }
     }
     if f.what != .Read {
         return

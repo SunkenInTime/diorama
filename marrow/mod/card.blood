@@ -323,8 +323,14 @@ pub fn Parcel.put_chunk(mut p: Parcel, sc: diorama.bake.Scene, c: i32, changed: 
         }
         let si: u64 = i * sc.secs.to_u64() + s
         p.sections.head(si * 8u64, 8u64)
-        p.sections.raw.push_u32_le(sc.single[si].to_u32())
-        p.sections.raw.push_u32_le(sc.ids_at[si])
+        if sc.single[si] < 0i32 && sc.ids_at[si].to_u64() + 4096u64 > SLOTS * 4096u64 {
+            // No room for its blocks. Drawn as stone, which is most of what's this deep in a full window.
+            p.sections.raw.push_u32_le(1u32)
+            p.sections.raw.push_u32_le(0u32)
+        } else {
+            p.sections.raw.push_u32_le(sc.single[si].to_u32())
+            p.sections.raw.push_u32_le(sc.ids_at[si])
+        }
         if sc.single[si] < 0i32 && sc.ids_at[si].to_u64() + 4096u64 <= SLOTS * 4096u64 {
             p.ids.head(sc.ids_at[si].to_u64() * 2u64, 8192u64)
             for k in sc.ids_at[si].to_u64()..sc.ids_at[si].to_u64() + 4096u64 {
@@ -528,6 +534,8 @@ pub struct View {
     pub slime_x: i32
     pub slime_z: i32
     pub seconds: f64
+    /// The smallest size of tile to draw from.
+    pub least: i32
 }
 
 /// Draws a view into its canvas.
@@ -543,6 +551,7 @@ pub fn Card.draw(card: Card, mut p: Passes, view: View, table: u32) {
         t = t * 0.5f64
         lod += 1i32
     }
+    lod = std.num.max(lod, view.least)
     let texel: f64 = span / 256.0f64
     // Steps with the view, so the fog's edge doesn't shimmer as the map moves.
     let mu: f64 = std.f64.floor((view.u - span * 0.5f64) / texel) * texel - (bu * 128i32).to_f64()

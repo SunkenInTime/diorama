@@ -26,6 +26,8 @@ pub struct Pin {
     /// MANUAL, DEATH, TEMPORARY, BED and the rest of the Java mod's kinds.
     pub kind: str
     pub created: i64
+    /// The fields its file has that this mod doesn't know, as they were.
+    pub rest: str
 }
 
 pub struct Pins {
@@ -36,9 +38,11 @@ pub struct Pins {
     pub read: bool
     asked: bool
     made: u64
+    /// Entries this map doesn't show: another map's, and portals the player deleted. Written back as they were.
+    kept: Vec<str>
 }
 
-pub fn Pins.new() -> Pins { Pins { all: [], path: "", changed: false, read: false, asked: false, made: 0u64 } }
+pub fn Pins.new() -> Pins { Pins { all: [], path: "", changed: false, read: false, asked: false, made: 0u64, kept: [] } }
 
 /// Up to two letters for a name: its words' first ones.
 pub fn initials_for(name: str) -> str {
@@ -93,6 +97,38 @@ fn int_in(c: std.json.Cursor, key: str, other: i64) -> i64 {
     other
 }
 
+/// Everything in an entry but the fields in `known`, ready to go after others.
+fn rest_of(c: std.json.Cursor, known: [str]) -> str {
+    let out: str = ""
+    let q: std.json.Cursor = c.clone()
+    for n in 0u64..200u64 {
+        let got: Option<std.json.Field> = match (try q.next_field()) {
+            .Ok(v) => v,
+            .Err(_) => .None,
+        }
+        let .Some(f) = got else {
+            break
+        }
+        let key: str = std.text.from_utf8_lossy(f.key_raw)
+        let ours: bool = false
+        for k in known {
+            ours = ours || k == key
+        }
+        if !ours {
+            out = "$out, \"$key\": ${raw_of(f.value)}"
+        }
+    }
+    out
+}
+
+fn raw_of(c: std.json.Cursor) -> str {
+    match (try c.raw()) {
+        .Ok(v) => std.text.from_utf8_lossy(v),
+        .Err(_) => "null",
+    }
+}
+
+const PIN_FIELDS: [str; 16] = ["id", "name", "initials", "icon", "x", "y", "z", "dimension", "color", "visible", "showInWorld", "showOnMinimap", "showOnMap", "folder", "kind", "created"]
 
 pub fn Pins.load(mut p: Pins, raw: [u8]) {
     p.read = true
@@ -101,17 +137,25 @@ pub fn Pins.load(mut p: Pins, raw: [u8]) {
     for n in 0u64..20000u64 {
         let got: Option<std.json.Cursor> = match (try list.next_elem()) {
             .Ok(v) => v,
-            .Err(_) => .None,
+            .Err(_) => {
+                // Not a file this can read to its end, so not one to write over.
+                p.read = false
+                .None
+            }
         }
         let .Some(c) = got else {
             break
+        }
+        if text_in(c, "map", "").len() > 0u64 || flag_in(c, "deleted", false) {
+            p.kept.push(raw_of(c))
+            continue
         }
         p.all.push(Pin {
             id: text_in(c, "id", ""), name: text_in(c, "name", ""), initials: text_in(c, "initials", ""), icon: text_in(c, "icon", "")
             x: int_in(c, "x", 0i64).to_i32(), y: int_in(c, "y", 64i64).to_i32(), z: int_in(c, "z", 0i64).to_i32()
             dimension: text_in(c, "dimension", "minecraft:overworld"), colour: (int_in(c, "color", -1i64) & 0xFFFFFFi64).to_u32()
             visible: flag_in(c, "visible", true), in_world: flag_in(c, "showInWorld", true), on_minimap: flag_in(c, "showOnMinimap", true), on_map: flag_in(c, "showOnMap", true)
-            folder: text_in(c, "folder", ""), kind: text_in(c, "kind", "MANUAL"), created: int_in(c, "created", 0i64)
+            folder: text_in(c, "folder", ""), kind: text_in(c, "kind", "MANUAL"), created: int_in(c, "created", 0i64), rest: rest_of(c, PIN_FIELDS)
         })
     }
 }
@@ -129,7 +173,12 @@ pub fn Pins.write(p: Pins) -> str {
         let colour: i64 = w.colour.to_i64() - 0x1000000i64
         b.push_str("\n    \"id\": ${std.json.encode<str>(w.id)},\n    \"name\": ${std.json.encode<str>(w.name)},\n    \"initials\": ${std.json.encode<str>(w.initials)},\n    \"icon\": ${std.json.encode<str>(w.icon)},")
         b.push_str("\n    \"x\": ${w.x},\n    \"y\": ${w.y},\n    \"z\": ${w.z},\n    \"dimension\": ${std.json.encode<str>(w.dimension)},\n    \"color\": $colour,\n    \"visible\": ${w.visible},")
-        b.push_str("\n    \"showInWorld\": ${w.in_world},\n    \"showOnMinimap\": ${w.on_minimap},\n    \"showOnMap\": ${w.on_map},\n    \"folder\": ${std.json.encode<str>(w.folder)},\n    \"kind\": ${std.json.encode<str>(w.kind)},\n    \"created\": ${w.created}\n  }")
+        b.push_str("\n    \"showInWorld\": ${w.in_world},\n    \"showOnMinimap\": ${w.on_minimap},\n    \"showOnMap\": ${w.on_map},\n    \"folder\": ${std.json.encode<str>(w.folder)},\n    \"kind\": ${std.json.encode<str>(w.kind)},\n    \"created\": ${w.created}${w.rest}\n  }")
+    }
+    for k in p.kept {
+        b.push_str(if first { "\n  " } else { ",\n  " })
+        b.push_str(k)
+        first = false
     }
     b.push_str("\n]\n")
     b.finish()
@@ -152,7 +201,7 @@ pub fn Pins.add(mut p: Pins, name: str, x: i32, y: i32, z: i32, dimension: str, 
     p.all.push(Pin {
         id: "${hex(a >> 32u64, 8u32)}-${hex((a >> 16u64) & 0xFFFFu64, 4u32)}-4${hex(a & 0xFFFu64, 3u32)}-8${hex(b >> 52u64, 3u32)}-${hex(b & 0xFFFFFFFFFFFFu64, 12u32)}"
         name: name.clone(), initials: initials_for(name), icon: if kind == "BED" { "diorama:bed" } else { "" }, x, y, z, dimension: dimension.clone(), colour
-        visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: kind.clone(), created: (now / 1000000u64).to_i64()
+        visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: kind.clone(), created: (now / 1000000u64).to_i64(), rest: ""
     })
     p.changed = true
     p.all.len() - 1u64

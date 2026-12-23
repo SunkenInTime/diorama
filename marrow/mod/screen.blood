@@ -82,7 +82,7 @@ pub fn ground_at(w: World, u: f64, v: f64) -> Option<(i32, i32, i32)> {
 
 /// The same under a roof or in a slice, cut at `cut`: through the rock to open space, then to what's under it.
 @overflow(wrap)
-fn ground_under(w: World, u: f64, v: f64, cut: i32) -> Option<(i32, i32, i32)> {
+fn ground_under(w: World, u: f64, v: f64, cut: i32, caves: bool) -> Option<(i32, i32, i32)> {
     let x: i32 = std.f64.floor(u).to_i32()
     let z0: f64 = (v + cut.to_f64() * COS) / SIN
     let (y, z): (i32, i32) = (cut - 1i32, std.f64.floor(z0).to_i32())
@@ -95,9 +95,16 @@ fn ground_under(w: World, u: f64, v: f64, cut: i32) -> Option<(i32, i32, i32)> {
         if id < 0i32 {
             return .None
         }
+        if caves && y < cut - 48i32 {
+            return .None
+        }
         let kind: u8 = w.looks.kind[id.to_u64()]
         let full: bool = kind == diorama.bake.SOLID || kind == diorama.bake.LAVA
         if rock {
+            if caves && full && y < cut - 10i32 {
+                // Too deep in rock: the picture shows none of what's under it.
+                return .None
+            }
             rock = full
         } else if full {
             return .Some((x, y, z))
@@ -116,7 +123,7 @@ fn spot_of(m: Map, u: f64, v: f64) -> Option<(i32, i32, i32)> {
     let deep: bool = m.in_caves || m.here.roof
     if m.world is .Some(shared) {
         std.sync.Shared.with<World, ()>(shared, |w: World| {
-            out = if deep { ground_under(w, u, v, cut) } else { ground_at(w, u, v) }
+            out = if deep { ground_under(w, u, v, cut, m.in_caves) } else { ground_at(w, u, v) }
         })
     }
     out
@@ -149,7 +156,7 @@ pub fn close(mut m: Map) needs { marrow.WorldWrite } {
 /// Opens the editor on a waypoint, or on a new one at a spot.
 pub fn edit(mut m: Map, at: u64, x: i32, y: i32, z: i32) {
     let p: Pin = if at != NOTHING { m.pins.all[at].clone() } else {
-        Pin { id: "", name: "", initials: "", icon: "", x, y, z, dimension: m.viewed.clone(), colour: PALETTE[m.pins.all.len() % 16u64], visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: "MANUAL", created: 0i64 }
+        Pin { id: "", name: "", initials: "", icon: "", x, y, z, dimension: m.viewed.clone(), colour: PALETTE[m.pins.all.len() % 16u64], visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: "MANUAL", created: 0i64, rest: "" }
     }
     m.sc.typed = ["${p.x}", "${p.y}", "${p.z}"]
     m.sc.draft = .Some(move p)
@@ -338,6 +345,10 @@ fn on_map(mut m: Map, now: u64) needs { marrow.Core, marrow.Input } {
         m.zoom_x = m.hand.x
         m.zoom_y = m.hand.y
         m.sc.menu = false
+        if std.f32.abs(m.hand.x - m.screen_w * 0.5f32) + std.f32.abs(m.hand.y - m.screen_h * 0.5f32) > 12.0f32 {
+            // About the pointer, so not about the player.
+            m.follow = false
+        }
     }
     let panning: bool = m.sc.tool == .None || marrow.Input.key_down(32u32)
     if m.hand.pressed && free {
@@ -648,7 +659,7 @@ fn draw_menu(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, marro
             m.sc.menu = false
         }
         if item(mut m, x, mut at, mw, "Share in chat", INK) {
-            share(mut m, p.name, p.x, p.y, p.z, p.colour)
+            share(mut m, p.name, p.dimension, p.x, p.y, p.z, p.colour)
         }
         if item(mut m, x, mut at, mw, "Copy coordinates", INK) {
             copy(mut m, p.x, p.y, p.z)
@@ -675,7 +686,7 @@ fn draw_menu(mut m: Map, w: f32, h: f32) needs { marrow.Core, marrow.UiV2, marro
             copy(mut m, sx, sy + 1i32, sz)
         }
         if item(mut m, x, mut at, mw, "Share in chat", INK) {
-            share(mut m, "Location", sx, sy + 1i32, sz, 0xFFFFFFu32)
+            share(mut m, "Location", m.viewed.clone(), sx, sy + 1i32, sz, 0xFFFFFFu32)
         }
         if tp && item(mut m, x, mut at, mw, "Teleport here", INK) {
             go(mut m, sx, sy + 1i32, sz)
@@ -698,7 +709,7 @@ fn copy(mut m: Map, x: i32, y: i32, z: i32) needs { marrow.Core } {
 }
 
 /// Says it in chat the way Xaero's Minimap does, so both mods offer to add it.
-fn share(mut m: Map, name: str, x: i32, y: i32, z: i32, colour: u32) needs { marrow.Core } {
+fn share(mut m: Map, name: str, dim: str, x: i32, y: i32, z: i32, colour: u32) needs { marrow.Core } {
     let best: u64 = 15u64
     let near: i64 = 1000000i64
     let xaero: [u32; 16] = [0x000000u32, 0x0000AAu32, 0x00AA00u32, 0x00AAAAu32, 0xAA0000u32, 0xAA00AAu32, 0xFFAA00u32, 0xAAAAAAu32, 0x555555u32, 0x5555FFu32, 0x55FF55u32, 0x55FFFFu32, 0xFF5555u32, 0xFF55FFu32, 0xFFFF55u32, 0xFFFFFFu32]
@@ -714,7 +725,7 @@ fn share(mut m: Map, name: str, x: i32, y: i32, z: i32, colour: u32) needs { mar
         }
     }
     let safe: str = name.replace(":", "^col^")
-    let _: bool = marrow.Core.send_chat("xaero-waypoint:$safe:${initials_for(name)}:$x:$y:$z:$best:false:0:Internal-${std.text.replace(m.viewed, "minecraft:", "")}-waypoints")
+    let _: bool = marrow.Core.send_chat("xaero-waypoint:$safe:${initials_for(name)}:$x:$y:$z:$best:false:0:Internal-${std.text.replace(dim, "minecraft:", "")}-waypoints")
     say(mut m, "Shared $name in chat")
     m.sc.menu = false
 }
@@ -984,8 +995,18 @@ fn draw_editor(mut m: Map, w: f32, h: f32, now: u64) needs { marrow.Core, marrow
             p.id = m.pins.all[i].id.clone()
             p.created = m.pins.all[i].created
             m.pins.all[i] = move p
-        } else if m.sc.draft_at < m.pins.all.len() {
-            m.pins.all[m.sc.draft_at] = move p
+        } else {
+            if p.kind == "TEMPORARY" {
+                // Saved, so kept.
+                p.kind = "MANUAL"
+            }
+            // By its id: others may have gone from the list meanwhile.
+            for i in 0u64..m.pins.all.len() {
+                if m.pins.all[i].id == p.id {
+                    m.pins.all[i] = p.clone()
+                    break
+                }
+            }
         }
         m.pins.changed = true
         m.sc.page = .Map
