@@ -1,3 +1,19 @@
+diff --git a/host/src/bridge/com/marrow/bridge/MarrowBridge.java b/host/src/bridge/com/marrow/bridge/MarrowBridge.java
+index aff68b7f..33385784 100644
+--- a/host/src/bridge/com/marrow/bridge/MarrowBridge.java
++++ b/host/src/bridge/com/marrow/bridge/MarrowBridge.java
+@@ -2750,8 +2750,9 @@ public final class MarrowBridge {
+     }
+ 
+     public static void onChunkEvent(int kind, Object level, Object chunkOrPos, int tag) {
+-        long bit = kind == 9 ? (1L << 23) : (1L << 24);
+-        if ((activeHooksMask & bit) == 0L) {
++        // Loads are what fill the chunk mirror, so whoever wants them needs the unloads that empty it.
++        long bits = kind == 9 ? (1L << 23) : (1L << 23) | (1L << 24);
++        if ((activeHooksMask & bits) == 0L) {
+             return;
+         }
+         Dispatcher d = dispatcher;
 diff --git a/host/src/main/java/com/marrow/hostcore/HostCoreRuntime.java b/host/src/main/java/com/marrow/hostcore/HostCoreRuntime.java
 index 92d77683..e25ecc71 100644
 --- a/host/src/main/java/com/marrow/hostcore/HostCoreRuntime.java
@@ -18,7 +34,7 @@ index 92d77683..e25ecc71 100644
      void markShadedTerrainPassDispatched(int passBit) {
          if (shutdownDone || !gbufferBridge.isEnabled()) {
 diff --git a/host/src/main/java/com/marrow/hostcore/MinecraftAdapter21.java b/host/src/main/java/com/marrow/hostcore/MinecraftAdapter21.java
-index 372f957e..181cb39c 100644
+index 372f957e..c2231cd3 100644
 --- a/host/src/main/java/com/marrow/hostcore/MinecraftAdapter21.java
 +++ b/host/src/main/java/com/marrow/hostcore/MinecraftAdapter21.java
 @@ -97,7 +97,7 @@ public final class MinecraftAdapter21
@@ -30,7 +46,118 @@ index 372f957e..181cb39c 100644
      private static final MethodType MT_O_ = MethodType.methodType(Object.class);
      private static final MethodType MT_O_O = MethodType.methodType(Object.class, Object.class);
      private static final MethodType MT_O_OO = MethodType.methodType(Object.class, Object.class, Object.class);
-@@ -4358,8 +4358,8 @@ public final class MinecraftAdapter21
+@@ -401,6 +401,12 @@ public final class MinecraftAdapter21
+     private final long[] dirtyDedupKeys = new long[DIRTY_DEDUP_SIZE];
+     private int dirtyDedupCount;
+     private final LinkedHashSet<Long> pendingIngestRetry = new LinkedHashSet<Long>();
++    /**
++     * Sections of chunks that just loaded, never sent yet; guarded by {@link #pendingIngestRetry}. They go before
++     * the ones queued there: the game marks sections near the player dirty over and over while chunks load and their
++     * light settles, and by distance alone those keep the rest of the view waiting.
++     */
++    private final java.util.HashSet<Long> pendingIngestFresh = new java.util.HashSet<Long>();
+     private volatile boolean pendingIngestRetryNonEmpty;
+     private final LinkedHashMap<Long, Long> pendingLightRetry = new LinkedHashMap<Long, Long>();
+     private volatile boolean pendingLightRetryNonEmpty;
+@@ -3561,16 +3567,32 @@ public final class MinecraftAdapter21
+             return;
+         }
+         synchronized (pendingIngestRetry) {
+-            if (pendingIngestRetry.size() < PENDING_INGEST_RETRY_MAX) {
++            // One still waiting to be sent at all will have the change in it when it is.
++            if (pendingIngestRetry.size() < PENDING_INGEST_RETRY_MAX && !pendingIngestFresh.contains(Long.valueOf(key))) {
+                 pendingIngestRetry.add(Long.valueOf(key));
+                 pendingIngestRetryNonEmpty = true;
+             }
+         }
+     }
+ 
++    private void enqueueIngestFresh(int sx, int sy, int sz) {
++        long key = packDirtySectionKey(sx, sy, sz);
++        if (key == DIRTY_DEDUP_EMPTY) {
++            return;
++        }
++        synchronized (pendingIngestRetry) {
++            if (pendingIngestFresh.size() < PENDING_INGEST_RETRY_MAX) {
++                pendingIngestFresh.add(Long.valueOf(key));
++                pendingIngestRetry.remove(Long.valueOf(key));
++                pendingIngestRetryNonEmpty = true;
++            }
++        }
++    }
++
+     private void clearPendingIngestRetry() {
+         synchronized (pendingIngestRetry) {
+             pendingIngestRetry.clear();
++            pendingIngestFresh.clear();
+             pendingIngestRetryNonEmpty = false;
+         }
+     }
+@@ -3580,14 +3602,16 @@ public final class MinecraftAdapter21
+             return;
+         }
+         synchronized (pendingIngestRetry) {
+-            Iterator<Long> it = pendingIngestRetry.iterator();
+-            while (it.hasNext()) {
+-                long k = it.next().longValue();
+-                if (unpackDirtySx(k) == cx && unpackDirtySz(k) == cz) {
+-                    it.remove();
++            for (java.util.Collection<Long> queue : Arrays.<java.util.Collection<Long>>asList(pendingIngestRetry, pendingIngestFresh)) {
++                Iterator<Long> it = queue.iterator();
++                while (it.hasNext()) {
++                    long k = it.next().longValue();
++                    if (unpackDirtySx(k) == cx && unpackDirtySz(k) == cz) {
++                        it.remove();
++                    }
+                 }
+             }
+-            pendingIngestRetryNonEmpty = !pendingIngestRetry.isEmpty();
++            pendingIngestRetryNonEmpty = !pendingIngestRetry.isEmpty() || !pendingIngestFresh.isEmpty();
+         }
+     }
+ 
+@@ -3859,18 +3883,20 @@ public final class MinecraftAdapter21
+         }
+         final long[] batch;
+         final int count;
++        final java.util.Collection<Long> from;
+         synchronized (pendingIngestRetry) {
+-            if (pendingIngestRetry.isEmpty()) {
++            from = pendingIngestFresh.isEmpty() ? pendingIngestRetry : pendingIngestFresh;
++            if (from.isEmpty()) {
+                 pendingIngestRetryNonEmpty = false;
+                 return;
+             }
+-            int take = Math.min(budget, pendingIngestRetry.size());
+-            batch = WorldLoadAccel.selectClosestSectionKeys(pendingIngestRetry, camCx, camCy, camCz, take);
++            int take = Math.min(budget, from.size());
++            batch = WorldLoadAccel.selectClosestSectionKeys(from, camCx, camCy, camCz, take);
+             count = batch.length;
+             for (int k = 0; k < count; k++) {
+-                pendingIngestRetry.remove(Long.valueOf(batch[k]));
++                from.remove(Long.valueOf(batch[k]));
+             }
+-            pendingIngestRetryNonEmpty = !pendingIngestRetry.isEmpty();
++            pendingIngestRetryNonEmpty = !pendingIngestRetry.isEmpty() || !pendingIngestFresh.isEmpty();
+         }
+         int processed = WorldLoadAccel.drainOrderedBudgeted(
+             batch,
+@@ -3890,11 +3916,11 @@ public final class MinecraftAdapter21
+         if (processed < count) {
+             synchronized (pendingIngestRetry) {
+                 for (int i = processed; i < count; i++) {
+-                    if (pendingIngestRetry.size() < PENDING_INGEST_RETRY_MAX) {
+-                        pendingIngestRetry.add(Long.valueOf(batch[i]));
++                    if (from.size() < PENDING_INGEST_RETRY_MAX) {
++                        from.add(Long.valueOf(batch[i]));
+                     }
+                 }
+-                pendingIngestRetryNonEmpty = !pendingIngestRetry.isEmpty();
++                pendingIngestRetryNonEmpty = !pendingIngestRetry.isEmpty() || !pendingIngestFresh.isEmpty();
+             }
+         }
+         } finally {
+@@ -4358,8 +4384,8 @@ public final class MinecraftAdapter21
          if (!clientSide && hnd != null && level != null && hnd.clsClientLevel != null && hnd.clsClientLevel.isInstance(level)) {
              clientSide = true;
          }
@@ -41,7 +168,7 @@ index 372f957e..181cb39c 100644
              return;
          }
          if (hnd != null) {
-@@ -4381,9 +4381,11 @@ public final class MinecraftAdapter21
+@@ -4381,9 +4407,11 @@ public final class MinecraftAdapter21
                      handleInvokeError("ChunkPos.x/z", t);
                  }
              }
@@ -54,7 +181,7 @@ index 372f957e..181cb39c 100644
                      if (level != null && level != this.vesselMmdl2BiomeLevel && runtime.isVesselTerrainDrawActive()
                          && resolveBiomeRegistry21(hnd, level) != null) {
                          this.vesselMmdl2BiomeLevel = level;
-@@ -4413,7 +4415,7 @@ public final class MinecraftAdapter21
+@@ -4413,7 +4441,7 @@ public final class MinecraftAdapter21
                      }
                  }
              } else if (kind == HostAbi.EV_CHUNK_UNLOAD) {
@@ -63,6 +190,30 @@ index 372f957e..181cb39c 100644
                      runtime.onChunkUnload(dim, cx, cz);
                  }
                  if (allowIngest) {
+@@ -4433,10 +4461,13 @@ public final class MinecraftAdapter21
+             untrackVanillaContainersInChunk(dim, cx, cz);
+         }
+         ensureServerRuntimeInit();
++        long bit = kind == HostAbi.EV_CHUNK_LOAD ? HostAbi.HOOK_CHUNK_LOAD : HostAbi.HOOK_CHUNK_UNLOAD;
++        if (kind == HostAbi.EV_CHUNK_UNLOAD && (runtime.activeHooksMask() & bit) == 0L) {
++            return;
++        }
+         if (!pushServerEvent(kind, 0, cx, cz, dim)) {
+             return;
+         }
+-        long bit = kind == HostAbi.EV_CHUNK_LOAD ? HostAbi.HOOK_CHUNK_LOAD : HostAbi.HOOK_CHUNK_UNLOAD;
+         runtime.dispatchIfActive(bit);
+         } finally {
+             if (onRender) {
+@@ -12944,7 +12975,7 @@ public final class MinecraftAdapter21
+                 if (hnd.mSectionHasOnlyAir != null && (boolean) hnd.mSectionHasOnlyAir.invoke(section)) {
+                     continue;
+                 }
+-                enqueueIngestRetry(cx, minSection + i, cz);
++                enqueueIngestFresh(cx, minSection + i, cz);
+             }
+         } catch (Throwable t) {
+             if (t instanceof VirtualMachineError) {
 diff --git a/host/src/main/java/com/marrow/hostcore/MinecraftAdapter26.java b/host/src/main/java/com/marrow/hostcore/MinecraftAdapter26.java
 index b26a48c6..44f93a36 100644
 --- a/host/src/main/java/com/marrow/hostcore/MinecraftAdapter26.java
@@ -451,10 +602,193 @@ index 5d08fe49..14667a16 100644
          }
          si += 1u64
 diff --git a/packages/engine/world_mirror/chunks.blood b/packages/engine/world_mirror/chunks.blood
-index 9499c357..776517ea 100644
+index 9499c357..aad743c8 100644
 --- a/packages/engine/world_mirror/chunks.blood
 +++ b/packages/engine/world_mirror/chunks.blood
-@@ -1031,6 +1031,32 @@ pub fn copy_section(cm: ChunkMirror, dim: i32, sx: i32, sy: i32, sz: i32) -> Opt
+@@ -111,6 +111,9 @@ pub struct SectionKey {
+ pub struct SectionMeta {
+     /// Monotonic non-zero revision counter updated on load and block edits.
+     pub generation: u32
++    /// Revision of the blocks and biomes alone: unlike `generation`, unmoved by light or by loading
++    /// the same section again.
++    pub contents: u32
+     /// Count of voxels with block-state ID `!= 0` (`0..=4,096`).
+     pub non_air_count: u16
+ }
+@@ -195,6 +198,8 @@ pub struct ChunkMirror {
+     priv opaque: Vec<u64>
+     /// Per-slot monotonic revision counter (`len == slot_cap`).
+     priv generation: Vec<u32>
++    /// Per-slot revision of the blocks and biomes alone, `0` when the slot is free (`len == slot_cap`).
++    priv contents: Vec<u32>
+     /// Per-slot non-air voxel count (`len == slot_cap`).
+     priv non_air_count: Vec<u16>
+     /// Free-list stack of recycled `pool_slot` indices (`len == slot_cap`).
+@@ -226,6 +231,7 @@ priv fn chunk_mirror_alloc(initial_cap: u64, max_cap: u64) -> ChunkMirror {
+         biomes: Vec.filled<u32>(initial_cap * SECTION_BIOME_COUNT, 0u32),
+         opaque: Vec.filled<u64>(initial_cap * SECTION_OPAQUE_WORDS, 0u64),
+         generation: Vec.filled<u32>(initial_cap, 0u32),
++        contents: Vec.filled<u32>(initial_cap, 0u32),
+         non_air_count: Vec.filled<u16>(initial_cap, 0u16),
+         free_slots: Vec.filled<u32>(initial_cap, 0u32),
+         free_len: 0u64,
+@@ -352,6 +358,7 @@ priv fn chunk_grow(mut cm: ChunkMirror) -> bool {
+     extend_u32(mut cm.biomes, add * SECTION_BIOME_COUNT, 0u32)
+     extend_u64(mut cm.opaque, add * SECTION_OPAQUE_WORDS, 0u64)
+     extend_u32(mut cm.generation, add, 0u32)
++    extend_u32(mut cm.contents, add, 0u32)
+     extend_u16(mut cm.non_air_count, add, 0u16)
+     extend_u32(mut cm.free_slots, add, 0u32)
+     cm.slot_cap = new_cap
+@@ -451,6 +458,7 @@ priv fn chunk_remove_table_at(mut cm: ChunkMirror, hole: u64) {
+     cm.free_slots[cm.free_len] = freed
+     cm.free_len += 1u64
+     cm.generation[freed.to_u64()] = 0u32
++    cm.contents[freed.to_u64()] = 0u32
+     cm.non_air_count[freed.to_u64()] = 0u16
+ 
+     let cap: u64 = cm.table.len()
+@@ -532,11 +540,13 @@ pub fn load_section(
+     let s_base: u64 = slot_u * SECTION_VOL
+     let o_base: u64 = slot_u * SECTION_OPAQUE_WORDS
+     let non_air: u16 = 0u16
++    let diff: u32 = 0u32
+     let derive_opaque: bool = opaque.len() == 0u64
+ 
+     if states.len() == 0u64 {
+         let i: u64 = 0u64
+         while i < SECTION_VOL {
++            diff = diff | cm.states[s_base + i]
+             cm.states[s_base + i] = 0u32
+             i += 1u64
+         }
+@@ -555,6 +565,7 @@ pub fn load_section(
+             let b: u64 = 0u64
+             while b < 64u64 {
+                 let st: u32 = states[row + b]
++                diff = diff | (cm.states[s_base + row + b] ^ st)
+                 cm.states[s_base + row + b] = st
+                 if st != 0u32 {
+                     word = word | (1u64 << b)
+@@ -569,6 +580,7 @@ pub fn load_section(
+         let i: u64 = 0u64
+         while i < SECTION_VOL {
+             let st: u32 = states[i]
++            diff = diff | (cm.states[s_base + i] ^ st)
+             cm.states[s_base + i] = st
+             if st != 0u32 {
+                 non_air += 1u16
+@@ -618,12 +630,14 @@ pub fn load_section(
+     if biomes.len() == 0u64 {
+         let i: u64 = 0u64
+         while i < SECTION_BIOME_COUNT {
++            diff = diff | cm.biomes[b_base + i]
+             cm.biomes[b_base + i] = 0u32
+             i += 1u64
+         }
+     } else {
+         let i: u64 = 0u64
+         while i < SECTION_BIOME_COUNT {
++            diff = diff | (cm.biomes[b_base + i] ^ biomes[i])
+             cm.biomes[b_base + i] = biomes[i]
+             i += 1u64
+         }
+@@ -631,6 +645,9 @@ pub fn load_section(
+ 
+     cm.next_gen = wm_next_gen(cm.next_gen)
+     cm.generation[slot_u] = cm.next_gen
++    if diff != 0u32 || cm.contents[slot_u] == 0u32 {
++        cm.contents[slot_u] = cm.next_gen
++    }
+     cm.non_air_count[slot_u] = non_air
+     true
+ }
+@@ -680,9 +697,11 @@ pub fn load_section_u16(
+     let slot_u: u64 = slot.to_u64()
+     let s_base: u64 = slot_u * SECTION_VOL
+     let non_air: u16 = 0u16
++    let diff: u32 = 0u32
+     let i: u64 = 0u64
+     while i < SECTION_VOL {
+         let st: u32 = states_u16[i].to_u32()
++        diff = diff | (cm.states[s_base + i] ^ st)
+         cm.states[s_base + i] = st
+         if st != 0u32 {
+             non_air += 1u16
+@@ -710,12 +729,17 @@ pub fn load_section_u16(
+     let b_base: u64 = slot_u * SECTION_BIOME_COUNT
+     let bi: u64 = 0u64
+     while bi < SECTION_BIOME_COUNT {
+-        cm.biomes[b_base + bi] = if biomes.len() == 0u64 { 0u32 } else { biomes[bi] }
++        let biome: u32 = if biomes.len() == 0u64 { 0u32 } else { biomes[bi] }
++        diff = diff | (cm.biomes[b_base + bi] ^ biome)
++        cm.biomes[b_base + bi] = biome
+         bi += 1u64
+     }
+ 
+     cm.next_gen = wm_next_gen(cm.next_gen)
+     cm.generation[slot_u] = cm.next_gen
++    if diff != 0u32 || cm.contents[slot_u] == 0u32 {
++        cm.contents[slot_u] = cm.next_gen
++    }
+     cm.non_air_count[slot_u] = non_air
+     true
+ }
+@@ -728,8 +752,10 @@ pub fn load_section_empty(mut cm: ChunkMirror, dim: i32, sx: i32, sy: i32, sz: i
+     }
+     let slot_u: u64 = slot.to_u64()
+     let s_base: u64 = slot_u * SECTION_VOL
++    let diff: u32 = 0u32
+     let i: u64 = 0u64
+     while i < SECTION_VOL {
++        diff = diff | cm.states[s_base + i]
+         cm.states[s_base + i] = 0u32
+         i += 1u64
+     }
+@@ -746,12 +772,16 @@ pub fn load_section_empty(mut cm: ChunkMirror, dim: i32, sx: i32, sy: i32, sz: i
+     let o_base: u64 = slot_u * SECTION_OPAQUE_WORDS
+     let wi: u64 = 0u64
+     while wi < SECTION_OPAQUE_WORDS {
++        diff = diff | cm.biomes[b_base + wi]
+         cm.biomes[b_base + wi] = 0u32
+         cm.opaque[o_base + wi] = 0u64
+         wi += 1u64
+     }
+     cm.next_gen = wm_next_gen(cm.next_gen)
+     cm.generation[slot_u] = cm.next_gen
++    if diff != 0u32 || cm.contents[slot_u] == 0u32 {
++        cm.contents[slot_u] = cm.next_gen
++    }
+     cm.non_air_count[slot_u] = 0u16
+     true
+ }
+@@ -796,6 +826,7 @@ pub fn clear_all_chunks(mut cm: ChunkMirror) {
+     let s: u64 = 0u64
+     while s < cm.allocated {
+         cm.generation[s] = 0u32
++        cm.contents[s] = 0u32
+         cm.non_air_count[s] = 0u16
+         s += 1u64
+     }
+@@ -826,6 +857,7 @@ pub fn get_section_meta(cm: ChunkMirror, dim: i32, sx: i32, sy: i32, sz: i32) ->
+     let u: u64 = slot.to_u64()
+     .Some(SectionMeta {
+         generation: cm.generation[u],
++        contents: cm.contents[u],
+         non_air_count: cm.non_air_count[u],
+     })
+ }
+@@ -884,6 +916,9 @@ pub fn set_block_with_opacity(
+     }
+     cm.next_gen = wm_next_gen(cm.next_gen)
+     cm.generation[slot_u] = cm.next_gen
++    if prev != state_id {
++        cm.contents[slot_u] = cm.next_gen
++    }
+     true
+ }
+ 
+@@ -1031,6 +1066,32 @@ pub fn copy_section(cm: ChunkMirror, dim: i32, sx: i32, sy: i32, sz: i32) -> Opt
      .Some(move out)
  }
  
@@ -468,7 +802,7 @@ index 9499c357..776517ea 100644
 +    let u: u64 = slot.to_u64()
 +    let blocks: u16 = cm.non_air_count[u]
 +    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 + 256u64 + 2048u64 + (if blocks == 0u16 { 0u64 } else { 16384u64 }))
-+    out.push_u32_le(cm.generation[u])
++    out.push_u32_le(cm.contents[u])
 +    out.push_u32_le(blocks.to_u32())
 +    for i in 0u64..SECTION_BIOME_COUNT {
 +        out.push_u32_le(cm.biomes[u * SECTION_BIOME_COUNT + i])
@@ -487,6 +821,56 @@ index 9499c357..776517ea 100644
  /// Returns `true` when no opaque voxel lies strictly above `(dim, x, y, z)` up to `max_y` inclusive.
  ///
  /// Steps one 16-block section at a time, skipping unloaded sections and empty
+diff --git a/packages/engine/world_mirror/tests.blood b/packages/engine/world_mirror/tests.blood
+index bce176ad..993a19d5 100644
+--- a/packages/engine/world_mirror/tests.blood
++++ b/packages/engine/world_mirror/tests.blood
+@@ -2001,4 +2001,43 @@ test "chunk mirror read-only section slot iteration tracks unloads growth and cl
+         assert seen_g[c] == want
+         c += 1u64
+     }
+-}
+\ No newline at end of file
++}
++
++test "chunk contents revision ignores light and repeated loads" {
++    let cm: ChunkMirror = ChunkMirror.new()
++    let states: Vec<u32> = Vec.filled<u32>(SECTION_VOL, 7u32)
++    let dark: Vec<u8> = Vec.filled<u8>(SECTION_LIGHT_BYTES, 0u8)
++    let lit: Vec<u8> = Vec.filled<u8>(SECTION_LIGHT_BYTES, 0xFFu8)
++    let biomes: Vec<u32> = Vec.filled<u32>(SECTION_BIOME_COUNT, 3u32)
++    let revisions: Vec<u32> = Vec.new<u32>()
++    let contents: Vec<u32> = Vec.new<u32>()
++    for step in 0u32..6u32 {
++        if step == 3u32 {
++            biomes[63u64] = 4u32
++        }
++        if step == 4u32 {
++            states[4095u64] = 0u32
++        }
++        let light: [u8] = if step >= 2u32 { lit.view_of() } else { dark.view_of() }
++        if step == 5u32 {
++            assert load_section_empty(mut cm, DIM_OVERWORLD, 1i32, 2i32, 3i32, 15u8)
++        } else {
++            assert load_section(mut cm, DIM_OVERWORLD, 1i32, 2i32, 3i32, states.view_of(), light, light, biomes.view_of(), Vec.new<u64>().view_of())
++        }
++        let .Some(m) = get_section_meta(cm, DIM_OVERWORLD, 1i32, 2i32, 3i32) else {
++            assert false
++            return
++        }
++        revisions.push(m.generation)
++        contents.push(m.contents)
++    }
++    for i in 1u64..6u64 {
++        assert revisions[i] != revisions[i - 1u64]
++    }
++    assert contents[0u64] != 0u32
++    assert contents[1u64] == contents[0u64]
++    assert contents[2u64] == contents[0u64]
++    assert contents[3u64] != contents[2u64]
++    assert contents[4u64] != contents[3u64]
++    assert contents[5u64] != contents[4u64]
++}
 diff --git a/packages/runtime/gl_live.blood b/packages/runtime/gl_live.blood
 index e20d4955..d6e2ec67 100644
 --- a/packages/runtime/gl_live.blood
@@ -502,8 +886,78 @@ index e20d4955..d6e2ec67 100644
      fn copy_fbo_to_tex2d_array_layer(
          src_fbo: u32,
          sx: i32,
+diff --git a/packages/runtime/lib.blood b/packages/runtime/lib.blood
+index 29c5ba2a..94fae9b8 100644
+--- a/packages/runtime/lib.blood
++++ b/packages/runtime/lib.blood
+@@ -207,8 +207,9 @@ priv fn rt_set_bridge_terrain_host_pass_active(bh: u64, active: bool) needs { Rt
+     std.hot.box_put<HostBridge>(bh, move b)
+ }
+ 
+-/// Maximum number of `ChunkIngestRecord`s drained from `HF_MAIN_CHUNK_BUF_ADDR` per hook tick.
+-pub const CHUNK_INGEST_MAX_BATCH: u32 = 16u32
++/// Maximum number of `ChunkIngestRecord`s drained from `HF_MAIN_CHUNK_BUF_ADDR` per hook tick. More than
++/// the host sends in a frame (32), or sections queue up in the ring while a world loads.
++pub const CHUNK_INGEST_MAX_BATCH: u32 = 64u32
+ /// Maximum `ChunkIngestRecord`s drained per hook when the terrain draw hook is active.
+ priv const RT_TERRAIN_INGEST_MAX_BATCH: u32 = 256u32
+ /// Slots reserved in `pending_terrain_ops` for unload records before pausing ring drains.
+@@ -548,6 +549,15 @@ priv fn ing_ring_read_next_record(
+     0u64
+ }
+ 
++/// Whether `rec` is a section of nothing but air that `cm` doesn't hold. `get_block` answers air there
++/// anyway, and storing it would take the slots of sections with blocks in: most of a chunk is sky.
++priv fn ing_is_new_air(cm: world_mirror.ChunkMirror, rec: [u8]) -> bool {
++    rec.len() >= ING_HDR_BYTES + 8u64
++        && rec[4u64] == ING_OP_UNIFORM
++        && wire.get_u16_le(rec, ING_HDR_BYTES) == 0u16
++        && !world_mirror.is_section_loaded(cm, wire.get_i32_le(rec, 8u64), wire.get_i32_le(rec, 12u64), wire.get_i32_le(rec, 16u64), wire.get_i32_le(rec, 20u64))
++}
++
+ priv fn drain_chunk_ingest_ring_inner(
+     mut cm: world_mirror.ChunkMirror,
+     ring_addr: u64,
+@@ -573,7 +583,9 @@ priv fn drain_chunk_ingest_ring_inner(
+         if rec_len == 0u64 {
+             break
+         }
+-        if !ing_apply_record(
++        // The terrain renderer needs the light in the air.
++        let skip: bool = !forward_terrain && ing_is_new_air(cm, rec_buf[0u64..rec_len])
++        if !skip && !ing_apply_record(
+             mut cm,
+             rec_buf[0u64..rec_len],
+             mut states.view_of_mut(),
+@@ -6874,6 +6886,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
+     core.key_mods = 0u8
+     core.typed_chars.clear()
+     core.scroll_y = 0.0f32
++    core.scroll_due_y = 0.0f32
+     core.client_tick = 0u64
+     core.bot_driving = false
+     core.bot_hotbar_key = 0u32
+@@ -7290,6 +7303,7 @@ priv fn rt_dispatch_inner(frame_addr: u64, hook_bit: u64) -> u32 needs {
+     let fb_ring_ns: u64 = 0u64
+     let fb_rebuild_ns: u64 = 0u64
+     if hook_bit == wire.HOOK_FRAME_BEGIN {
++        core.scroll_due_y = core.scroll_y
+         rt_slow_frame_on_begin(mut core, t_start, wire.get_u64_le(core.frame.bytes, wire.HF_FRAME_INDEX))
+     }
+     let terrain_hook_on: bool = (core.active_hooks_mask & wire.HOOK_VESSEL_TERRAIN_DRAW) != 0u64
+@@ -8586,7 +8600,9 @@ priv fn rt_dispatch_inner(frame_addr: u64, hook_bit: u64) -> u32 needs {
+         }
+         core.keys_tapped_frame = [0u64; 8]
+         core.typed_chars.clear()
+-        core.scroll_y = 0.0f32
++        // The game polls the mouse after the HUD is drawn: what came since the frame began is for the next one.
++        core.scroll_y = core.scroll_y - core.scroll_due_y
++        core.scroll_due_y = 0.0f32
+     }
+ 
+     if core.agent.quit_requested {
 diff --git a/packages/runtime/loader.blood b/packages/runtime/loader.blood
-index e2c387d5..07fc3aaf 100644
+index e2c387d5..32700e0b 100644
 --- a/packages/runtime/loader.blood
 +++ b/packages/runtime/loader.blood
 @@ -1745,6 +1745,9 @@ pub fn required_cap_for_op(svc_id: u32, op: u32) -> u64 {
@@ -566,7 +1020,7 @@ index e2c387d5..07fc3aaf 100644
 +        let sy: i32 = first_sy
 +        for i in 0u64..count {
 +            if world_mirror.get_section_meta(b.world_mirror.chunks, dim, cx, sy, cz) is .Some(m) {
-+                wire.put_u32_le(mut buf, i * 4u64, m.generation)
++                wire.put_u32_le(mut buf, i * 4u64, m.contents)
 +            }
 +            sy = sy.wrapping_add(1i32)
 +        }
@@ -601,6 +1055,142 @@ index e2c387d5..07fc3aaf 100644
          || op == marrow.OP_UI_NINE_SLICE
          || op == marrow.OP_UI_TILED_SPRITE
          || op == marrow.OP_UI_PUSH_CLIP
+diff --git a/packages/runtime/loader_tests.blood b/packages/runtime/loader_tests.blood
+index 24f09a3c..0e4303d6 100644
+--- a/packages/runtime/loader_tests.blood
++++ b/packages/runtime/loader_tests.blood
+@@ -750,12 +750,12 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
+             assert mrt_svc_dispatch(svc, 0u64, slot, cross_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
+             svc += 1u32
+         }
+-        assert total_ops == 136u32
++        assert total_ops == 141u32
+ 
+-        // Contiguous OP_WR_PLAYER_SELECTED_SLOT (0x070F) and bounds check at 0x0710.
++        // Contiguous OP_WR_PLAYER_SELECTED_SLOT (0x070F) and bounds check past OP_WR_READ_SECTION (0x0711).
+         let wr_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_WORLD_READ)
+         assert required_cap_for_op(abi_vtable.SVC_WORLD_READ, marrow.OP_WR_PLAYER_SELECTED_SLOT) == wr_bit
+-        assert required_cap_for_op(abi_vtable.SVC_WORLD_READ, 0x0710u32) == 0u64
++        assert required_cap_for_op(abi_vtable.SVC_WORLD_READ, 0x0712u32) == 0u64
+ 
+         // Contiguous OP_WW_CHUNK_FORCE (0x0814), OP_WW_COMPONENT_INTERN (0x0815), and OP_WW_SET_DAMAGE_OUT (0x0816).
+         let ww_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_WORLD_WRITE)
+diff --git a/packages/runtime/state.blood b/packages/runtime/state.blood
+index 6ef634be..95ee220e 100644
+--- a/packages/runtime/state.blood
++++ b/packages/runtime/state.blood
+@@ -628,6 +628,8 @@ pub struct RuntimeCore {
+     pub typed_chars: Vec<u32>
+     /// Accumulated vertical scroll delta for the current frame.
+     pub scroll_y: f32
++    /// How much of `scroll_y` was there when the frame began. The rest came after the HUD was drawn, and is the next frame's.
++    pub scroll_due_y: f32
+     /// Pending pack index set via `marrow_set_config("pack", ...)` before init (`-1` none).
+     pub init_pack: i32
+     /// Pending knobs set via `marrow_set_config("knob.<name>", ...)` before init.
+@@ -1433,6 +1435,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
+         key_mods: 0u8,
+         typed_chars: Vec.new<u32>(),
+         scroll_y: 0.0f32,
++        scroll_due_y: 0.0f32,
+         init_pack: -1i32,
+         init_knobs: Vec.new<(str, f32)>(),
+         last_error: "",
+diff --git a/packages/runtime/tests.blood b/packages/runtime/tests.blood
+index c665a2a8..6824c026 100644
+--- a/packages/runtime/tests.blood
++++ b/packages/runtime/tests.blood
+@@ -5093,14 +5093,14 @@ test "chunk_ingest_ring_drains_all_modes_wraps_and_bounds_batch" {
+             assert drain_chunk_ingest_ring(mut cm, ring_addr, CHUNK_INGEST_MAX_BATCH) == 1u32
+             assert world_mirror.get_block(cm, 0i32, 144i32, 16i32, 144i32) == 77u32
+ 
+-            // 7. Bounded batch (20 pushed -> 16 drained, then 4).
++            // 7. Bounded batch (4 more pushed than a batch: a batch drained, then 4).
+             let bi2: i32 = 0i32
+-            while bi2 < 20i32 {
++            while bi2 < CHUNK_INGEST_MAX_BATCH.to_i32() + 4i32 {
+                 let rec: Vec<u8> = test_build_uniform_ingest_rec(0i32, bi2 + 10i32, 0i32, 0i32, (bi2 + 1i32).to_u16(), 0u8, 0u8)
+                 assert test_push_ingest_rec(ring_addr, rec.view_of())
+                 bi2 += 1i32
+             }
+-            assert drain_chunk_ingest_ring(mut cm, ring_addr, CHUNK_INGEST_MAX_BATCH) == 16u32
++            assert drain_chunk_ingest_ring(mut cm, ring_addr, CHUNK_INGEST_MAX_BATCH) == CHUNK_INGEST_MAX_BATCH
+             assert drain_chunk_ingest_ring(mut cm, ring_addr, CHUNK_INGEST_MAX_BATCH) == 4u32
+             assert drain_chunk_ingest_ring(mut cm, ring_addr, CHUNK_INGEST_MAX_BATCH) == 0u32
+ 
+@@ -5264,6 +5264,17 @@ test "w5_rt_glue_dual_rings_live_world_carried_and_save_hooks" {
+             assert c0.scroll_y > 1.49f32 && c0.scroll_y < 1.51f32
+             assert c0.pending_server_events.len() == 1u64
+             assert c0.pending_server_events[0u64].kind == wire.EV_BLOCK_BREAK
++            std.hot.box_put<RuntimeCore>(ch, move c0)
++
++            // The game polls the wheel after the HUD: the end of that frame leaves it for the next, which clears it.
++            for left in [1.5f32, 0.0f32] {
++                let _e: u32 = rt_dispatch(f_addr, wire.HOOK_FRAME_END)
++                let c_s: RuntimeCore = std.hot.box_take<RuntimeCore>(ch)
++                assert c_s.scroll_y == left
++                std.hot.box_put<RuntimeCore>(ch, move c_s)
++                let _b: u32 = rt_dispatch(f_addr, wire.HOOK_FRAME_BEGIN)
++            }
++            c0 = std.hot.box_take<RuntimeCore>(ch)
+             // 2. drain_agent_actions routes chat -> client_cmd, exec -> server_cmd, and emits diag on drop.
+             c0.agent.pending_cmds.push("hello-client")
+             c0.agent.pending_cmds.push("/say hello-server")
+@@ -15079,7 +15090,7 @@ test "world_load_discards_chunk_ingest_ring_tail" {
+             discard_chunk_ingest_ring(ring_addr)
+             assert raw_read_u64(ring_addr + wire.RING_OFF_TAIL) == 36u64
+ 
+-            // 2. Push 17 world-A records in dim 0, drain one 16-record batch, then load world B (same dim 0).
++            // 2. Push one world-A record more than a batch in dim 0, drain the batch, then load world B (same dim 0).
+             raw_write_u64(ring_addr + wire.RING_OFF_CAP, cap)
+             raw_write_u64(ring_addr + wire.RING_OFF_HEAD, 0u64)
+             raw_write_u64(ring_addr + wire.RING_OFF_TAIL, 0u64)
+@@ -15095,8 +15106,9 @@ test "world_load_discards_chunk_ingest_ring_tail" {
+             defer rt_shutdown()
+             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+ 
++            let batch: i32 = CHUNK_INGEST_MAX_BATCH.to_i32()
+             let i: i32 = 0i32
+-            while i < 17i32 {
++            while i < batch + 1i32 {
+                 let rec: Vec<u8> = test_build_uniform_ingest_rec(0i32, i, 0i32, 0i32, (100i32 + i).to_u16(), 15u8, 0u8)
+                 assert test_push_ingest_rec(ring_addr, rec.view_of())
+                 i += 1i32
+@@ -15105,8 +15117,8 @@ test "world_load_discards_chunk_ingest_ring_tail" {
+             assert rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK) == 0u32
+             let c0: RuntimeCore = std.hot.box_take<RuntimeCore>(ch)
+             assert world_mirror.get_block(c0.world_mirror.chunks, 0i32, 0i32, 0i32, 0i32) == 100u32
+-            assert world_mirror.get_block(c0.world_mirror.chunks, 0i32, 15i32 * 16i32, 0i32, 0i32) == 115u32
+-            assert !world_mirror.is_section_loaded(c0.world_mirror.chunks, 0i32, 16i32, 0i32, 0i32)
++            assert world_mirror.get_block(c0.world_mirror.chunks, 0i32, (batch - 1i32) * 16i32, 0i32, 0i32) == 99u32 + CHUNK_INGEST_MAX_BATCH
++            assert !world_mirror.is_section_loaded(c0.world_mirror.chunks, 0i32, batch, 0i32, 0i32)
+             std.hot.box_put<RuntimeCore>(ch, move c0)
+             let head_a: u64 = raw_read_u64(ring_addr + wire.RING_OFF_HEAD)
+             assert raw_read_u64(ring_addr + wire.RING_OFF_TAIL) < head_a
+@@ -15124,17 +15136,17 @@ test "world_load_discards_chunk_ingest_ring_tail" {
+             assert rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK) == 0u32
+             let c1: RuntimeCore = std.hot.box_take<RuntimeCore>(ch)
+             assert !world_mirror.is_section_loaded(c1.world_mirror.chunks, 0i32, 0i32, 0i32, 0i32)
+-            assert !world_mirror.is_section_loaded(c1.world_mirror.chunks, 0i32, 15i32, 0i32, 0i32)
+-            assert world_mirror.is_section_loaded(c1.world_mirror.chunks, 0i32, 16i32, 0i32, 0i32)
+-            assert world_mirror.get_block(c1.world_mirror.chunks, 0i32, 16i32 * 16i32, 0i32, 0i32) == 116u32
++            assert !world_mirror.is_section_loaded(c1.world_mirror.chunks, 0i32, batch - 1i32, 0i32, 0i32)
++            assert world_mirror.is_section_loaded(c1.world_mirror.chunks, 0i32, batch, 0i32, 0i32)
++            assert world_mirror.get_block(c1.world_mirror.chunks, 0i32, batch * 16i32, 0i32, 0i32) == 100u32 + CHUNK_INGEST_MAX_BATCH
+             std.hot.box_put<RuntimeCore>(ch, move c1)
+ 
+-            // Fresh world-B record 18 still ingests cleanly on the next tick.
+-            let rec_b: Vec<u8> = test_build_uniform_ingest_rec(0i32, 17i32, 0i32, 0i32, 218u16, 12u8, 3u8)
++            // A fresh world-B record still ingests cleanly on the next tick.
++            let rec_b: Vec<u8> = test_build_uniform_ingest_rec(0i32, batch + 1i32, 0i32, 0i32, 218u16, 12u8, 3u8)
+             assert test_push_ingest_rec(ring_addr, rec_b.view_of())
+             assert rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK) == 0u32
+             let c2: RuntimeCore = std.hot.box_take<RuntimeCore>(ch)
+-            assert world_mirror.get_block(c2.world_mirror.chunks, 0i32, 17i32 * 16i32, 0i32, 0i32) == 218u32
++            assert world_mirror.get_block(c2.world_mirror.chunks, 0i32, (batch + 1i32) * 16i32, 0i32, 0i32) == 218u32
+             std.hot.box_put<RuntimeCore>(ch, move c2)
+             assert raw_read_u64(ring_addr + wire.RING_OFF_TAIL) == raw_read_u64(ring_addr + wire.RING_OFF_HEAD)
+ 
 diff --git a/packages/runtime/worker.blood b/packages/runtime/worker.blood
 index e2170123..0571ea28 100644
 --- a/packages/runtime/worker.blood
@@ -721,8 +1311,35 @@ index 515e2c82..ada916c1 100644
  }
  
  // ---------------------------------------------------------------------------
+diff --git a/packages/sdk/bmod_layers_tests.blood b/packages/sdk/bmod_layers_tests.blood
+index a7bb8d85..b09b3979 100644
+--- a/packages/sdk/bmod_layers_tests.blood
++++ b/packages/sdk/bmod_layers_tests.blood
+@@ -2678,8 +2678,8 @@ test "combat_event_info_bmod_layer_zero_alloc_and_sim_host_parity" {
+     assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_COMBAT_INFO)
+     assert op_is_valid(abi_vtable.SVC_CORE, 0x0013u32)
+     assert op_is_valid(abi_vtable.SVC_CORE, 0x0014u32)
+-    assert op_is_valid(abi_vtable.SVC_CORE, 0x0015u32)
+-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0017u32)
+     assert !op_is_valid(abi_vtable.SVC_WORLD_WRITE, OP_CORE_COMBAT_INFO)
+     assert bmod_zero_alloc_combat_info_probe()
+ 
+@@ -3261,9 +3261,9 @@ test "world_read_player_selected_slot_wire_bmod_clamp_and_zero_alloc" {
+     assert PLAYER_MAX_HOTBAR_SLOT == 8u32
+     assert OP_WR_PLAYER_SELECTED_SLOT == 0x070Fu32
+     assert PLAYER_SELECTED_SLOT_REQ_WIRE_BYTES == 8u64
+-    assert op_count_for_service(abi_vtable.SVC_WORLD_READ) == 15u32
++    assert op_count_for_service(abi_vtable.SVC_WORLD_READ) == 17u32
+     assert op_is_valid(abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_SELECTED_SLOT)
+-    assert !op_is_valid(abi_vtable.SVC_WORLD_READ, 0x0710u32)
++    assert !op_is_valid(abi_vtable.SVC_WORLD_READ, 0x0712u32)
+     assert !op_is_valid(abi_vtable.SVC_WORLD_WRITE, OP_WR_PLAYER_SELECTED_SLOT)
+     assert bmod_zero_alloc_player_selected_slot_probe()
+ 
 diff --git a/packages/sdk/services_v2.blood b/packages/sdk/services_v2.blood
-index e39c9143..00668457 100644
+index e39c9143..62158409 100644
 --- a/packages/sdk/services_v2.blood
 +++ b/packages/sdk/services_v2.blood
 @@ -431,6 +431,12 @@ pub shareable service Core {
@@ -770,13 +1387,14 @@ index e39c9143..00668457 100644
  /// Service `7` (`abi_vtable.SVC_WORLD_READ`): read-only dimension-aware world queries,
  /// raycasts, lighting, entity bounds, player lists, and inventory slot reads.
  pub shareable service WorldRead {
-@@ -681,6 +698,16 @@ pub shareable service WorldRead {
+@@ -681,6 +698,17 @@ pub shareable service WorldRead {
      fn player_selected_slot(_player_id: u64) -> u32 {
          0u32
      }
 +    /// Writes the revision of each section of chunk `(cx, cz)` in `dim` from section Y `first_sy` up
 +    /// into `out` (`0` where none is loaded) and returns how many are loaded. A section's revision
-+    /// changes whenever its blocks or light do, so a cache can tell what to read again in one call.
++    /// changes whenever its blocks or biomes do, and not for light, so a cache can tell what to read
++    /// again in one call.
 +    fn column_generations(_dim: i32, _cx: i32, _cz: i32, _first_sy: i32, mut _out: [u32]) -> u32 { 0u32 }
 +    /// Copies section `(sx, sy, sz)` in `dim` into `out` (at least `SECTION_WIRE_BYTES`): `u32`
 +    /// revision, `u32` count of blocks that aren't air, `64` `u32` biome IDs, `2048` bytes of packed
@@ -787,7 +1405,7 @@ index e39c9143..00668457 100644
  }
  
  /// Maximum valid player hotbar slot index (`8`, for slots `0..=8`).
-@@ -730,7 +757,8 @@ pub shareable service WorldWrite {
+@@ -730,7 +758,8 @@ pub shareable service WorldWrite {
      ) -> TransferResult
      /// Marks chunk section `(sx, sy, sz)` in `dim` dirty for mesh rebuild.
      fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32)
@@ -797,6 +1415,91 @@ index e39c9143..00668457 100644
      fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool
      /// Registers or updates a `PortBus` endpoint at `(dim, x, y, z, face, domain)` with `access`
      /// (`PORT_ACCESS_*`) and `capacity` (`>= 0`). Returns `true` when accepted.
+diff --git a/packages/sdk/v2_tests.blood b/packages/sdk/v2_tests.blood
+index 03c371fd..ec0698ba 100644
+--- a/packages/sdk/v2_tests.blood
++++ b/packages/sdk/v2_tests.blood
+@@ -779,7 +779,7 @@ test "sdk_v2_item_view_toggle_surface_flag_mod_info_and_scroll_codecs" {
+     assert (border_only_style.flags & SURF_FLAG_BORDER_ONLY) != 0u8
+ 
+     // New UiV2 opcodes and request codecs.
+-    assert op_count_for_service(abi_vtable.SVC_UI) == 33u32
++    assert op_count_for_service(abi_vtable.SVC_UI) == 35u32
+     assert OP_UI_SCROLL_OFFSET == 0x051Eu32
+     assert OP_UI_SET_SCROLL_OFFSET == 0x051Fu32
+     assert OP_UI_CAPTURE_MOUSE == 0x0520u32
+@@ -963,10 +963,10 @@ priv fn spb_steady_state_ops(mut bus: SimPortBus, src: PortEndpointKey, dst: Por
+ }
+ 
+ test "sdk_v2_op_counts_and_cfg_pos_dim_port_bus_effects" {
+-    assert op_count_for_service(abi_vtable.SVC_CORE) == 21u32
++    assert op_count_for_service(abi_vtable.SVC_CORE) == 22u32
+     assert op_count_for_service(abi_vtable.SVC_INPUT) == 8u32
+     assert op_count_for_service(abi_vtable.SVC_GPU) == 16u32
+-    assert op_count_for_service(abi_vtable.SVC_WORLD_READ) == 15u32
++    assert op_count_for_service(abi_vtable.SVC_WORLD_READ) == 17u32
+     assert op_count_for_service(abi_vtable.SVC_WORLD_WRITE) == 22u32
+     assert op_count_for_service(abi_vtable.SVC_DATA) == 5u32
+     let total_ops: u32 = 0u32
+@@ -975,7 +975,7 @@ test "sdk_v2_op_counts_and_cfg_pos_dim_port_bus_effects" {
+         total_ops += op_count_for_service(svc)
+         svc += 1u32
+     }
+-    assert total_ops == 136u32
++    assert total_ops == 141u32
+     assert OP_CORE_CFG_GET_STR == 0x0009u32
+     assert OP_CORE_STATE_HANDLE_GET == 0x000Au32
+     assert OP_CORE_STATE_HANDLE_SET == 0x000Bu32
+@@ -1007,7 +1007,7 @@ test "sdk_v2_op_counts_and_cfg_pos_dim_port_bus_effects" {
+     assert OP_WR_PLAYER_DIM == 0x070Du32
+     assert OP_WR_PORT_QUERY_NEIGHBOR == 0x070Eu32
+     assert OP_WR_PLAYER_SELECTED_SLOT == 0x070Fu32
+-    assert !op_is_valid(abi_vtable.SVC_WORLD_READ, 0x0710u32)
++    assert !op_is_valid(abi_vtable.SVC_WORLD_READ, 0x0712u32)
+     assert OP_WW_PORT_REGISTER == 0x080Cu32
+     assert OP_WW_PORT_UNREGISTER == 0x080Du32
+     assert OP_WW_PORT_INSERT == 0x080Eu32
+@@ -1589,8 +1589,8 @@ test "v38_sim_host_command_text_cancel_event_and_damage_out" {
+     assert op_is_valid(abi_vtable.SVC_CORE, 0x0012u32)
+     assert op_is_valid(abi_vtable.SVC_CORE, 0x0013u32)
+     assert op_is_valid(abi_vtable.SVC_CORE, 0x0014u32)
+-    assert op_is_valid(abi_vtable.SVC_CORE, 0x0015u32)
+-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0017u32)
+     assert op_is_valid(abi_vtable.SVC_WORLD_WRITE, 0x0814u32)
+     assert op_is_valid(abi_vtable.SVC_WORLD_WRITE, 0x0815u32)
+     assert op_is_valid(abi_vtable.SVC_WORLD_WRITE, 0x0816u32)
+@@ -1945,13 +1945,13 @@ test "sdk_v2_focus_clipboard_chat_and_key_edges" {
+     assert OP_UI_SET_FOCUS == 0x0521u32
+     assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_SET_CLIPBOARD)
+     assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_SEND_CHAT)
+-    assert op_is_valid(abi_vtable.SVC_CORE, 0x0015u32)
+-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0017u32)
+     assert op_is_valid(abi_vtable.SVC_INPUT, OP_INPUT_KEY_JUST_PRESSED)
+     assert op_is_valid(abi_vtable.SVC_INPUT, OP_INPUT_KEY_JUST_RELEASED)
+     assert !op_is_valid(abi_vtable.SVC_INPUT, 0x0109u32)
+     assert op_is_valid(abi_vtable.SVC_UI, OP_UI_SET_FOCUS)
+-    assert !op_is_valid(abi_vtable.SVC_UI, 0x0522u32)
++    assert !op_is_valid(abi_vtable.SVC_UI, 0x0524u32)
+ 
+     let s = sim_new()
+     defer sim_close(move s)
+@@ -2122,10 +2122,10 @@ test "sdk_v2_suppress_vanilla_drops_and_component_intern" {
+     assert COMPONENT_INTERN_MAX_PENDING_BYTES == 16u64 * 1024u64 * 1024u64
+     assert OP_CORE_SUPPRESS_VANILLA_DROPS == 0x0015u32
+     assert OP_WW_COMPONENT_INTERN == 0x0815u32
+-    assert op_count_for_service(abi_vtable.SVC_CORE) == 21u32
++    assert op_count_for_service(abi_vtable.SVC_CORE) == 22u32
+     assert op_count_for_service(abi_vtable.SVC_WORLD_WRITE) == 22u32
+     assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_SUPPRESS_VANILLA_DROPS)
+-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0016u32)
++    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0017u32)
+     assert op_is_valid(abi_vtable.SVC_WORLD_WRITE, OP_WW_COMPONENT_INTERN)
+     assert op_is_valid(abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_DAMAGE_OUT)
+     assert !op_is_valid(abi_vtable.SVC_WORLD_WRITE, 0x0817u32)
 diff --git a/packages/sdk/vtable_proxy.blood b/packages/sdk/vtable_proxy.blood
 index a8516cc1..b0663f24 100644
 --- a/packages/sdk/vtable_proxy.blood

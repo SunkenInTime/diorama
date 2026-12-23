@@ -58,6 +58,10 @@ linear struct Map {
     baked: u64
     bake_ns: u64
     joined_ns: u64
+    /// When every chunk so far was in and every tile drawn. 0 until then, and again once a new chunk comes.
+    whole_ns: u64
+    /// When the latest new chunk came.
+    placed_ns: u64
     /// When the last bake came back, and how many had when that was last logged.
     last_ns: u64
     logged: u64
@@ -83,7 +87,7 @@ fn new_map(move world: Option<World>) -> Map {
         seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), sums: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64(), 0u32)
         changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
         broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
-        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64
+        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, whole_ns: 0u64, placed_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64
     }
 }
 
@@ -97,7 +101,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
+    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -334,6 +338,8 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
                 let c: i32 = w.scene.chunk(cx, cz)
                 if c < 0i32 {
                     c = w.scene.put_chunk(cx, cz)
+                    m.whole_ns = 0u64
+                    m.placed_ns = now
                     for s in 0u64..24u64 {
                         m.seen[base + s] = 0u32
                     }
@@ -422,7 +428,10 @@ fn send_out(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core } {
             }
         }
         if best == m.tiles.len() {
-            if m.running == 0u32 && m.logged != m.baked && now - m.last_ns > 2000000000u64 {
+            if m.running == 0u32 && m.whole_ns == 0u64 && !any_stale(m) {
+                m.whole_ns = now
+            }
+            if m.running == 0u32 && m.whole_ns != 0u64 && m.logged != m.baked && now - m.last_ns > 2000000000u64 {
                 m.logged = m.baked
                 let chunks: u64 = 0u64
                 for k in 0u64..diorama.bake.CHUNKS.to_u64() {
@@ -430,7 +439,7 @@ fn send_out(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core } {
                         chunks += 1u64
                     }
                 }
-                marrow.Core.log(.Info, "Diorama: map complete ${(m.last_ns - m.joined_ns) / 1000000u64} ms after joining: $chunks chunks, ${m.tiles.len()} tiles, ${m.baked} bakes of ${m.bake_ns / m.baked / 1000u64} us; ${m.cost_ns / m.frames / 1000u64} us a frame over ${m.frames}, worst ${m.worst_ns / 1000u64} us")
+                marrow.Core.log(.Info, "Diorama: map complete ${(m.whole_ns - m.joined_ns) / 1000000u64} ms after joining, ${(m.whole_ns - m.placed_ns) / 1000000u64} ms after the last chunk: $chunks chunks, ${m.tiles.len()} tiles, ${m.baked} bakes of ${m.bake_ns / m.baked / 1000u64} us; ${m.cost_ns / m.frames / 1000u64} us a frame over ${m.frames}, worst ${m.worst_ns / 1000u64} us")
                 m.frames = 0u64
                 m.cost_ns = 0u64
                 m.worst_ns = 0u64
@@ -463,6 +472,15 @@ fn send_out(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core } {
         m.tiles[best].stale = false
         m.tiles[best].baking = true
     }
+}
+
+fn any_stale(m: Map) -> bool {
+    for i in 0u64..m.tiles.len() {
+        if m.tiles[i].stale {
+            return true
+        }
+    }
+    false
 }
 
 fn drop_job(move j: Job) {
