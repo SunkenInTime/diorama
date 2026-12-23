@@ -32,6 +32,8 @@ linear struct Map {
     dim: i32
     /// Per section of each chunk place, the host's revision this map has; the place's chunk is the scene's.
     seen: Vec<u32>
+    /// Per chunk place, the host's revisions added up at the last look, to tell when a chunk has stopped arriving.
+    sums: Vec<u32>
     /// Chunk places to read again, oldest first, and whether each is in there.
     changed: std.VecDeque<i32>
     queued: Vec<bool>
@@ -73,7 +75,7 @@ fn new_map(move world: Option<World>) -> Map {
         world: move shared
         done: std.sync.Shared.new_mutex<Vec<Baked>>([])
         running: 0u32, kits: [], tiles: [], index: Map2 { by_key: std.Map.new() }, atlas: Atlas.new(), dim: 0i32
-        seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32)
+        seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), sums: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64(), 0u32)
         changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
         broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
         arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, last_ns: 0u64, logged: 0u64
@@ -90,7 +92,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, last_ns: _, logged: _ } = move m
+    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, last_ns: _, logged: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -244,6 +246,15 @@ fn look_over(mut m: Map, pos: marrow.Vec3d) needs { marrow.WorldRead } {
         let (cx, cz): (i32, i32) = chunk_at(place, pos)
         let now: [u32; 24] = [0u32; 24]
         if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut now) == 0u32 {
+            continue
+        }
+        // The host hands a chunk over a few sections a frame. Drawn halfway, it would show its caves.
+        let sum: u32 = 0u32
+        for s in 0u64..24u64 {
+            sum = sum.wrapping_mul(31u32).wrapping_add(now[s])
+        }
+        if sum != m.sums[place.to_u64()] {
+            m.sums[place.to_u64()] = sum
             continue
         }
         let base: u64 = place.to_u64() * 24u64
