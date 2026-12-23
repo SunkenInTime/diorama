@@ -1,0 +1,334 @@
+namespace diorama_core
+
+// The world as a bake reads it: one flat grid of chunks, block ids and bit masks in shared pools.
+// Diorama's Java VoxelReader keeps the same facts per chunk object; here a lookup is index
+// arithmetic, so rays never chase a pointer or probe a hash table.
+
+/// What a block is to a ray; the same numbers as Java's `Looks`.
+pub const AIR: u8 = 0u8
+pub const SOLID: u8 = 1u8
+pub const WATER: u8 = 2u8
+pub const LAVA: u8 = 3u8
+pub const GLASS: u8 = 4u8
+pub const PLANT: u8 = 5u8
+
+pub const TINT_NONE: u8 = 0u8
+pub const TINT_OWN: u8 = 5u8
+
+/// Mask pool slots every scene starts with.
+pub const MASK_NONE: u32 = 0u32
+pub const MASK_ALL: u32 = 1u32
+
+/// No chunk, no height, no value.
+pub const NONE: i32 = -1i32
+pub const LOWEST: i32 = -2147483648i32
+pub const HIGHEST: i32 = 2147483647i32
+
+/// Blocks' colours and shapes, by block state id.
+pub struct Looks {
+    pub kind: Vec<u8>
+    pub tint: Vec<u8>
+    pub emission: Vec<u8>
+    pub top: Vec<u32>
+    pub top_tinted: Vec<u32>
+    pub top_weight: Vec<f32>
+    pub side: Vec<u32>
+    pub side_tinted: Vec<u32>
+    pub side_weight: Vec<f32>
+    /// Fixed tint, or -1.
+    pub constant_tint: Vec<i32>
+    /// Outline index into `shape_at`, 0 for a full cube.
+    pub shape: Vec<u32>
+    /// For a waterlogged smaller block, the fluid's id; -1 otherwise.
+    pub wet: Vec<i32>
+    /// `boxes[shape_at[s]..shape_at[s + 1]]` are shape `s`'s boxes, six floats each.
+    pub shape_at: Vec<u32>
+    pub boxes: Vec<f32>
+}
+
+pub struct Scene {
+    pub min_y: i32
+    pub max_y: i32
+    /// One above the highest block seen in the dimension.
+    pub top_y: i32
+    pub min_sec: i32
+    pub secs: i32
+    pub gx: i32
+    pub gz: i32
+    pub gw: i32
+    pub gh: i32
+    /// Chunk index per grid cell, -1 where the map has no data.
+    pub grid: Vec<i32>
+    // Per chunk.
+    pub chunk_top: Vec<i32>
+    pub surface: Vec<i32>
+    pub tints: Vec<u32>
+    // Per chunk section.
+    pub single: Vec<i32>
+    pub ids_at: Vec<u32>
+    pub solid_at: Vec<u32>
+    pub partial_at: Vec<u32>
+    pub max_ly: Vec<i32>
+    // Pools.
+    pub ids: Vec<u16>
+    pub light: Vec<u8>
+    pub masks: Vec<u64>
+    // Per chunk, worked out from the masks.
+    pub solid_top: Vec<i32>
+    pub quad_top: Vec<i32>
+    pub col_top: Vec<i32>
+    /// Per column `(z << 4) | x`, the lowest height with only air from there up.
+    pub open: Vec<i32>
+}
+
+pub fn Scene.new(min_y: i32, max_y: i32, top_y: i32, gx: i32, gz: i32, gw: i32, gh: i32) -> Scene {
+    let masks: Vec<u64> = Vec.filled<u64>(128u64, 0u64)
+    let i: u64 = 64u64
+    while i < 128u64 {
+        masks[i] = 0xFFFF_FFFF_FFFF_FFFFu64
+        i += 1u64
+    }
+    Scene {
+        min_y, max_y, top_y
+        min_sec: min_y >> 4
+        secs: (max_y - min_y) >> 4
+        gx, gz, gw, gh
+        grid: Vec.filled<i32>((gw * gh).to_u64(), NONE)
+        chunk_top: [], surface: [], tints: [], single: [], ids_at: [], solid_at: [], partial_at: [], max_ly: []
+        ids: [], light: []
+        masks: move masks
+        solid_top: [], quad_top: [], col_top: [], open: []
+    }
+}
+
+/// The chunk at these chunk coordinates, or -1.
+@inline(always) @overflow(wrap)
+pub fn Scene.chunk(sc: Scene, cx: i32, cz: i32) -> i32 {
+    let x: i32 = cx - sc.gx
+    let z: i32 = cz - sc.gz
+    if x < 0i32 || z < 0i32 || x >= sc.gw || z >= sc.gh {
+        return NONE
+    }
+    sc.grid[(z * sc.gw + x).to_u64()]
+}
+
+/// The section's index, or -1 when `sy` is outside the world.
+@inline(always) @overflow(wrap)
+pub fn Scene.section(sc: Scene, chunk: i32, sy: i32) -> i32 {
+    let s: i32 = sy - sc.min_sec
+    if s < 0i32 || s >= sc.secs {
+        return NONE
+    }
+    chunk * sc.secs + s
+}
+
+/// Block id at a position, 0 (air) outside the world's height, -1 where there's no chunk.
+@inline @overflow(wrap)
+pub fn Scene.state(sc: Scene, x: i32, y: i32, z: i32) -> i32 {
+    if y < sc.min_y || y >= sc.max_y {
+        return 0i32
+    }
+    let c: i32 = sc.chunk(x >> 4, z >> 4)
+    if c < 0i32 {
+        return NONE
+    }
+    let s: u64 = (c * sc.secs + (y >> 4) - sc.min_sec).to_u64()
+    let one: i32 = sc.single[s]
+    if one >= 0i32 {
+        return one
+    }
+    let i: u32 = (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)).to_u32()
+    sc.ids[(sc.ids_at[s] + i).to_u64()].to_i32()
+}
+
+/// 1 for a full solid block, 2 for a solid one smaller than a cube, 0 for neither, -1 without a chunk.
+@inline @overflow(wrap)
+pub fn Scene.solid(sc: Scene, x: i32, y: i32, z: i32) -> i32 {
+    if y < sc.min_y || y >= sc.max_y {
+        return 0i32
+    }
+    let c: i32 = sc.chunk(x >> 4, z >> 4)
+    if c < 0i32 {
+        return NONE
+    }
+    let s: u64 = (c * sc.secs + (y >> 4) - sc.min_sec).to_u64()
+    let w: u32 = (((y & 15) << 2) | ((z & 15) >> 2)).to_u32()
+    let bit: u64 = (((z & 3) << 4) | (x & 15)).to_u64()
+    if ((sc.masks[(sc.solid_at[s] + w).to_u64()] >> bit) & 1u64) == 0u64 {
+        return 0i32
+    }
+    1i32 + ((sc.masks[(sc.partial_at[s] + w).to_u64()] >> bit) & 1u64).to_i32()
+}
+
+@inline @overflow(wrap)
+pub fn Scene.block_light(sc: Scene, x: i32, y: i32, z: i32) -> i32 {
+    if y < sc.min_y || y >= sc.max_y {
+        return 0i32
+    }
+    let c: i32 = sc.chunk(x >> 4, z >> 4)
+    if c < 0i32 {
+        return 0i32
+    }
+    let s: i32 = c * sc.secs + (y >> 4) - sc.min_sec
+    let i: i32 = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
+    let b: i32 = sc.light[((s << 11) + (i >> 1)).to_u64()].to_i32()
+    if (i & 1i32) == 0i32 { b & 15 } else { b >> 4 }
+}
+
+/// Adds an empty chunk and returns its index; the caller fills its sections, then calls `finish_chunk`.
+pub fn Scene.add_chunk(mut sc: Scene, cx: i32, cz: i32) -> i32 {
+    let c: i32 = sc.chunk_top.len().to_i32()
+    sc.grid[((cz - sc.gz) * sc.gw + cx - sc.gx).to_u64()] = c
+    sc.chunk_top.push(LOWEST)
+    sc.solid_top.push(LOWEST)
+    for i in 0u64..256u64 {
+        sc.surface.push(sc.min_y)
+        sc.col_top.push(LOWEST)
+        sc.open.push(sc.min_y)
+    }
+    for i in 0u64..1024u64 {
+        sc.tints.push(0xFFFFFFu32)
+    }
+    for i in 0u64..16u64 {
+        sc.quad_top.push(LOWEST)
+    }
+    for i in 0u64..sc.secs.to_u64() {
+        sc.single.push(0i32)
+        sc.ids_at.push(0u32)
+        sc.solid_at.push(0u32)
+        sc.partial_at.push(0u32)
+        sc.max_ly.push(-1i32)
+    }
+    for i in 0u64..sc.secs.to_u64() * 2048u64 {
+        sc.light.push(0u8)
+    }
+    c
+}
+
+/// Works out the chunk's masks and tops from its block ids.
+@overflow(wrap)
+pub fn Scene.finish_chunk(mut sc: Scene, lk: Looks, c: i32) {
+    let s: i32 = 0i32
+    while s < sc.secs {
+        finish_section(mut sc, lk, (c * sc.secs + s).to_u64())
+        s += 1i32
+    }
+    finish_tops(mut sc, lk, c)
+}
+
+@overflow(wrap)
+priv fn finish_section(mut sc: Scene, lk: Looks, s: u64) {
+    let one: i32 = sc.single[s]
+    if one >= 0i32 {
+        let cube: bool = lk.kind[one.to_u64()] == SOLID
+        sc.solid_at[s] = if cube { 64u32 } else { 0u32 }
+        sc.partial_at[s] = if cube && lk.shape[one.to_u64()] != 0u32 { 64u32 } else { 0u32 }
+        sc.max_ly[s] = if cube { 15i32 } else { -1i32 }
+        return
+    }
+    let base: u64 = sc.ids_at[s].to_u64()
+    let solid: [u64; 64] = [0u64; 64]
+    let partial: [u64; 64] = [0u64; 64]
+    let top: i32 = -1i32
+    let any: u64 = 0u64
+    let w: u64 = 0u64
+    while w < 64u64 {
+        let a: u64 = 0u64
+        let p: u64 = 0u64
+        let b: u64 = 0u64
+        while b < 64u64 {
+            let id: u64 = sc.ids[base + (w << 6u64) + b].to_u64()
+            if lk.kind[id] == SOLID {
+                a = a | (1u64 << b)
+                if lk.shape[id] != 0u32 {
+                    p = p | (1u64 << b)
+                }
+            }
+            b += 1u64
+        }
+        solid[w] = a
+        partial[w] = p
+        any = any | p
+        if a != 0u64 {
+            top = (w >> 2u64).to_i32()
+        }
+        w += 1u64
+    }
+    sc.max_ly[s] = top
+    if top < 0i32 {
+        sc.solid_at[s] = 0u32
+        sc.partial_at[s] = 0u32
+        return
+    }
+    sc.solid_at[s] = sc.masks.len().to_u32()
+    for i in 0u64..64u64 {
+        sc.masks.push(solid[i])
+    }
+    if any == 0u64 {
+        sc.partial_at[s] = 0u32
+        return
+    }
+    sc.partial_at[s] = sc.masks.len().to_u32()
+    for i in 0u64..64u64 {
+        sc.masks.push(partial[i])
+    }
+}
+
+@overflow(wrap)
+priv fn finish_tops(mut sc: Scene, lk: Looks, c: i32) {
+    let best: i32 = LOWEST
+    let col: i32 = 0i32
+    while col < 256i32 {
+        let top: i32 = LOWEST
+        let open: i32 = sc.min_y
+        let s: i32 = sc.secs - 1i32
+        let want_open: bool = true
+        while s >= 0i32 && (top == LOWEST || want_open) {
+            let si: u64 = (c * sc.secs + s).to_u64()
+            let y0: i32 = (sc.min_sec + s) << 4
+            if top == LOWEST && sc.max_ly[si] >= 0i32 {
+                let y: i32 = sc.max_ly[si]
+                while y >= 0i32 {
+                    let m: u64 = sc.masks[(sc.solid_at[si] + ((y << 2) | (col >> 6)).to_u32()).to_u64()]
+                    if ((m >> (col & 63).to_u64()) & 1u64) != 0u64 {
+                        top = y0 + y + 1i32
+                        break
+                    }
+                    y -= 1i32
+                }
+            }
+            if want_open {
+                let one: i32 = sc.single[si]
+                if one >= 0i32 {
+                    if lk.kind[one.to_u64()] != AIR {
+                        open = y0 + 16i32
+                        want_open = false
+                    }
+                } else {
+                    let y: i32 = 15i32
+                    while y >= 0i32 {
+                        let id: u64 = sc.ids[(sc.ids_at[si] + ((y << 8) | col).to_u32()).to_u64()].to_u64()
+                        if lk.kind[id] != AIR {
+                            open = y0 + y + 1i32
+                            want_open = false
+                            break
+                        }
+                        y -= 1i32
+                    }
+                }
+            }
+            s -= 1i32
+        }
+        sc.col_top[((c << 8) + col).to_u64()] = top
+        let q: u64 = ((c << 4) + ((col >> 6) << 2) + ((col & 15) >> 2)).to_u64()
+        if top > sc.quad_top[q] {
+            sc.quad_top[q] = top
+        }
+        sc.open[((c << 8) + col).to_u64()] = open
+        if top > best {
+            best = top
+        }
+        col += 1i32
+    }
+    sc.solid_top[c.to_u64()] = best
+}

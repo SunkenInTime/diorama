@@ -1,0 +1,208 @@
+namespace diorama_bench
+
+// Bakes tiles the Java tracer drew (a scene dumped from the running game) and compares: every pixel, and the time.
+// usage: bench <scene.bin> [rounds]
+
+struct Tile { u: i32, v: i32, want: Vec<u32> }
+
+struct Reader { data: Vec<u8>, at: u64 }
+
+@inline
+fn Reader.word(mut r: Reader) -> u32 {
+    let a: u64 = r.at
+    r.at += 4u64
+    r.data[a].to_u32() | (r.data[a + 1u64].to_u32() << 8) | (r.data[a + 2u64].to_u32() << 16) | (r.data[a + 3u64].to_u32() << 24)
+}
+@inline
+fn Reader.int(mut r: Reader) -> i32 { r.word().to_i32() }
+@inline
+fn Reader.float(mut r: Reader) -> f32 { std.f32.from_bits(r.word()) }
+
+struct Chunk { x: i32, z: i32, at: u64 }
+
+fn skip_chunk(mut r: Reader, secs: i32) {
+    r.at += 12u64 + 256u64 * 4u64 + 1024u64 * 4u64
+    for s in 0i32..secs {
+        if r.int() < 0i32 {
+            r.at += 8192u64
+        }
+        r.at += 4096u64
+    }
+}
+
+fn load_looks(mut r: Reader) -> diorama_core.Looks {
+    let n: u64 = r.word().to_u64()
+    let l: diorama_core.Looks = diorama_core.Looks {
+        kind: [], tint: [], emission: [], top: [], top_tinted: [], top_weight: [], side: [], side_tinted: [], side_weight: []
+        constant_tint: [], shape: [], wet: [], shape_at: [], boxes: []
+    }
+    for i in 0u64..n {
+        l.kind.push(r.data[r.at])
+        l.tint.push(r.data[r.at + 1u64])
+        l.emission.push(r.data[r.at + 2u64])
+        r.at += 4u64
+        l.top.push(r.word())
+        l.top_tinted.push(r.word())
+        l.top_weight.push(r.float())
+        l.side.push(r.word())
+        l.side_tinted.push(r.word())
+        l.side_weight.push(r.float())
+        l.constant_tint.push(r.int())
+        l.shape.push(r.word())
+        l.wet.push(r.int())
+    }
+    let shapes: u64 = r.word().to_u64()
+    l.shape_at.push(0u32)
+    for i in 0u64..shapes {
+        let m: u64 = r.word().to_u64()
+        for j in 0u64..m {
+            l.boxes.push(r.float())
+        }
+        l.shape_at.push(l.boxes.len().to_u32())
+    }
+    l
+}
+
+@overflow(wrap)
+fn load_chunk(mut sc: diorama_core.Scene, lk: diorama_core.Looks, mut r: Reader) {
+    let x: i32 = r.int()
+    let z: i32 = r.int()
+    let c: i32 = sc.add_chunk(x, z)
+    sc.chunk_top[c.to_u64()] = r.int()
+    r.at += 8u64
+    for i in 0u64..256u64 {
+        sc.surface[c.to_u64() * 256u64 + i] = r.int()
+    }
+    for i in 0u64..1024u64 {
+        sc.tints[c.to_u64() * 1024u64 + i] = r.word()
+    }
+    for s in 0u64..sc.secs.to_u64() {
+        let si: u64 = c.to_u64() * sc.secs.to_u64() + s
+        sc.single[si] = r.int()
+        if sc.single[si] < 0i32 {
+            sc.ids_at[si] = sc.ids.len().to_u32()
+            for i in 0u64..4096u64 {
+                sc.ids.push(r.data[r.at].to_u16() | (r.data[r.at + 1u64].to_u16() << 8))
+                r.at += 2u64
+            }
+        }
+        for i in 0u64..2048u64 {
+            sc.light[si * 2048u64 + i] = r.data[r.at] | (r.data[r.at + 1u64] << 4)
+            r.at += 2u64
+        }
+    }
+    sc.finish_chunk(lk, c)
+}
+
+fn off(a: u32, b: u32) -> i32 {
+    let worst: i32 = 0i32
+    for s in 0u32..4u32 {
+        let d: i32 = ((a >> (s * 8u32)) & 255u32).to_i32() - ((b >> (s * 8u32)) & 255u32).to_i32()
+        worst = std.num.max(worst, std.i32.abs(d))
+    }
+    worst
+}
+
+fn ms(ns: u64) -> f64 { ns.to_f64() / 1000000.0f64 }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let args: Vec<str> = std.os.args()
+        let rounds: u64 = if args.len() > 1u64 { std.num.parse_u64(args[1])? } else { 9u64 }
+        let r: Reader = Reader { data: std.sys.Fs.read(args[0])?, at: 4u64 }
+        let min_y: i32 = r.int()
+        let max_y: i32 = r.int()
+        let top_y: i32 = r.int()
+        let n: u64 = r.word().to_u64()
+        let chunks: Vec<Chunk> = []
+        let (x0, z0, x1, z1): (i32, i32, i32, i32) = (1000000i32, 1000000i32, -1000000i32, -1000000i32)
+        for i in 0u64..n {
+            let at: u64 = r.at
+            let x: i32 = r.int()
+            let z: i32 = r.int()
+            chunks.push(Chunk { x, z, at })
+            x0 = std.num.min(x0, x)
+            x1 = std.num.max(x1, x)
+            z0 = std.num.min(z0, z)
+            z1 = std.num.max(z1, z)
+            skip_chunk(mut r, (max_y - min_y) / 16i32)
+        }
+        let lk: diorama_core.Looks = load_looks(mut r)
+        let tiles: Vec<Tile> = []
+        let count: u64 = r.word().to_u64()
+        for i in 0u64..count {
+            let u: i32 = r.int()
+            let v: i32 = r.int()
+            let want: Vec<u32> = []
+            for p in 0u64..262144u64 {
+                want.push(r.word())
+            }
+            tiles.push(Tile { u, v, want: move want })
+        }
+        let sc: diorama_core.Scene = diorama_core.Scene.new(min_y, max_y, top_y, x0, z0, x1 - x0 + 1i32, z1 - z0 + 1i32)
+        let t0: u64 = std.perf.now_ns()
+        for c in chunks {
+            r.at = c.at
+            load_chunk(mut sc, lk, mut r)
+        }
+        std.sys.Stdio.eprintln("${n} chunks read and indexed in ${ms(std.perf.now_ns() - t0)} ms, ${sc.masks.len() * 8u64 / 1024u64} KB of masks")
+        let lo: diorama_core.Look = diorama_core.Look.standard()
+        let out: Vec<u32> = Vec.filled<u32>(262144u64, 0u32)
+        let sum: f64 = 0.0f64
+        for t in tiles {
+            let w: diorama_core.Work = diorama_core.Work.new(sc, lo, t.u, t.v)
+            let times: Vec<u64> = []
+            for k in 0u64..rounds {
+                let a: u64 = std.perf.now_ns()
+                w.aim(sc, lo, t.u, t.v)
+                diorama_core.bake(mut w, sc, lk, lo, mut out)
+                times.push(std.perf.now_ns() - a)
+            }
+            times.sort()
+            let (differ, worst, big): (u64, i32, u64) = (0u64, 0i32, 0u64)
+            for p in 0u64..262144u64 {
+                if out[p] != t.want[p] {
+                    differ += 1u64
+                    let d: i32 = off(out[p], t.want[p])
+                    worst = std.num.max(worst, d)
+                    if d > 1i32 {
+                        big += 1u64
+                    }
+                }
+            }
+            if args.len() > 2u64 {
+                let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+                for p in 0u64..262144u64 {
+                    raw.push_u32_le(out[p])
+                }
+                for p in 0u64..262144u64 {
+                    raw.push_u32_le(t.want[p])
+                }
+                std.sys.Fs.write("${args[2]}/${t.u}_${t.v}.raw", raw.into_vec())?
+            }
+            sum += ms(times[rounds / 2u64])
+            std.sys.Stdio.eprintln("tile ${t.u},${t.v}: median ${ms(times[rounds / 2u64])} ms, min ${ms(times[0u64])}; ${differ} of 262144 pixels differ, ${big} by more than 1, worst ${worst}")
+        }
+        std.sys.Stdio.eprintln("mean of medians ${sum / count.to_f64()} ms a tile, one thread")
+        // The same tiles over and over on every core, as the map bakes them.
+        provide { std.tasks.PoolTasks } {
+            let jobs: Vec<u64> = []
+            for i in 0u64..count * 12u64 {
+                jobs.push(i % count)
+            }
+            let a: u64 = std.perf.now_ns()
+            let done: Vec<u64> = std.tasks.par_map_dynamic(jobs, 1u64, |i: u64| -> u64 {
+                let w: diorama_core.Work = diorama_core.Work.new(sc, lo, tiles[i].u, tiles[i].v)
+                let px: Vec<u32> = Vec.filled<u32>(262144u64, 0u32)
+                diorama_core.bake(mut w, sc, lk, lo, mut px)
+                px[1000u64].to_u64()
+            })
+            std.sys.Stdio.eprintln("${done.len()} tiles on ${std.tasks.Tasks.width()} threads: ${ms(std.perf.now_ns() - a) / done.len().to_f64()} ms a tile")
+        }
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8
+        std.Malformed { .. } => 1u8
+        std.Overflow { .. } => 1u8
+    }
+}
