@@ -16,8 +16,8 @@ import org.jspecify.annotations.Nullable;
 
 /** Shapes drawn on top of the map. */
 public final class Markers {
-	/** Headings the arrow is drawn at, around the full turn: one every 5 degrees. */
-	private static final int HEADINGS = 72;
+	/** Headings the arrow is drawn at, around the full turn: one every 2.5 degrees. */
+	private static final int HEADINGS = 144;
 	/** Arrow textures uploaded per frame besides the one on screen. */
 	private static final int UPLOADS_PER_FRAME = 4;
 	private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
