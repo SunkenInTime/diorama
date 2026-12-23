@@ -10,7 +10,7 @@ When a modaccel change would make your task faster, or you catch yourself repeat
 
 Game tests run on boat.dev, through the `boat-game-test` skill: anything that asks whether a feature works, what a screenshot shows, or whether a fix holds on another version. Dara uses this PC, and often plays on it. It's for what a boat VM can't do: fps and bake-speed measurements, GPU bake, pixel comparisons against an RTX image, modded installs, and anything driven on the desktop.
 
-Don't queue a game test behind the Minecraft lock, and don't try the PC first because the lock looks free. `locked_run.py --shared` refuses to start without `--needs-pc '<why>'`.
+Don't queue a game test behind the Minecraft lock, and don't try the PC first because the lock looks free. What does need this PC goes through `E:\automations\minecraft-lock\locked_run.py` (its README has the usage), which refuses `--shared` without `--needs-pc '<why>'`.
 
 If boat can't start a run, the skill's Limits section says what to do.
 
