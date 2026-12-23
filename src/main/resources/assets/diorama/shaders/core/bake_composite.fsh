@@ -33,6 +33,10 @@ layout(location = 1) out vec4 fragInfo;
 
 // TileBaker.OUTLINE_WATER_FADE: outlines under water fade with the water in front of them.
 const float OUTLINE_WATER_FADE = 6.0;
+// TileBaker's of the same names: small drops in the sky view get a fainter outline.
+const float SMALL_OUTLINE = 0.55;
+const float SMALL_OUTLINE_DEPTH = 5.0;
+const float FULL_OUTLINE_DEPTH = 10.0;
 
 float luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -91,8 +95,13 @@ float pixel_water(ivec2 pixel) {
     return known == 0 ? 0.0 : sum / float(known);
 }
 
-bool nearer(float neighbour, float here) {
-    return neighbour >= 0.0 && here - neighbour > Shadow.z;
+// TileBaker.outlineStrength
+float outline_strength(float neighbour, float here) {
+    float drop = here - neighbour;
+    if (neighbour < 0.0 || drop <= Shadow.z) {
+        return 0.0;
+    }
+    return Mode.x > 0.5 ? 1.0 : mix(SMALL_OUTLINE, 1.0, clamp((drop - SMALL_OUTLINE_DEPTH) / (FULL_OUTLINE_DEPTH - SMALL_OUTLINE_DEPTH), 0.0, 1.0));
 }
 
 vec3 to_srgb(vec3 l) {
@@ -164,9 +173,11 @@ void main() {
     vec3 srgb = to_srgb(c);
     if (Grade.z > 0.0) {
         float here = pixel_depth(pixel);
-        if (nearer(pixel_depth(pixel + ivec2(-1, 0)), here) || nearer(pixel_depth(pixel + ivec2(1, 0)), here)
-            || nearer(pixel_depth(pixel + ivec2(0, -1)), here) || nearer(pixel_depth(pixel + ivec2(0, 1)), here)) {
-            srgb *= 1.0 - Grade.z * exp(-pixel_water(pixel) / OUTLINE_WATER_FADE);
+        float strength = max(
+            max(outline_strength(pixel_depth(pixel + ivec2(-1, 0)), here), outline_strength(pixel_depth(pixel + ivec2(1, 0)), here)),
+            max(outline_strength(pixel_depth(pixel + ivec2(0, -1)), here), outline_strength(pixel_depth(pixel + ivec2(0, 1)), here)));
+        if (strength > 0.0) {
+            srgb *= 1.0 - Grade.z * exp(-pixel_water(pixel) / OUTLINE_WATER_FADE) * strength;
         }
     }
     fragColor = vec4(srgb, floor(float(known) * 255.0 / 4.0) / 255.0);
