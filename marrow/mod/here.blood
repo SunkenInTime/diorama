@@ -89,11 +89,11 @@ pub fn whole_of(s: str) -> Option<i64> { (try std.num.parse_i64(s)).ok() }
 
 /// Reads what the host last said, if it's new. Whether it was.
 pub fn Here.read(mut h: Here, now: u64) -> bool needs { marrow.Core } {
-    let text: str = marrow.Core.cfg_get_str("client.scene", "")
-    let said: u64 = std.hash.xxh64(text, 1u64)
+    let said: u64 = std.hash.xxh64(marrow.Core.cfg_get_str("client.tick", ""), 1u64)
     if said == h.said {
         return false
     }
+    let text: str = marrow.Core.cfg_get_str("client.scene", "")
     h.said = said
     h.at_ns = now
     h.living = []
