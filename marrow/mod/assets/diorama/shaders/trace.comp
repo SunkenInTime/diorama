@@ -3,22 +3,23 @@
 // processor nothing and a changed block only its own section's upload.
 
 //
-// Runs three times over. MARK finds what the rays meet and lists the block corners those faces need;
+// Runs four times over. WIPE empties the list of corners, MARK finds what the rays meet and lists the block corners those faces need;
 // SKY works out how much sky each corner sees, once however many pixels share it; then the light.
 
-#ifdef SKY
+#if defined(SKY) || defined(WIPE)
 layout(local_size_x = 64) in;
 #else
 layout(local_size_x = 8, local_size_y = 8) in;
 #endif
 
 layout(std430, binding = 8) readonly buffer Sky { uint sky[]; };   // where each ray's cells start, then the cells
-struct Traced { uint colour; float depth; float water; };
+struct Traced { uint colour; float depth; float water; uint ground; };
 layout(std430, binding = 9) writeonly buffer Work { Traced work[]; };
 // Corners by place, hashed: which one, then its share of the sky.
 struct Corner { uint key; float open; };
 layout(std430, binding = 10) coherent buffer Corners { Corner corners[]; };
 const uint CORNERS = 131072u;
+layout(std430, binding = 11) readonly buffer Glow { uint glow[]; }; // block light, 4 bits a block
 
 const int EDGE = 514;
 const vec2 SAMPLES[4] = vec2[4](vec2(0.375, 0.125), vec2(0.875, 0.375), vec2(0.125, 0.625), vec2(0.625, 0.875));
@@ -275,6 +276,23 @@ vec3 mix_water(vec3 below, Ray r, int x, float fx, float t_hit, out float depth)
 	return below * pass + tint * (light.x * (1.0 - grade.w * (0.85 - 0.85 * open)) + (dark ? 0.0 : light.y));
 }
 
+/// What the map wants to know of the spot a pixel shows, besides its colour: its height, the light on
+/// it at night, and whether a monster could stand there.
+uint ground = 0u;
+
+int block_light(ivec3 p) {
+	if (p.y < tile.w || p.y >= world.z || chunk_at(p.x >> 4, p.z >> 4) < 0) return 0;
+	int s = place(p.x >> 4, p.z >> 4) * world.y + (p.y >> 4) - world.x;
+	int i = ((p.y & 15) << 8) | ((p.z & 15) << 4) | (p.x & 15);
+	return int((glow[(s << 9) + (i >> 3)] >> ((i & 7) << 2)) & 15u);
+}
+
+void survey(ivec3 p, bool top, bool wet, bool whole) {
+	int lit = max(block_light(top ? p + ivec3(0, 1, 0) : p + ivec3(0, 0, 1)), int(look_emission(state(p))));
+	bool spawn = top && !wet && whole && lit == 0;
+	ground = uint(p.y + 2048) | (uint(lit) << 16) | (spawn ? 1u << 20 : 0u) | (wet ? 1u << 21 : 0u) | (1u << 31);
+}
+
 ivec3 marked = ivec3(-2147483647), marked_water = marked;
 bool marked_top = false;
 
@@ -331,6 +349,7 @@ bool trace(int x, float fx, float v, int s, out vec3 colour, out float far, out 
 				float own = max(0.05, luma(face.colour));
 				colour = colour * r.through + r.over * (luma(colour) / own);
 			}
+			if (s == 2) survey(r.water >= 0 ? ivec3(x, r.water_at.x, r.water_at.y + tile.y) : p, r.top || r.water >= 0, r.water >= 0, shape == 0 && kind == SOLID);
 			if (r.water >= 0) colour = mix_water(colour, r, x, fx, r.t, water);
 			return true;
 		}
@@ -355,7 +374,9 @@ uint level(float v) {
 	return uint(floor((c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055) * 255.0 + 0.5));
 }
 
-#ifdef SKY
+#ifdef WIPE
+void main() { corners[gl_GlobalInvocationID.x].key = 0u; }
+#elif defined(SKY)
 void main() {
 	uint i = gl_GlobalInvocationID.x, key = corners[i].key;
 	if (key == 0u) return;
@@ -384,7 +405,7 @@ void main() {
 #ifdef MARK
 	return;
 #endif
-	Traced o = Traced(0u, uintBitsToFloat(0x7FC00000u), 0.0);
+	Traced o = Traced(0u, uintBitsToFloat(0x7FC00000u), 0.0, 0u);
 	if (known > 0) {
 		float k = float(known);
 		sum /= k;
@@ -393,6 +414,7 @@ void main() {
 		o.colour = (uint(known * 255 / 4) << 24) | (level(c.z) << 16) | (level(c.y) << 8) | level(c.x);
 		o.depth = far / k;
 		o.water = wet / k;
+		o.ground = ground;
 	}
 	work[target.y * EDGE * EDGE + px.y * EDGE + px.x] = o;
 }

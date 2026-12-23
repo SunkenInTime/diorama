@@ -2,9 +2,11 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-struct Traced { uint colour; float depth; float water; };
+struct Traced { uint colour; float depth; float water; uint ground; };
 layout(std430, binding = 0) readonly buffer Work { Traced work[]; };
-layout(rgba8, binding = 0) writeonly uniform image2DArray picture;
+layout(rgba8, binding = 0) uniform image2DArray picture;
+// A quarter the pixels: the spot's height, its light at night, and what's there.
+layout(rgba8, binding = 1) writeonly uniform image2DArray spots;
 layout(std140, binding = 28) uniform View { ivec4 target; vec4 grade; };
 
 const int EDGE = 514;
@@ -18,10 +20,13 @@ void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	int i = target.y * EDGE * EDGE + (px.y + 1) * EDGE + px.x + 1;
 	Traced t = work[i];
+	// Where the chunks aren't there any more, what the tile showed before stays.
+	if (t.colour == 0u && target.z != 0) return;
 	vec4 c = unpackUnorm4x8(t.colour);
 	if (t.colour != 0u) {
 		float near = max(max(edge(work[i - 1].depth, t.depth), edge(work[i + 1].depth, t.depth)), max(edge(work[i - EDGE].depth, t.depth), edge(work[i + EDGE].depth, t.depth)));
 		if (near > 0.0) c.xyz = floor(c.xyz * 255.0 * (1.0 - grade.z * exp(-t.water / 6.0) * near) + 0.5) / 255.0;
 	}
 	imageStore(picture, ivec3(px, target.x), c);
+	if ((px.x & 1) == 0 && (px.y & 1) == 0) imageStore(spots, ivec3(px >> 1, target.x), unpackUnorm4x8(t.ground));
 }

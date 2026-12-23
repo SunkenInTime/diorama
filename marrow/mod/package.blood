@@ -1,6 +1,6 @@
 Package {
     name: "diorama"
-    caps: []
+    caps: [.Fs]
     unloaded: ["marrow.blood"]
     deps: [
         Dep { name: "marrow", caps: [] }

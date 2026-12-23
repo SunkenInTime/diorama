@@ -33,9 +33,13 @@ linear struct Job {
 }
 
 /// Bakes a tile on a worker thread. `arg` is the box holding its `Job`, which is this function's to empty.
-pub fn on_job(arg: u64) {
+pub fn on_job(arg: u64) needs { std.sys.Fs } {
     match std.hot.try_box_into_inner<Job>(arg) {
-        .None => {}
+        .None => {
+            if std.hot.try_box_into_inner<FileJob>(arg) is .Some(file) {
+                run_file(move file)
+            }
+        }
         .Some(job) => {
             let Job { world, done, u, v, kit } = move job
             let kit0: Option<Kit> = move kit

@@ -1,0 +1,427 @@
+namespace diorama
+
+// The map's tiles on the graphics card: which are there, which need tracing again, which are saved. A tile is
+// 128 map units of the picture; `lod` 1 and up are the zoomed out ones, each drawn from the four under it.
+
+const SURFACE_FOLDER: str = "surface"
+/// A tile isn't traced again sooner than this after the last time, while its chunks arrive.
+const AGAIN_NS: u64 = 120000000u64
+/// A tile that hasn't changed for this long is saved.
+const SAVE_NS: u64 = 4000000000u64
+
+pub struct Plate {
+    pub u: i32
+    pub v: i32
+    pub lod: i32
+    /// Its layer on the card, or -1.
+    pub layer: i32
+    /// Its blocks changed since it was traced, or a tile under it since it was gathered.
+    pub stale: bool
+    /// Which of the four tiles under it changed.
+    quarters: u32
+    /// It has a picture on the card.
+    pub drawn: bool
+    pub changed_ns: u64
+    traced_ns: u64
+    /// Its picture is newer than its file.
+    unsaved: bool
+    /// It has a file; the file is being read; a read from the card is under way.
+    on_disk: bool
+    loading: bool
+    asked: bool
+    reading: (i64, i64)
+    used: u64
+}
+
+pub struct Chart {
+    pub plates: Vec<Plate>
+    by_key: std.Map<u64, u32>
+    /// Per layer, whose it is, or -1.
+    owner: Vec<i32>
+    table: Outbox
+    /// Where this map is saved, or empty while that isn't known.
+    pub folder: str
+    listed: i32
+    pub frame: u64
+    /// Files being read or written.
+    pub errands: u32
+    pub traced: u64
+    pub sent_tiles: u32
+}
+
+pub fn plate_key(lod: i32, u: i32, v: i32) -> u64 {
+    (lod.to_u32().to_u64() << 60u64) | ((u.to_u32() & 0x3FFFFFFFu32).to_u64() << 30u64) | (v.to_u32() & 0x3FFFFFFFu32).to_u64()
+}
+
+pub fn Chart.new(layers: u32) -> Chart {
+    let c: Chart = Chart {
+        plates: [], by_key: std.Map.new(), owner: Vec.filled<i32>(layers.to_u64(), -1i32), table: Outbox.new(), folder: "", listed: 0i32, frame: 0u64, errands: 0u32, traced: 0u64, sent_tiles: 0u32
+    }
+    for i in 0i32..LODS * 4096i32 {
+        c.entry(i, 0i32, 0i32, -1i32)
+    }
+    c
+}
+
+fn Chart.entry(mut c: Chart, at: i32, u: i32, v: i32, layer: i32) {
+    c.table.head(at.to_u64() * 16u64, 16u64)
+    c.table.raw.push_u32_le(u.to_u32())
+    c.table.raw.push_u32_le(v.to_u32())
+    c.table.raw.push_u32_le(layer.to_u32())
+    c.table.raw.push_u32_le(0u32)
+}
+
+fn Chart.publish(mut c: Chart, i: u64) {
+    let p: Plate = c.plates[i]
+    c.entry((p.lod << 12) | ((p.v & 63i32) << 6) | (p.u & 63i32), p.u, p.v, if p.drawn { p.layer } else { -1i32 })
+}
+
+/// The tile's place in `plates`, made if it isn't there yet.
+pub fn Chart.at(mut c: Chart, lod: i32, u: i32, v: i32) -> u64 {
+    let key: u64 = plate_key(lod, u, v)
+    if c.by_key.lookup(key) is .Some(i) {
+        return i.to_u64()
+    }
+    c.by_key.insert(key, c.plates.len().to_u32())
+    c.plates.push(Plate { u, v, lod, layer: -1i32, stale: false, quarters: 0u32, drawn: false, changed_ns: 0u64, traced_ns: 0u64, unsaved: false, on_disk: false, loading: false, asked: false, reading: (0i64, 0i64), used: 0u64 })
+    c.plates.len() - 1u64
+}
+
+/// Marks a tile's blocks as changed.
+pub fn Chart.touch(mut c: Chart, u: i32, v: i32, now: u64) {
+    let i: u64 = c.at(0i32, u, v)
+    c.plates[i].stale = true
+    c.plates[i].changed_ns = now
+}
+
+/// A layer for a tile: a free one, or the one used longest ago whose picture is safe on disk.
+fn Chart.room(mut c: Chart) -> i32 {
+    let best: i32 = -1i32
+    let oldest: u64 = c.frame
+    for i in 0u64..c.owner.len() {
+        let o: i32 = c.owner[i]
+        if o < 0i32 {
+            return i.to_i32()
+        }
+        let p: Plate = c.plates[o.to_u64()]
+        if p.reading.0 == 0i64 && p.used + 30u64 < c.frame && p.used < oldest && !(p.unsaved && c.folder.len() > 0u64) {
+            oldest = p.used
+            best = i.to_i32()
+        }
+    }
+    if best >= 0i32 {
+        let o: u64 = c.owner[best.to_u64()].to_u64()
+        c.plates[o].layer = -1i32
+        c.plates[o].drawn = false
+        c.publish(o)
+        // Its blocks may be here still; its file has what it showed.
+        c.owner[best.to_u64()] = -1i32
+    }
+    best
+}
+
+fn Chart.give_layer(mut c: Chart, i: u64) -> bool {
+    if c.plates[i].layer >= 0i32 {
+        return true
+    }
+    let l: i32 = c.room()
+    if l < 0i32 {
+        return false
+    }
+    c.owner[l.to_u64()] = i.to_i32()
+    c.plates[i].layer = l
+    c.plates[i].drawn = false
+    c.plates[i].used = c.frame
+    true
+}
+
+/// Tells the tiles over this one that it changed.
+fn Chart.above(mut c: Chart, i: u64, now: u64) {
+    let p: Plate = c.plates[i]
+    if p.lod + 1i32 >= LODS {
+        return
+    }
+    let up: u64 = c.at(p.lod + 1i32, p.u >> 1, p.v >> 1)
+    c.plates[up].stale = true
+    c.plates[up].quarters = c.plates[up].quarters | (1u32 << ((p.u & 1i32) | ((p.v & 1i32) << 1)).to_u32())
+    c.plates[up].changed_ns = now
+}
+
+pub fn file_of(folder: str, p: Plate) -> str {
+    if p.lod == 0i32 { "$folder/${p.u}_${p.v}.omt" } else { "$folder/lod${p.lod}/${p.u}_${p.v}.omt" }
+}
+
+/// Traces the stale tiles nearest to `(u, v)`, as many as `budget`, and gathers a few zoomed out ones. How many it traced.
+pub fn Chart.trace(mut c: Chart, card: Card, mut p: Passes, w: World, u: f64, v: f64, now: u64, budget: u32, win_x: i32, win_z: i32) -> u32 {
+    let done: u32 = 0u32
+    while done < budget {
+        let best: u64 = c.plates.len()
+        let near: f64 = 1.0e18f64
+        for i in 0u64..c.plates.len() {
+            let t: Plate = c.plates[i]
+            // One with a file waits for it: tracing over an empty picture would lose what's only saved.
+            if !t.stale || t.lod != 0i32 || t.loading || t.reading.0 != 0i64 || (t.drawn && now - t.traced_ns < AGAIN_NS) {
+                continue
+            }
+            let du: f64 = (t.u.to_f64() + 0.5f64) * 128.0f64 - u
+            let dv: f64 = (t.v.to_f64() + 0.5f64) * 128.0f64 - v
+            if du * du + dv * dv < near {
+                near = du * du + dv * dv
+                best = i
+            }
+        }
+        if best == c.plates.len() {
+            break
+        }
+        if c.plates[best].on_disk && !c.plates[best].drawn {
+            c.plates[best].loading = true
+            continue
+        }
+        if !c.give_layer(best) {
+            break
+        }
+        let t: Plate = c.plates[best]
+        card.bake(mut p, w, t.u, t.v, t.layer.to_u32(), t.drawn, win_x, win_z)
+        c.plates[best].stale = false
+        c.plates[best].drawn = true
+        c.plates[best].unsaved = true
+        c.plates[best].traced_ns = now
+        c.plates[best].used = c.frame
+        c.publish(best)
+        c.above(best, now)
+        c.traced += 1u64
+        done += 1u32
+    }
+    // Lower ones first, since each is drawn from those.
+    let left: u32 = 10u32
+    for lod in 1i32..LODS {
+        let i: u64 = 0u64
+        while i < c.plates.len() && left > 0u32 {
+            let t: Plate = c.plates[i]
+            if t.lod == lod && t.stale && !t.loading && t.reading.0 == 0i64 && now - t.traced_ns > AGAIN_NS {
+                if t.on_disk && !t.drawn {
+                    c.plates[i].loading = true
+                } else if c.give_layer(i) {
+                    let fresh: bool = !t.drawn
+                    let any: bool = false
+                    for q in 0i32..4i32 {
+                        if ((t.quarters >> q.to_u32()) & 1u32) == 0u32 {
+                            continue
+                        }
+                        let below: u64 = c.at(lod - 1i32, t.u * 2i32 + (q & 1i32), t.v * 2i32 + (q >> 1))
+                        if c.plates[below].drawn {
+                            card.gather(mut p, c.plates[i].layer.to_u32(), c.plates[below].layer.to_u32(), q, fresh)
+                            fresh = false
+                            any = true
+                        }
+                    }
+                    if any {
+                        card.shrink(mut p, c.plates[i].layer.to_u32())
+                        c.plates[i].drawn = true
+                        c.plates[i].unsaved = true
+                    }
+                    c.plates[i].quarters = 0u32
+                    c.plates[i].stale = false
+                    c.plates[i].traced_ns = now
+                    c.plates[i].used = c.frame
+                    c.publish(i)
+                    c.above(i, now)
+                    left -= 1u32
+                }
+            }
+            i += 1u64
+        }
+    }
+    done
+}
+
+/// Notes which tiles a view shows, and asks for those that are only on disk.
+pub fn Chart.want(mut c: Chart, view: View) {
+    let lod: i32 = 0i32
+    let t: f64 = view.unit * 4.0f64
+    while t >= 2.0f64 && lod < LODS - 1i32 {
+        t = t * 0.5f64
+        lod += 1i32
+    }
+    let size: f64 = (128i32 << lod).to_f64()
+    let reach: f64 = std.f64.sqrt((view.w * view.w + view.h * view.h).to_f64()) * 0.5f64 * view.unit
+    let (rx, ry): (f64, f64) = if view.turn == 0.0f64 { (view.w.to_f64() * 0.5f64 * view.unit, view.h.to_f64() * 0.5f64 * view.unit) } else { (reach, reach) }
+    let u1: i32 = std.f64.floor((view.u + rx + 8.0f64) / size).to_i32()
+    let v1: i32 = std.f64.floor((view.v + ry + 24.0f64) / size).to_i32()
+    let tv: i32 = std.f64.floor((view.v - ry - 8.0f64) / size).to_i32()
+    while tv <= v1 {
+        let tu: i32 = std.f64.floor((view.u - rx - 8.0f64) / size).to_i32()
+        while tu <= u1 {
+            if c.by_key.lookup(plate_key(lod, tu, tv)) is .Some(i) {
+                let k: u64 = i.to_u64()
+                c.plates[k].used = c.frame
+                if !c.plates[k].drawn && c.plates[k].on_disk {
+                    c.plates[k].loading = true
+                }
+            }
+            tu += 1i32
+        }
+        tv += 1i32
+    }
+}
+
+/// Takes in the name of a saved tile found in the folder of `lod`.
+pub fn Chart.found(mut c: Chart, lod: i32, name: str) {
+    if !name.ends_with(".omt") {
+        return
+    }
+    let mid: u64 = 1u64
+    while mid < name.len() && name.byte(mid) != 95u8 {
+        mid += 1u64
+    }
+    if mid + 1u64 >= name.len() {
+        return
+    }
+    let .Some(u) = whole_of(name[0u64..mid].clone()) else {
+        return
+    }
+    let .Some(v) = whole_of(name[mid + 1u64..name.len() - 4u64].clone()) else {
+        return
+    }
+    let i: u64 = c.at(lod, u.to_i32(), v.to_i32())
+    c.plates[i].on_disk = true
+}
+
+pub fn Chart.flush(mut c: Chart, mut card: Card) needs { marrow.GpuV2 } {
+    let o: Outbox = std.mem.replace<Outbox>(mut c.table, Outbox.new())
+    send(mut card, mut o, card.table)
+}
+
+/// Starts over for another world or dimension, whose maps are in `folder`.
+pub fn Chart.start(mut c: Chart, folder: str) {
+    for i in 0u64..c.plates.len() {
+        if c.plates[i].drawn {
+            c.plates[i].drawn = false
+            c.publish(i)
+        }
+    }
+    for i in 0u64..c.owner.len() {
+        c.owner[i] = -1i32
+    }
+    c.plates.clear()
+    c.by_key = std.Map.new()
+    c.folder = folder.clone()
+    c.listed = 0i32
+}
+
+/// Whether everything touched has been drawn.
+pub fn Chart.idle(c: Chart) -> bool {
+    for i in 0u64..c.plates.len() {
+        if c.plates[i].stale {
+            return false
+        }
+    }
+    true
+}
+
+fn start_file(done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, what: Errand, key: u64, path: str, move pixels: Vec<u8>, move spots: Vec<u8>) -> bool needs { marrow.Core } {
+    let job: FileJob = FileJob { done: std.sync.Shared.share<std.sync.Mutex<Vec<Filed>>>(done), what, key, path: path.clone(), pixels: move pixels, spots: move spots }
+    match std.hot.try_box_new_shared<FileJob>(move job) {
+        .Err(back) => {
+            drop_file(move back)
+            false
+        }
+        .Ok(arg) => {
+            if marrow.Core.run_job(arg) {
+                return true
+            }
+            if std.hot.try_box_into_inner<FileJob>(arg) is .Some(back) {
+                drop_file(move back)
+            }
+            false
+        }
+    }
+}
+
+fn drop_file(move j: FileJob) {
+    let FileJob { done, what: _, key: _, path: _, pixels: _, spots: _ } = move j
+    std.sync.Shared.release_mutex<Vec<Filed>>(move done)
+}
+
+/// Moves pictures between the card and the disk: lists the folder once, reads what's wanted, and saves tiles
+/// that have settled, a couple of each a frame.
+pub fn Chart.keep(mut c: Chart, card: Card, done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>, now: u64) needs { marrow.Core, marrow.GpuV2 } {
+    if c.folder.len() == 0u64 {
+        return
+    }
+    if c.listed < LODS {
+        let dir: str = if c.listed == 0i32 { c.folder.clone() } else { "${c.folder}/lod${c.listed}" }
+        if start_file(done, .List, c.listed.to_u64(), dir, [], []) {
+            c.listed += 1i32
+            c.errands += 1u32
+        }
+        return
+    }
+    let reads: u32 = 0u32
+    let saves: u32 = 0u32
+    for i in 0u64..c.plates.len() {
+        let p: Plate = c.plates[i]
+        if p.reading.0 != 0i64 {
+            // The spots were asked for last, so once they're here the picture is too.
+            if take(p.reading.1, FILE_SPOTS) is .Some(spots) {
+                if take(p.reading.0, FILE_PIXELS) is .Some(pixels) {
+                    if start_file(done, .Write, plate_key(p.lod, p.u, p.v), file_of(c.folder, p), move pixels, move spots) {
+                        c.errands += 1u32
+                        c.plates[i].on_disk = true
+                    }
+                }
+                c.plates[i].reading = (0i64, 0i64)
+            }
+        } else if p.loading && !p.asked && reads < 6u32 && c.errands < 24u32 {
+            if start_file(done, .Read, plate_key(p.lod, p.u, p.v), file_of(c.folder, p), [], []) {
+                c.plates[i].asked = true
+                c.errands += 1u32
+                reads += 1u32
+            }
+        } else if p.unsaved && p.drawn && !p.stale && now - p.traced_ns > SAVE_NS && saves < 2u32 && c.errands < 12u32 {
+            let r: (i64, i64) = card.read(p.layer.to_u32())
+            if r.0 > 0i64 && r.1 > 0i64 {
+                c.plates[i].reading = r
+                c.plates[i].unsaved = false
+            }
+            saves += 1u32
+        }
+    }
+}
+
+/// Takes in a finished file errand of this map's.
+pub fn Chart.filed(mut c: Chart, card: Card, mut p: Passes, move f: Filed, now: u64) needs { marrow.GpuV2 } {
+    c.errands -= 1u32
+    if f.what == .List {
+        for n in f.names {
+            c.found(f.key.to_i32(), n)
+        }
+        return
+    }
+    if f.what != .Read {
+        return
+    }
+    let .Some(i32_at) = c.by_key.lookup(f.key) else {
+        return
+    }
+    let i: u64 = i32_at.to_u64()
+    if file_of(c.folder, c.plates[i]) != f.path {
+        // From before the map changed worlds.
+        return
+    }
+    c.plates[i].loading = false
+    c.plates[i].asked = false
+    if !f.ok {
+        c.plates[i].on_disk = false
+        return
+    }
+    if c.plates[i].drawn || !c.give_layer(i) {
+        return
+    }
+    let layer: u32 = c.plates[i].layer.to_u32()
+    card.upload(layer, f.pixels, f.spots)
+    card.shrink(mut p, layer)
+    c.plates[i].drawn = true
+    c.plates[i].used = c.frame
+    c.publish(i)
+}

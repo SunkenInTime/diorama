@@ -1,0 +1,542 @@
+namespace diorama
+
+// The graphics card's side of the map. It keeps a copy of the blocks around the player, traces tiles
+// from it with compute shaders straight into the texture views are drawn from, and draws those views.
+// The processor only sends what changed. Without compute shaders (OpenGL 4.3) none of this is used, and
+// tiles are traced on worker threads instead.
+
+/// Sizes of tile: each covers twice the last, so the map zooms out to thousands of blocks.
+pub const LODS: i32 = 7i32
+/// Mip levels a tile's picture has.
+const MIPS: u32 = 6u32
+/// Room for this many sections' blocks: a full window of chunks with ten sections that aren't one block.
+const SLOTS: u64 = 10240u64
+const MASK_WORDS: u64 = 128u64
+/// Canvases views are drawn on. The first is the minimap's, the rest pieces of the fullscreen map.
+pub const CANVAS: u32 = 2048u32
+pub const MINI_CANVAS: u32 = 1024u32
+
+/// Bytes on their way into one buffer: any number of (offset, length, bytes) for one call.
+struct Outbox { raw: std.bytes.Bytes }
+
+fn Outbox.new() -> Outbox { Outbox { raw: std.bytes.Bytes.new() } }
+
+fn Outbox.head(mut o: Outbox, at: u64, len: u64) {
+    o.raw.push_u64_le(at)
+    o.raw.push_u64_le(len)
+}
+
+fn Outbox.pad(mut o: Outbox, len: u64) {
+    let left: u64 = (8u64 - (len & 7u64)) & 7u64
+    for i in 0u64..left {
+        o.raw.push_byte(0u8)
+    }
+}
+
+pub struct Card {
+    pub on: bool
+    wipe: u32
+    trace: u32
+    mark: u32
+    sky: u32
+    finish: u32
+    shrink: u32
+    gather: u32
+    mask: u32
+    blur: u32
+    view: u32
+    /// chunks, sections, columns, ids, solid, tints, looks, boxes, sky cells, work, corners, glow
+    buffers: [u32; 12]
+    table: u32
+    slime: u32
+    pub layers: u32
+    /// The tiles' pictures, what's at each of their spots, and noise and masks.
+    pictures: u32
+    spots: u32
+    extra: u32
+    mini: u32
+    full: u32
+    // What changed since the last frame, a list a buffer.
+    chunks: Outbox
+    sections: Outbox
+    columns: Outbox
+    ids: Outbox
+    solid: Outbox
+    tints: Outbox
+    glow: Outbox
+    pub sent: u64
+    /// Per section, whether any light was sent for it.
+    lit: Vec<bool>
+}
+
+/// What there is where the card can't be used.
+pub fn Card.off() -> Card {
+    Card {
+        on: false, wipe: 0u32, trace: 0u32, mark: 0u32, sky: 0u32, finish: 0u32, shrink: 0u32, gather: 0u32, mask: 0u32, blur: 0u32, view: 0u32, buffers: [0u32; 12], table: 0u32, slime: 0u32, layers: 0u32
+        pictures: 0u32, spots: 0u32, extra: 0u32, mini: 0u32, full: 0u32
+        chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new(), sent: 0u64, lit: []
+    }
+}
+
+fn asset(path: str) -> str needs { marrow.Assets } {
+    let raw: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+    let n: i64 = marrow.Assets.read_asset(std.hash.xxh64(path, 0u64), mut raw.view_of_mut())
+    raw.truncate(if n > 0i64 { n.to_u64() } else { 0u64 })
+    std.text.from_utf8_lossy(raw)
+}
+
+fn number(call: u32, a: u64, b: u64) -> i64 needs { marrow.GpuV2 } {
+    let none: [u8; 1] = [0u8; 1]
+    marrow.GpuV2.compute(call, a, b, "", mut none[0u64..0u64])
+}
+
+fn program(source: str) -> u32 needs { marrow.GpuV2, marrow.Core } {
+    let said: Vec<u8> = Vec.filled<u8>(2048u64, 0u8)
+    let r: i64 = marrow.GpuV2.compute(marrow.COMPUTE_PROGRAM, 0u64, 0u64, source, mut said.view_of_mut())
+    if r > 0i64 {
+        return r.to_u32()
+    }
+    let n: u64 = (-1i64 - r).to_u64()
+    said.truncate(std.num.min(n, 400u64))
+    marrow.Core.log(.Error, "Diorama: a map shader didn't compile: ${std.text.from_utf8_lossy(said)}")
+    0u32
+}
+
+/// Everything the card needs, or none where it can't run compute shaders.
+pub fn Card.new(looks: diorama.bake.Looks, look: diorama.bake.Look) -> Option<Card> needs { marrow.GpuV2, marrow.Core, marrow.Assets } {
+    if number(marrow.COMPUTE_CAPS, 0u64, 0u64) < 12i64 {
+        return .None
+    }
+    let v: str = "#version 430\n"
+    let world: str = asset("diorama:shaders/world.glsl")
+    let tiles: str = asset("diorama:shaders/tiles.glsl")
+    let tracer: str = asset("diorama:shaders/trace.comp")
+    let masks: str = asset("diorama:shaders/mask.comp")
+    let trace: u32 = program("$v$world$tracer")
+    let mark: u32 = program("$v#define MARK\n$world$tracer")
+    let wipe: u32 = program("$v#define WIPE\n$world$tracer")
+    let sky: u32 = program("$v#define SKY\n$world$tracer")
+    let finish: u32 = program("$v${asset("diorama:shaders/finish.comp")}")
+    let shrink: u32 = program("$v${asset("diorama:shaders/shrink.comp")}")
+    let gather: u32 = program("$v${asset("diorama:shaders/gather.comp")}")
+    let mask: u32 = program("$v$tiles$masks")
+    let blur: u32 = program("$v#define BLUR\n$tiles$masks")
+    let view: u32 = program("$v$tiles${asset("diorama:shaders/view.comp")}")
+    let noise: u32 = program("$v${asset("diorama:shaders/noise.comp")}")
+    if wipe == 0u32 || trace == 0u32 || mark == 0u32 || sky == 0u32 || finish == 0u32 || shrink == 0u32 || gather == 0u32 || mask == 0u32 || blur == 0u32 || view == 0u32 || noise == 0u32 {
+        return .None
+    }
+    let places: u64 = diorama.bake.CHUNKS.to_u64()
+    let secs: u64 = 24u64
+    let rays: Vec<u32> = sky_table(look)
+    let shapes: Vec<u32> = shape_table(looks)
+    let all: Vec<u32> = look_table(looks)
+    let sizes: [u64; 12] = [
+        places * 16u64, places * secs * 8u64, places * 1024u64, SLOTS * 8192u64, places * secs * MASK_WORDS * 8u64, places * 4096u64
+        all.len() * 4u64, shapes.len() * 4u64, rays.len() * 4u64, 514u64 * 514u64 * 16u64, 131072u64 * 8u64, places * secs * 2048u64
+    ]
+    let buffers: [u32; 12] = [0u32; 12]
+    for i in 0u64..12u64 {
+        let b: i64 = number(marrow.COMPUTE_BUFFER, sizes[i], 0u64)
+        if b <= 0i64 {
+            return .None
+        }
+        buffers[i] = b.to_u32()
+    }
+    let table: i64 = number(marrow.COMPUTE_BUFFER, LODS.to_u64() * 4096u64 * 16u64, 0u64)
+    let slime: i64 = number(marrow.COMPUTE_BUFFER, 8192u64, 0u64)
+    // As many tiles as fit: 192 take about 330 MB, on a card with too little of it fewer do.
+    let layers: u32 = 192u32
+    let pictures: i64 = number(marrow.COMPUTE_IMAGE, image_size(512u32, 512u32, layers), MIPS.to_u64())
+    if pictures <= 0i64 {
+        layers = 80u32
+        pictures = number(marrow.COMPUTE_IMAGE, image_size(512u32, 512u32, layers), MIPS.to_u64())
+    }
+    let spots: i64 = number(marrow.COMPUTE_IMAGE, image_size(256u32, 256u32, layers), 1u64)
+    let extra: i64 = number(marrow.COMPUTE_IMAGE, image_size(256u32, 256u32, 5u32), 1u64)
+    let mini: i64 = number(marrow.COMPUTE_IMAGE, image_size(MINI_CANVAS, MINI_CANVAS, 1u32), 1u64)
+    let full: i64 = number(marrow.COMPUTE_IMAGE, image_size(CANVAS * 2u32, CANVAS * 2u32, 1u32), 1u64)
+    if table <= 0i64 || slime <= 0i64 || pictures <= 0i64 || spots <= 0i64 || extra <= 0i64 || mini <= 0i64 || full <= 0i64 {
+        return .None
+    }
+    let c: Card = Card {
+        on: true, wipe, trace, mark, sky, finish, shrink, gather, mask, blur, view, buffers, table: table.to_u32(), slime: slime.to_u32(), layers
+        pictures: pictures.to_u32(), spots: spots.to_u32(), extra: extra.to_u32(), mini: mini.to_u32(), full: full.to_u32()
+        chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new()
+        sent: 0u64, lit: Vec.filled<bool>(places * secs, false)
+    }
+    write_words(buffers[6u64], all)
+    write_words(buffers[7u64], shapes)
+    write_words(buffers[8u64], rays)
+    let p: Passes = Passes.new(0u32)
+    p.begin(noise, 32u32, 32u32, 1u32, [], [(c.extra, 0u32, 0u32, 1u32)], [], 0u32)
+    p.run()
+    let _: i64 = number(marrow.COMPUTE_FREE_PROGRAM, noise.to_u64(), 0u64)
+    .Some(move c)
+}
+
+fn image_size(w: u32, h: u32, layers: u32) -> u64 { w.to_u64() | (h.to_u64() << 16u64) | (layers.to_u64() << 32u64) }
+
+fn write_words(buffer: u32, words: [u32]) needs { marrow.GpuV2 } {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64 + words.len() * 4u64)
+    raw.push_u64_le(0u64)
+    raw.push_u64_le(words.len() * 4u64)
+    for w in words {
+        raw.push_u32_le(w)
+    }
+    if (words.len() & 1u64) != 0u64 {
+        raw.push_u32_le(0u32)
+    }
+    let none: [u8; 1] = [0u8; 1]
+    let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_WRITE, buffer.to_u64(), 0u64, raw.into_vec(), mut none[0u64..0u64])
+}
+
+/// Twelve words a block: kind, tint and glow; shape; the fluid it's in; its own tint; then the top's colour,
+/// the part of it that takes the tint and how much of it that is, and the same for its side.
+fn look_table(l: diorama.bake.Looks) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0u64..l.kind.len() {
+        out.push(l.kind[i].to_u32() | (l.tint[i].to_u32() << 8) | (l.emission[i].to_u32() << 16))
+        out.push(l.shape[i])
+        out.push(l.wet[i].to_u32())
+        out.push(l.constant_tint[i].to_u32())
+        out.push(l.top[i])
+        out.push(l.top_tinted[i])
+        out.push(std.f32.to_bits(l.top_weight[i]))
+        out.push(l.side[i])
+        out.push(l.side_tinted[i])
+        out.push(std.f32.to_bits(l.side_weight[i]))
+        out.push(0u32)
+        out.push(0u32)
+    }
+    out
+}
+
+/// Where each shape's boxes start, then the boxes.
+fn shape_table(l: diorama.bake.Looks) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let first: u32 = l.shape_at.len().to_u32()
+    for at in l.shape_at {
+        out.push(at + first)
+    }
+    for v in l.boxes {
+        out.push(std.f32.to_bits(v))
+    }
+    out
+}
+
+fn sky_table(look: diorama.bake.Look) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0u64..13u64 {
+        out.push(13u32 + look.sky_at[i] / 3u32)
+    }
+    let i: u64 = 0u64
+    while i < look.sky_cells.len() {
+        out.push((look.sky_cells[i] + 128i32).to_u32() | (look.sky_cells[i + 1u64].to_u32() << 8) | ((look.sky_cells[i + 2u64] + 128i32).to_u32() << 16))
+        i += 3u64
+    }
+    out
+}
+
+/// Shader passes to run together, as `cs_dispatch` reads them.
+struct Passes { raw: std.bytes.Bytes, count: u32, tag: u32 }
+
+fn Passes.new(tag: u32) -> Passes {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    Passes { raw: move raw, count: 0u32, tag }
+}
+
+/// Starts a pass; `block` bytes of its uniforms must be pushed next.
+fn Passes.begin(mut p: Passes, program: u32, x: u32, y: u32, z: u32, buffers: [u32], images: [(u32, u32, u32, u32)], textures: [u32], block: u32) {
+    p.count += 1u32
+    p.raw.push_u32_le(program)
+    p.raw.push_u32_le(x)
+    p.raw.push_u32_le(y)
+    p.raw.push_u32_le(z)
+    p.raw.push_u32_le(buffers.len().to_u32())
+    p.raw.push_u32_le(images.len().to_u32())
+    p.raw.push_u32_le(textures.len().to_u32())
+    p.raw.push_u32_le(block)
+    for b in buffers {
+        p.raw.push_u32_le(b)
+    }
+    for i in 0u64..images.len() {
+        let (image, level, layer, how): (u32, u32, u32, u32) = images[i]
+        p.raw.push_u32_le(image)
+        p.raw.push_u32_le(level)
+        p.raw.push_u32_le(layer)
+        p.raw.push_u32_le(how)
+    }
+    for t in textures {
+        p.raw.push_u32_le(t)
+    }
+}
+
+fn Passes.ints(mut p: Passes, a: i32, b: i32, c: i32, d: i32) {
+    p.raw.push_u32_le(a.to_u32())
+    p.raw.push_u32_le(b.to_u32())
+    p.raw.push_u32_le(c.to_u32())
+    p.raw.push_u32_le(d.to_u32())
+}
+
+fn Passes.floats(mut p: Passes, a: f64, b: f64, c: f64, d: f64) {
+    p.raw.push_u32_le(std.f32.to_bits(a.to_f32()))
+    p.raw.push_u32_le(std.f32.to_bits(b.to_f32()))
+    p.raw.push_u32_le(std.f32.to_bits(c.to_f32()))
+    p.raw.push_u32_le(std.f32.to_bits(d.to_f32()))
+}
+
+fn Passes.run(move p: Passes) needs { marrow.GpuV2 } {
+    if p.count == 0u32 {
+        return
+    }
+    let Passes { raw, count, tag } = move p
+    let all: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 8u64)
+    all.push_u32_le(count)
+    all.push_u32_le(tag)
+    all.push_bytes(raw.into_vec())
+    let none: [u8; 1] = [0u8; 1]
+    let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_DISPATCH, 0u64, 0u64, all.into_vec(), mut none[0u64..0u64])
+}
+
+/// Queues chunk place `c` for the card: its columns, and the sections in `changed`. `glow` is the light of the
+/// sections in it, 2048 bytes each, in order.
+@overflow(wrap)
+pub fn Card.put_chunk(mut card: Card, sc: diorama.bake.Scene, c: i32, changed: u64) {
+    let i: u64 = c.to_u64()
+    card.chunks.head(i * 16u64, 16u64)
+    card.chunks.raw.push_u32_le(sc.at_x[i].to_u32())
+    card.chunks.raw.push_u32_le(sc.at_z[i].to_u32())
+    card.chunks.raw.push_u32_le(sc.chunk_top[i].to_u32())
+    card.chunks.raw.push_u32_le(sc.solid_top[i].to_u32())
+    if changed == 0u64 {
+        return
+    }
+    card.columns.head(i * 1024u64, 1024u64)
+    for k in i * 256u64..i * 256u64 + 256u64 {
+        card.columns.raw.push_u32_le((sc.open[k].to_u32() & 0xFFFFu32) | (sc.surface[k].to_u32() << 16))
+    }
+    for s in 0u64..sc.secs.to_u64() {
+        if ((changed >> s) & 1u64) == 0u64 {
+            continue
+        }
+        let si: u64 = i * sc.secs.to_u64() + s
+        card.sections.head(si * 8u64, 8u64)
+        card.sections.raw.push_u32_le(sc.single[si].to_u32())
+        card.sections.raw.push_u32_le(sc.ids_at[si])
+        if sc.single[si] < 0i32 && sc.ids_at[si].to_u64() + 4096u64 <= SLOTS * 4096u64 {
+            card.ids.head(sc.ids_at[si].to_u64() * 2u64, 8192u64)
+            for k in sc.ids_at[si].to_u64()..sc.ids_at[si].to_u64() + 4096u64 {
+                card.ids.raw.push_u16_le(sc.ids[k])
+            }
+        }
+        for half in 0u64..2u64 {
+            let from: u64 = (if half == 0u64 { sc.solid_at[si] } else { sc.partial_at[si] }).to_u64()
+            card.solid.head((si + half * diorama.bake.CHUNKS.to_u64() * sc.secs.to_u64()) * MASK_WORDS * 4u64, MASK_WORDS * 4u64)
+            for k in from..from + 64u64 {
+                card.solid.raw.push_u64_le(sc.masks[k])
+            }
+        }
+    }
+}
+
+/// Queues the biome colours of chunk place `c`.
+pub fn Card.put_tints(mut card: Card, sc: diorama.bake.Scene, c: i32) {
+    let i: u64 = c.to_u64()
+    card.tints.head(i * 4096u64, 4096u64)
+    for k in i * 1024u64..i * 1024u64 + 1024u64 {
+        card.tints.raw.push_u32_le(sc.tints[k])
+    }
+}
+
+/// Queues a section's block light, 4 bits a block, unless it's dark and always was.
+pub fn Card.put_light(mut card: Card, section: u64, light: [u8]) {
+    let any: bool = false
+    for b in light {
+        if b != 0u8 {
+            any = true
+            break
+        }
+    }
+    if !any && !card.lit[section] {
+        return
+    }
+    card.lit[section] = any
+    card.glow.head(section * 2048u64, 2048u64)
+    card.glow.raw.push_bytes(light)
+}
+
+fn send(mut card: Card, mut o: Outbox, buffer: u32) needs { marrow.GpuV2 } {
+    if o.raw.len() == 0u64 {
+        return
+    }
+    let raw: std.bytes.Bytes = std.mem.replace<std.bytes.Bytes>(mut o.raw, std.bytes.Bytes.new())
+    card.sent += raw.len()
+    let none: [u8; 1] = [0u8; 1]
+    let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_WRITE, buffer.to_u64(), 0u64, raw.into_vec(), mut none[0u64..0u64])
+}
+
+/// Sends the card everything queued.
+pub fn Card.flush(mut card: Card) needs { marrow.GpuV2 } {
+    let boxes: [Outbox; 7] = [
+        std.mem.replace<Outbox>(mut card.chunks, Outbox.new()), std.mem.replace<Outbox>(mut card.sections, Outbox.new()), std.mem.replace<Outbox>(mut card.columns, Outbox.new())
+        std.mem.replace<Outbox>(mut card.ids, Outbox.new()), std.mem.replace<Outbox>(mut card.solid, Outbox.new()), std.mem.replace<Outbox>(mut card.tints, Outbox.new()), std.mem.replace<Outbox>(mut card.glow, Outbox.new())
+    ]
+    let to: [u64; 7] = [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 11u64]
+    for i in 0u64..7u64 {
+        send(mut card, mut boxes[i], card.buffers[to[i]])
+    }
+}
+
+/// Traces tile `(u, v)` into `layer`, and makes its smaller sizes.
+@overflow(wrap)
+pub fn Card.bake(card: Card, mut p: Passes, w: World, u: i32, v: i32, layer: u32, keep: bool, win_x: i32, win_z: i32) {
+    let look: diorama.bake.Look = w.look
+    let min_v: f64 = (v * 128i32).to_f64()
+    let (start, ray_top): (i32, i32) = diorama.bake.tops(w.scene, look, (u * 128i32).to_f64(), min_v)
+    let base_z: i32 = std.f64.floor(min_v / look.sin).to_i32()
+    let past: f64 = min_v / look.sin - base_z.to_f64()
+    let z: f64 = past + start.to_f64() * look.cos / look.sin
+    let b: [u32; 12] = card.buffers
+    for pass in 0u64..4u64 {
+        let (program, x, y): (u32, u32, u32) = if pass == 0u64 { (card.wipe, 2048u32, 1u32) } else if pass == 1u64 { (card.mark, 65u32, 65u32) } else if pass == 2u64 { (card.sky, 2048u32, 1u32) } else { (card.trace, 65u32, 65u32) }
+        p.begin(program, x, y, 1u32, b, [], [], 160u32)
+        p.ints(u * 128i32, base_z, start, w.scene.min_y)
+        p.ints(w.scene.min_sec, w.scene.secs, w.scene.max_y, win_x)
+        p.ints(win_z, (diorama.bake.CHUNKS * w.scene.secs * 128i32), diorama.bake.LOWEST + 1i32, 0i32)
+        p.floats(look.sin, look.cos, past, -(look.sin * start.to_f64() + look.cos * z))
+        p.floats(look.sun_x, look.sun_y, look.sun_z, 0.0f64)
+        p.floats(look.saturation.to_f64(), look.exposure.to_f64(), look.outline.to_f64(), look.sky_occlusion.to_f64())
+        p.floats(look.ambient.to_f64(), look.sun_strength.to_f64(), look.height_shade.to_f64(), look.corner.to_f64())
+        p.floats(look.sun_tint[0u64].to_f64(), look.sun_tint[1u64].to_f64(), look.sun_tint[2u64].to_f64(), 0.0f64)
+        p.floats(look.sky_tint[0u64].to_f64(), look.sky_tint[1u64].to_f64(), look.sky_tint[2u64].to_f64(), 0.0f64)
+        p.ints(layer.to_i32(), 0i32, ray_top, 0i32)
+    }
+    p.begin(card.finish, 64u32, 64u32, 1u32, [b[9u64]], [(card.pictures, 0u32, 0u32, 2u32), (card.spots, 0u32, 0u32, 1u32)], [], 32u32)
+    p.ints(layer.to_i32(), 0i32, if keep { 1i32 } else { 0i32 }, 0i32)
+    p.floats(look.saturation.to_f64(), look.exposure.to_f64(), look.outline.to_f64(), look.sky_occlusion.to_f64())
+    card.shrink(mut p, layer)
+}
+
+/// Makes a tile's smaller sizes from its picture.
+fn Card.shrink(card: Card, mut p: Passes, layer: u32) {
+    for l in 1u32..MIPS {
+        let edge: u32 = 512u32 >> l
+        let n: u32 = (edge + 7u32) / 8u32
+        p.begin(card.shrink, n, n, 1u32, [], [(card.pictures, l - 1u32, 0u32, 0u32), (card.pictures, l, 0u32, 1u32)], [], 16u32)
+        p.ints(layer.to_i32(), edge.to_i32(), 0i32, 0i32)
+    }
+}
+
+/// Draws tile layer `child`, shrunk, into quarter `quarter` of `layer`, which starts empty if `fresh`.
+pub fn Card.gather(card: Card, mut p: Passes, layer: u32, child: u32, quarter: i32, fresh: bool) {
+    p.begin(card.gather, 64u32, 64u32, 1u32, [], [(card.pictures, 0u32, 0u32, 2u32)], [], 16u32)
+    p.ints(layer.to_i32(), child.to_i32(), quarter, if fresh { 1i32 } else { 0i32 })
+}
+
+/// Puts a saved picture into `layer`.
+pub fn Card.upload(card: Card, layer: u32, pixels: [u8], spots: [u8]) needs { marrow.GpuV2 } {
+    let none: [u8; 1] = [0u8; 1]
+    for which in 0u64..2u64 {
+        let edge: u32 = if which == 0u64 { 512u32 } else { 256u32 }
+        let bytes: u64 = edge.to_u64() * edge.to_u64() * 4u64
+        let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes + 24u64)
+        raw.push_u32_le(0u32)
+        raw.push_u32_le(layer)
+        raw.push_u32_le(0u32)
+        raw.push_u32_le(0u32)
+        raw.push_u32_le(edge)
+        raw.push_u32_le(edge)
+        if which == 0u64 {
+            raw.push_bytes(pixels)
+        } else if spots.len() == bytes {
+            raw.push_bytes(spots)
+        } else {
+            raw.resize(bytes + 24u64, 0u8)
+        }
+        let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_UPLOAD, (if which == 0u64 { card.pictures } else { card.spots }).to_u64(), 0u64, raw.into_vec(), mut none[0u64..0u64])
+    }
+}
+
+/// Starts reading a layer back, picture and spots, for `take`.
+pub fn Card.read(card: Card, layer: u32) -> (i64, i64) needs { marrow.GpuV2 } {
+    let l: u64 = layer.to_u64() << 8u64
+    let a: i64 = number(marrow.COMPUTE_READ, card.pictures.to_u64(), l | (512u64 << 32u64) | (512u64 << 48u64))
+    let b: i64 = number(marrow.COMPUTE_READ, card.spots.to_u64(), l | (256u64 << 32u64) | (256u64 << 48u64))
+    (a, b)
+}
+
+/// What a read brought back, once it has.
+pub fn take(handle: i64, bytes: u64) -> Option<Vec<u8>> needs { marrow.GpuV2 } {
+    let out: Vec<u8> = Vec.filled<u8>(bytes, 0u8)
+    let n: i64 = marrow.GpuV2.compute(marrow.COMPUTE_POLL, handle.to_u64(), 0u64, "", mut out.view_of_mut())
+    if n <= 0i64 {
+        return .None
+    }
+    .Some(move out)
+}
+
+/// Milliseconds the card spent on the last tiles it traced, or 0 while that isn't known.
+pub fn bake_ms() -> f64 needs { marrow.GpuV2 } {
+    let out: [u8; 24] = [0u8; 24]
+    let _: i64 = marrow.GpuV2.compute(marrow.COMPUTE_TIME, 0u64, 0u64, "", mut out)
+    std.bytes.load_u64_le(out, 0u64).to_f64() / 1.0e6f64
+}
+
+/// How a view of the map is drawn.
+pub struct View {
+    /// 0 for the minimap's canvas, 1 for the fullscreen map's.
+    pub canvas: u64
+    pub w: i32
+    pub h: i32
+    /// What's in the middle, in map units, and how many of them a screen pixel is.
+    pub u: f64
+    pub v: f64
+    pub unit: f64
+    pub turn: f64
+    pub night: f64
+    pub opacity: f64
+    pub round: bool
+    pub flags: i32
+    pub grid: bool
+    pub slime: bool
+    pub spawns: bool
+    pub slime_x: i32
+    pub slime_z: i32
+    pub seconds: f64
+}
+
+/// Draws a view into its canvas.
+@overflow(wrap)
+pub fn Card.draw(card: Card, mut p: Passes, view: View) {
+    let bu: i32 = std.f64.floor(view.u / 128.0f64).to_i32()
+    let bv: i32 = std.f64.floor(view.v / 128.0f64).to_i32()
+    let (pu, pv): (f64, f64) = (view.u - (bu * 128i32).to_f64(), view.v - (bv * 128i32).to_f64())
+    let span: f64 = std.f64.sqrt((view.w * view.w + view.h * view.h).to_f64()) * view.unit * 1.05f64 + 72.0f64
+    let lod: i32 = 0i32
+    let t: f64 = view.unit * 4.0f64
+    while t >= 2.0f64 && lod < LODS - 1i32 {
+        t = t * 0.5f64
+        lod += 1i32
+    }
+    let texel: f64 = span / 256.0f64
+    // Steps with the view, so the fog's edge doesn't shimmer as the map moves.
+    let mu: f64 = std.f64.floor((view.u - span * 0.5f64) / texel) * texel - (bu * 128i32).to_f64()
+    let mv: f64 = std.f64.floor((view.v - span * 0.5f64) / texel) * texel - (bv * 128i32).to_f64()
+    let scale: f64 = std.f64.max(1.0f64, view.unit * 2.0f64)
+    let whole: f64 = std.f64.exp2(std.f64.floor(std.f64.log2(scale)) + 1.0f64) * 512.0f64
+    let soft: i32 = 1i32 + view.canvas.to_i32() * 2i32
+    let to: u32 = if view.canvas == 0u64 { card.mini } else { card.full }
+    for pass in 0u64..3u64 {
+        let (prog, x, y): (u32, u32, u32) = if pass == 0u64 { (card.mask, 32u32, 32u32) } else if pass == 1u64 { (card.blur, 32u32, 32u32) } else { (card.view, ((view.w + 7i32) / 8i32).to_u32(), ((view.h + 7i32) / 8i32).to_u32()) }
+        p.begin(prog, x, y, 1u32, [card.table, card.slime], [(if pass < 2u64 { card.extra } else { to }, 0u32, 0u32, 1u32)], [card.pictures, card.spots, card.extra], 128u32)
+        p.ints(view.w, view.h, 0i32, lod)
+        p.floats(pu, pv, view.unit, view.opacity)
+        p.ints(bu, bv, soft, view.flags | (if view.round { 1i32 } else { 0i32 }))
+        p.floats(std.f64.cos(view.turn), std.f64.sin(view.turn), view.night, 0.0f64)
+        p.floats(view.seconds, scale, std.f64.rem_euclid((bu * 128i32).to_f64(), whole) / whole, std.f64.rem_euclid((bv * 128i32).to_f64(), whole) / whole)
+        p.floats(mu, mv, span, if (view.flags & 4i32) != 0i32 { 2.5f64 } else { 7.0f64 })
+        p.ints(bu * 128i32, view.slime_x, view.slime_z, soft + 1i32)
+        p.floats(if view.grid { 1.0f64 } else { 0.0f64 }, if view.slime { 1.0f64 } else { 0.0f64 }, if view.spawns { 1.0f64 } else { 0.0f64 }, 1.0f64)
+    }
+}

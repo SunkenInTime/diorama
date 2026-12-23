@@ -4,7 +4,7 @@ Mod {
     version: "0.1.0"
     side: .Client
     mc: ["1.21.1"]
-    caps: [.Hud, .Input, .WorldRead, .WorldWrite, .Assets]
+    caps: [.Hud, .Input, .WorldRead, .WorldWrite, .Assets, .Render]
     hooks: [.Hud2d, .ChunkLoad, .Shutdown]
     job: "on_job"
     deps: []

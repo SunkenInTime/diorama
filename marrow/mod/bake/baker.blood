@@ -476,6 +476,11 @@ fn Work.run(w: Work, x: i32, y: i32, z: i32) -> u64 {
     (w.rows[at] >> s) | (w.rows[at + 1u64] << (64u64 - s))
 }
 
+/// Where rays start for the tile at `(min_u, min_v)`, and above what nothing can shade it.
+pub fn tops(sc: Scene, lo: Look, min_u: f64, min_v: f64) -> (i32, i32) {
+    (local_top(sc, lo, min_u, min_v, 0i32), local_top(sc, lo, min_u, min_v, SKY_REACH))
+}
+
 /// One above the tallest block a ray of the tile, or a shadow ray reaching `north` further, can touch.
 @overflow(wrap)
 fn local_top(sc: Scene, lo: Look, min_u: f64, min_v: f64, north: i32) -> i32 {
