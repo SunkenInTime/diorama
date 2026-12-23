@@ -38,14 +38,18 @@ final class MissingChunks {
 
 	/** Whether a ray in block {@code (x, y, z)} of a chunk the map has no data for goes on through it. */
 	boolean passes(int x, int y, int z) {
-		int chunkZ = z >> 4;
+		return y >= this.top(x, z >> 4);
+	}
+
+	/** The height from which up rays go on through column {@code x} of a chunk the map has no data for. */
+	int top(int x, int chunkZ) {
 		long key = ((long) x << 32) | (chunkZ & 0xFFFFFFFFL);
 		int top = this.tops.get(key);
 		if (top == NOT_LOOKED) {
 			top = this.landNorth(x, chunkZ);
 			this.tops.put(key, top);
 		}
-		return y >= top;
+		return top;
 	}
 
 	/**
