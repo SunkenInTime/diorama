@@ -3,7 +3,11 @@ namespace diorama
 // The map's tiles on the graphics card: which are there, which need tracing again, which are saved. A tile is
 // 128 map units of the picture; `lod` 1 and up are the zoomed out ones, each drawn from the four under it.
 
-const SURFACE_FOLDER: str = "surface"
+/// The Java mod's folder for sky view tiles seen from 50 degrees, which is how these are drawn. Its "surface",
+/// with no number, holds ones from 60.
+const SURFACE_FOLDER: str = "surface-50"
+/// Under a roof, this mod's own: the Java mod's are lit another way.
+const ROOF_FOLDER: str = "marrow-roof-50"
 /// A tile isn't traced again sooner than this after the last time.
 const AGAIN_NS: u64 = 120000000u64
 /// While its chunks arrive a tile waits until they've all come, or for this long at most. One that isn't on show

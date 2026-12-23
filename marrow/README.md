@@ -2,7 +2,7 @@
 
 An experimental port of Diorama to [Marrow](https://marrowmc.com), a native mod loader for unmodified Minecraft. Marrow can't load Java mods, so this is the map written again in Blood, Marrow's language, with the drawing done by compute shaders on the graphics card. Minecraft 1.21.1 only.
 
-It shares its files with the Java mod: tiles, waypoints and drawings all go in the same `diorama/` folder in the same formats, and its settings start from the Java mod's. What it can't show, like drawings made on a turned map, it leaves in the file as it was.
+It shares its files with the Java mod, in the same `diorama/` folder and formats: waypoints, drawings, and the sky view's tiles while the Java mod is at its default angle of 50 degrees, the only one here. Its tiles of the Nether are its own. Its settings start from the Java mod's. What it can't show, like drawings made on a turned map, it leaves in the file as it was.
 
 ## What's in it
 

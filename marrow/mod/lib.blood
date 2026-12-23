@@ -400,7 +400,7 @@ fn start_card(mut m: Map) needs { marrow.Core, marrow.GpuV2, marrow.Assets } {
 
 /// Whether the world or dimension the host names is another than the map's.
 fn settle_in(m: Map) -> bool {
-    m.here.world.len() > 0u64 && !m.chart.folder.contains("${m.here.world}/${m.here.dim_folder}/$SURFACE_FOLDER")
+    m.here.world.len() > 0u64 && !m.chart.folder.contains("${m.here.world}/${m.here.dim_folder}/")
 }
 
 /// The card's work for a frame: sends it what changed, traces stale tiles, and moves pictures to and from disk.
@@ -608,10 +608,10 @@ fn forget(mut m: Map, dim: i32) needs { marrow.Core } {
     m.moving = false
     m.dim = dim
     m.tiles.clear()
-    let folder: str = if m.here.world.len() > 0u64 { "${marrow.Core.cfg_get_str("game_dir", ".")}/diorama/${m.here.world}/${m.here.dim_folder}/$SURFACE_FOLDER" } else { "" }
+    let folder: str = if m.here.world.len() > 0u64 { "${marrow.Core.cfg_get_str("game_dir", ".")}/diorama/${m.here.world}/${m.here.dim_folder}/" } else { "" }
     m.chart.mode = if m.here.roof { 2i32 } else { 0i32 }
     m.chart.cut = 128i32
-    m.chart.start(if m.here.roof && folder.len() > 0u64 { "$folder-roof" } else { folder })
+    m.chart.start(if folder.len() == 0u64 { "" } else if m.here.roof { "$folder$ROOF_FOLDER" } else { "$folder$SURFACE_FOLDER" })
     m.caves.start("")
     m.caves.mode = 1i32
     m.abroad = ""
@@ -1395,9 +1395,9 @@ pub fn visit(mut m: Map, place: str) needs { marrow.Core } {
     }
     m.abroad = place.clone()
     m.viewed = dimension_of(place)
-    let roof: str = if m.viewed.ends_with("the_nether") { "-roof" } else { "" }
+    let tiles: str = if m.viewed.ends_with("the_nether") { ROOF_FOLDER.clone() } else { SURFACE_FOLDER.clone() }
     m.caves.mode = 3i32
-    m.caves.start("${marrow.Core.cfg_get_str("game_dir", ".")}/diorama/${m.here.world}/$place/$SURFACE_FOLDER$roof")
+    m.caves.start("${marrow.Core.cfg_get_str("game_dir", ".")}/diorama/${m.here.world}/$place/$tiles")
     // The same place there, the way portals go.
     let k: f64 = was / scale_of(m.viewed)
     m.at_u = m.at_u * k
