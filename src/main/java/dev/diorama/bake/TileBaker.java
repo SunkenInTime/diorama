@@ -18,6 +18,9 @@ import org.jspecify.annotations.Nullable;
  * in a cave slice by the game's own block and sky light. Under a roof (the Nether) it is lit from
  * above as if the rock over the first open space were lifted off, and fades into the biome's fog
  * the lower it lies. Corner ambient occlusion and partial colour from plants, glass and water come on top.
+ *
+ * <p>Whole tiles of the sky view in the default style are traced by {@link ColumnBaker} instead, which
+ * is quicker and has to draw the same: a change to how a surface looks here needs making there too.
  */
 public final class TileBaker {
 	/** Rotated-grid sample offsets inside a pixel. */
@@ -202,8 +205,8 @@ public final class TileBaker {
 		}
 	}
 
-	private final TileKey key;
-	private final Looks looks;
+	final TileKey key;
+	final Looks looks;
 	final VoxelReader reader;
 	final boolean cave;
 	/** The sky view of a dimension with a roof: it starts under the roof and skips rock. */
@@ -246,20 +249,20 @@ public final class TileBaker {
 	private int spawnCacheId;
 	private int spawnCacheBits;
 	private final ChunkSource source;
-	private final MapStyle style;
-	private final Lighting lighting;
+	final MapStyle style;
+	final Lighting lighting;
 	/** Three long, or four in a surface pass, where crafts also want the sun's share (see {@link Lighting#surface}). */
 	private float[] light = new float[3];
 	private final float[] unlit = new float[3];
 	// The camera angle when this bake started; a change mid-bake makes the result stale anyway.
-	private final double sin;
-	private final double cos;
-	private final double invSin;
-	private final double invCos;
+	final double sin;
+	final double cos;
+	final double invSin;
+	final double invCos;
 	// Direction toward the sun for this style.
-	private final double sunX;
-	private final double sunY;
-	private final double sunZ;
+	final double sunX;
+	final double sunY;
+	final double sunZ;
 	/**
 	 * In a dimension with a roof, the sky view and cave slices alike: light falls in from above as
 	 * if the rock over the first open space were lifted off, and the biome's fog thickens the lower
@@ -318,7 +321,7 @@ public final class TileBaker {
 	 * Camera depth of this tile's top-left ray start. Depths are kept relative to it so they stay
 	 * small enough for float precision anywhere in the world.
 	 */
-	private final double depthOrigin;
+	final double depthOrigin;
 
 	/** Four samples per pixel even when the Quality setting asks for one: see {@link #reference}. */
 	private boolean fourSamples;
@@ -556,6 +559,11 @@ public final class TileBaker {
 			|| this.missing != null && this.missing.passes(x, y, z) && !TileSpots.landedWhenSaved(this.key, this.savedSpots, x, y, z);
 	}
 
+	/** The height from which up {@link #passesMissing} is true all along column {@code x} of a missing chunk; above any where it takes asking block by block. */
+	int openOverMissing(int x, int chunkZ) {
+		return this.missing == null || this.savedSpots != null ? Integer.MAX_VALUE : this.missing.top(x, chunkZ);
+	}
+
 	float hazeR;
 	float hazeG;
 	float hazeB;
@@ -642,6 +650,9 @@ public final class TileBaker {
 		}
 		return NETHER_WASTES_FOG;
 	}
+
+	/** Whether whole tiles may be drawn by {@link ColumnBaker}. Only for checking that they come out the same either way. */
+	public static boolean QUICK = true;
 
 	/** A baker that only answers colour and occlusion questions, for {@link GpuMesher}. */
 	static TileBaker forMeshing(TileKey key, ChunkSource source, Looks looks, boolean fogOfWar, int @Nullable [] savedSpots) {
@@ -1059,6 +1070,13 @@ public final class TileBaker {
 		double minV = this.key.minV();
 		double unitsPerPixel = 1.0 / Projection.PIXELS_PER_UNIT;
 		double[][] samples = fast && !this.fourSamples ? FAST_SAMPLES : SAMPLES;
+		// The one place that chooses between the two ways to draw: the quicker where it can, to the same pixels.
+		ColumnBaker quick = QUICK && width == Projection.TILE_PIXELS && height == width && info == null && linear == null ? ColumnBaker.of(this, samples == SAMPLES) : null;
+		if (quick != null) {
+			quick.trace(pixels, depth, water, blockLight, this.groundOut);
+			this.outline(pixels, depth, water, width, height, edge, out, null);
+			return;
+		}
 		int sampleCount = samples.length;
 		int minUInt = (int) Math.floor(minU);
 		int gxStart = px0 - border;
@@ -1148,9 +1166,17 @@ public final class TileBaker {
 				}
 			}
 		}
-		if (border == 0) {
-			return;
+		if (border > 0) {
+			this.outline(pixels, depth, water, width, height, edge, out, linear);
 		}
+	}
+
+	/**
+	 * Copies pixels traced with a border of one into {@code out}, darkening those just behind the
+	 * edge of something nearer; {@code linear} gets how strongly, unless it's null.
+	 */
+	private void outline(int[] pixels, float[] depth, float[] water, int width, int height, float edge, int[] out, float @Nullable [] linear) {
+		int w = width + 2;
 		for (int y = 0; y < height; y++) {
 			for (int x = 0; x < width; x++) {
 				int i = (y + 1) * w + x + 1;
@@ -3502,7 +3528,7 @@ public final class TileBaker {
 	 * Whether a ray from (ox, oy, oz) along (dx, dy, dz) meets the solid block in this cell: always
 	 * for a full cube, and for a smaller block only if it crosses one of its boxes.
 	 */
-	private boolean meetsShape(int cx, int cy, int cz, double ox, double oy, double oz, double dx, double dy, double dz, double ix, double iy, double iz) {
+	boolean meetsShape(int cx, int cy, int cz, double ox, double oy, double oz, double dx, double dy, double dz, double ix, double iy, double iz) {
 		int id = this.reader.state(cx, cy, cz);
 		int shape = id < 0 ? 0 : this.looks.shape[id];
 		if (shape == 0) {
@@ -3540,15 +3566,15 @@ public final class TileBaker {
 	}
 
 	// Where the last enterShape call met the boxes: the ray distance, and whether through a top face.
-	private double shapeT;
-	private boolean shapeTop;
+	double shapeT;
+	boolean shapeTop;
 
 	/**
 	 * Whether a camera ray crossing cell ({@code by}, {@code bz}) between {@code tIn} and
 	 * {@code tOut} meets one of a block's boxes, and where first. The ray runs {@code fx} across the
 	 * cell, heading down and north; {@code inTop} says whether it came into the cell from above.
 	 */
-	private boolean enterShape(float[] boxes, double fx, double y0, double z0, int by, int bz, double tIn, double tOut, boolean inTop) {
+	boolean enterShape(float[] boxes, double fx, double y0, double z0, int by, int bz, double tIn, double tOut, boolean inTop) {
 		double best = Double.MAX_VALUE;
 		for (int i = 0; i < boxes.length; i += 6) {
 			if (fx < boxes[i] || fx >= boxes[i + 3]) {
@@ -3580,7 +3606,7 @@ public final class TileBaker {
 	}
 
 	/** {@code a b} on the first row, {@code c d} on the second. */
-	private static float bilinear(float a, float b, float c, float d, double fx, double fy) {
+	static float bilinear(float a, float b, float c, float d, double fx, double fy) {
 		float top = (float) (a + (b - a) * fx);
 		float bottom = (float) (c + (d - c) * fx);
 		return (float) (top + (bottom - top) * fy);
