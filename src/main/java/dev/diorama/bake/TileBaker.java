@@ -146,6 +146,14 @@ public final class TileBaker {
 	/** How much nearer a neighbouring pixel has to be, in blocks, before an outline is drawn. */
 	private static final float OUTLINE_DEPTH = 1.5F;
 	private static final float CAVE_OUTLINE_DEPTH = 3;
+	/**
+	 * In the sky view, how strong the outline of a small drop is, and the camera depths between which
+	 * it grows to full strength. A hillside's steps line up under one another, and at full strength
+	 * their outlines, on top of the steps' own shadows, ran together into long black lines.
+	 */
+	private static final float SMALL_OUTLINE = 0.55F;
+	private static final float SMALL_OUTLINE_DEPTH = 5;
+	private static final float FULL_OUTLINE_DEPTH = 10;
 	/** How far below the cut a cave slice looks. */
 	public static final int CAVE_DEPTH = 48;
 	/** Rock a cave slice sees through below the cut, down to about the player's floor: caves deeper in the rock aren't theirs to see. */
@@ -1148,10 +1156,14 @@ public final class TileBaker {
 				int i = (y + 1) * w + x + 1;
 				int pixel = pixels[i];
 				float here = depth[i];
-				if (pixel != 0 && (nearer(depth[i - 1], here, edge) || nearer(depth[i + 1], here, edge) || nearer(depth[i - w], here, edge) || nearer(depth[i + w], here, edge))) {
+				float strength = pixel == 0 ? 0 : Math.max(
+					Math.max(this.outlineStrength(depth[i - 1], here, edge), this.outlineStrength(depth[i + 1], here, edge)),
+					Math.max(this.outlineStrength(depth[i - w], here, edge), this.outlineStrength(depth[i + w], here, edge)));
+				if (strength > 0) {
 					// The seafloor's outlines show through shallow water and fade out deeper down.
 					float wi = water[i];
 					float outline = wi == 0 ? 1.0F : (float) Math.exp(-wi / OUTLINE_WATER_FADE);
+					outline *= strength;
 					pixel = darken(pixel, 1 - this.style.outline() * outline);
 					if (linear != null) {
 						linear[(y * width + x) * 4 + 3] = outline;
@@ -1915,6 +1927,18 @@ public final class TileBaker {
 
 	private static boolean nearer(float neighbour, float here, float edge) {
 		return here - neighbour > edge;
+	}
+
+	/** How strongly this neighbour outlines a pixel, 0 for not at all; the GPU's composite does the same. */
+	private float outlineStrength(float neighbour, float here, float edge) {
+		if (!nearer(neighbour, here, edge)) {
+			return 0;
+		}
+		if (this.lit) {
+			return 1;
+		}
+		float drop = here - neighbour;
+		return SMALL_OUTLINE + (1 - SMALL_OUTLINE) * Math.min(1, Math.max(0, (drop - SMALL_OUTLINE_DEPTH) / (FULL_OUTLINE_DEPTH - SMALL_OUTLINE_DEPTH)));
 	}
 
 	/** How much nearer a neighbour has to be for an outline: further in the depth look's cave slices, so rough rock doesn't ring every bump. */
