@@ -17,9 +17,6 @@ const SETTLE_NS: u64 = 250000000u64
 /// that). Past those the furthest let go of theirs, and draw from the next size down.
 const KEPT: [u64; 2] = [128u64, 512u64]
 
-const KEY_M: u32 = 77u32
-const KEY_MINUS: u32 = 45u32
-const KEY_EQUAL: u32 = 61u32
 const ARROW: u64 = 0x44494F4152520000u64
 
 linear struct Map {
@@ -34,6 +31,29 @@ linear struct Map {
     started_ns: u64
     night: f64
     bake_budget: u32
+    pub prefs: Prefs
+    prefs_state: u32
+    pub pins: Pins
+    pub sketches: Sketches
+    faces: Faces
+    pub hand: Hand
+    pub sc: Screen
+    /// Where the player is, smoothly between ticks.
+    pub at: marrow.Vec3d
+    over_pin: u64
+    screen_w: f32
+    screen_h: f32
+    gs: f32
+    scale_to: f32
+    zoom_x: f32
+    zoom_y: f32
+    follow: bool
+    alive: bool
+    saved_ns: u64
+    fov: f64
+    slime_x: i32
+    slime_z: i32
+    slime_seed: i64
     world: Option<std.sync.Shared<World>>
     done: std.sync.Shared<std.sync.Mutex<Vec<Baked>>>
     running: u32
@@ -65,7 +85,7 @@ linear struct Map {
     drag: bool
     last_x: f32
     last_y: f32
-    arrows: u32
+    arrows: u64
     baked: u64
     bake_ns: u64
     joined_ns: u64
@@ -94,12 +114,14 @@ fn new_map(move world: Option<World>) -> Map {
     Map {
         world: move shared
         card: Card.off(), chart: Chart.new(1u32), filed: std.sync.Shared.new_mutex<Vec<Filed>>([]), here: Here.none(), canvas: 0u32, started_ns: 0u64, night: 0.0f64, bake_budget: 1u32
+        prefs: Prefs.new(), prefs_state: 0u32, pins: Pins.new(), sketches: Sketches.new(), faces: Faces.new(), hand: Hand.new(), sc: Screen.new(), at: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, over_pin: NOTHING
+        screen_w: 0.0f32, screen_h: 0.0f32, gs: 1.0f32, scale_to: 4.0f32, zoom_x: 0.0f32, zoom_y: 0.0f32, follow: true, alive: true, saved_ns: 0u64, fov: 70.0f64, slime_x: 0i32, slime_z: 0i32, slime_seed: 0i64
         done: std.sync.Shared.new_mutex<Vec<Baked>>([])
         running: 0u32, kits: [], tiles: [], index: Map2 { by_key: std.Map.new() }, atlas: Atlas.new(), dim: 0i32
         seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32), sums: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64(), 0u32)
         changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
         broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
-        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, whole_ns: 0u64, placed_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64
+        arrows: 0u64, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, whole_ns: 0u64, placed_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64
     }
 }
 
@@ -113,7 +135,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { card: _, chart: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
+    let Map { card: _, chart: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, sums: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -153,6 +175,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
         marrow.Core.state_handle_set(h)
         let fresh: Map = std.hot.box_take<Map>(h)
         start_card(mut fresh)
+        load_icons()
         std.hot.box_put<Map>(h, move fresh)
     }
     let began: u64 = std.perf.now_ns()
@@ -179,11 +202,31 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.WorldR
         on_card(mut m, pos, now)
     }
     m.atlas.next_frame()
+    m.at = pos
+    follow_events(mut m, now)
+    keep_files(mut m, now)
+    let target: f64 = if m.prefs.value[P_NIGHT] == 1i32 { 0.0f64 } else if m.prefs.value[P_NIGHT] == 2i32 { 1.0f64 } else { night_at(m.here.time) }
+    m.night += std.f64.clamp(target - m.night, -0.02f64, 0.02f64)
+    if m.prefs.value[P_NIGHT] == 0i32 && !m.here.dim.ends_with("overworld") {
+        m.night = 0.0f64
+    }
+    m.hand.read()
     keys(mut m, players[0u64], pos, dim)
+    if m.follow {
+        let (u, v): (f64, f64) = centre(pos)
+        m.at_u = u
+        m.at_v = v
+    }
     if m.open {
-        draw_full(mut m, pos)
+        draw_screen(mut m, now)
+        draw_note(mut m, now)
     } else if !marrow.Core.gui_screen_open() {
-        draw_mini(mut m, pos)
+        if m.prefs.on(P_WAYWORLD) {
+            draw_in_world(mut m, now)
+        }
+        if m.prefs.on(P_MINIMAP) {
+            draw_mini(mut m, now)
+        }
     }
     if !m.card.on {
         send_out(mut m, pos, now)
@@ -256,7 +299,11 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
     })
     let loads: Passes = Passes.new(0u32)
     for f in move list {
-        m.chart.filed(m.card, mut loads, move f, now)
+        if f.what == .Text || f.what == .SaveText {
+            took_file(mut m, move f)
+        } else {
+            m.chart.filed(m.card, mut loads, move f, now)
+        }
     }
     loads.run()
     // As many tiles a frame as take the card a few milliseconds.
@@ -296,17 +343,27 @@ fn on_card(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core, marrow.
 
 const CANVAS_KEY: u64 = 0x44494F43414E0000u64
 
-/// Has the card draw a view and puts it on the HUD at `r`.
-fn draw_view(mut m: Map, canvas: u64, r: marrow.Rect, u: f64, v: f64, scale: f32, gs: f32, turn: f64, round: bool) needs { marrow.Core, marrow.UiV2, marrow.GpuV2 } {
+/// Draws the map at `r`, on the card or from sprites.
+fn draw_picture(mut m: Map, canvas: u64, r: marrow.Rect, u: f64, v: f64, scale: f32, gs: f32, turn: f64, round: bool) needs { marrow.Core, marrow.UiV2, marrow.GpuV2 } {
+    if !m.card.on {
+        fill(r, 0x2A2E38FFu32)
+        draw_tiles(mut m, r, u, v, scale, gs)
+        return
+    }
     let w: i32 = std.f32.round(r.w * gs).to_i32()
     let h: i32 = std.f32.round(r.h * gs).to_i32()
+    slime_table(mut m, u, v)
     let view: View = View {
-        canvas, w, h, u, v, unit: 1.0f64 / scale.to_f64(), turn, night: m.night, opacity: 1.0f64, round, flags: 0i32
-        grid: false, slime: false, spawns: false, slime_x: 0i32, slime_z: 0i32, seconds: std.f64.rem_euclid((marrow.Core.wall_time_ns() - m.started_ns).to_f64() / 1.0e9f64, 1200.0f64)
+        canvas, w, h, u, v, unit: 1.0f64 / scale.to_f64(), turn, night: m.night, opacity: if canvas == 0u64 { m.prefs.value[P_OPACITY].to_f64() / 100.0f64 } else { 1.0f64 }, round
+        flags: (if m.here.roof { 2i32 } else { 0i32 }) | (if m.prefs.value[P_QUALITY] == 1i32 { 8i32 } else { 0i32 })
+        grid: m.prefs.on(P_GRID) && scale > 0.7f32, slime: m.prefs.on(P_SLIME) && m.here.seed.is_some() && m.here.dim.ends_with("overworld"), spawns: m.prefs.on(P_SPAWNS)
+        slime_x: m.slime_x, slime_z: m.slime_z, seconds: std.f64.rem_euclid((marrow.Core.wall_time_ns() - m.started_ns).to_f64() / 1.0e9f64, 1200.0f64)
     }
     m.chart.want(view)
     let p: Passes = Passes.new(0u32)
     m.card.draw(mut p, view)
+    stroke_all(mut m, mut p, view, gs)
+    m.card.send_lines()
     p.run()
     // A canvas wider than a sprite can be takes four.
     let piece: i32 = (if canvas == 0u64 { MINI_CANVAS } else { CANVAS }).to_i32()
@@ -664,45 +721,7 @@ fn pressed(mut m: Map, key: u32, bit: u32) -> bool needs { marrow.Input } {
     down && !was
 }
 
-fn keys(mut m: Map, player: u32, pos: marrow.Vec3d, dim: i32) needs { marrow.Core, marrow.Input, marrow.WorldWrite } {
-    if m.open {
-        if marrow.Core.gui_screen_open() {
-            m.opening = 0u32
-        } else if m.opening > 0u32 {
-            m.opening -= 1u32
-        } else {
-            // Closed with Escape, or by the game.
-            m.open = false
-        }
-    }
-    if pressed(mut m, KEY_M, 1u32) {
-        if m.open {
-            let _: bool = marrow.WorldWrite.close_screen()
-            m.open = false
-        } else if !marrow.Core.gui_screen_open() {
-            if marrow.WorldWrite.open_screen(player, SCREEN, dim, 0i32, 0i32, 0i32) {
-                m.open = true
-                m.opening = 60u32
-                m.drag = false
-                let (u, v): (f64, f64) = centre(pos)
-                m.at_u = u
-                m.at_v = v
-            } else {
-                marrow.Core.log(.Warn, "Diorama: the host didn't open the map screen for player $player")
-            }
-        }
-    }
-    let closer: bool = pressed(mut m, KEY_EQUAL, 2u32)
-    let further: bool = pressed(mut m, KEY_MINUS, 4u32)
-    let step: f32 = if closer { 2.0f32 } else if further { 0.5f32 } else { 1.0f32 }
-    if !m.open && !marrow.Core.gui_screen_open() {
-        m.mini_scale = std.f32.clamp(m.mini_scale * step, 0.5f32, 8.0f32)
-    }
-}
 
-fn plate(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
-    marrow.UiV2.surface(r, marrow.SurfaceStyle { mode: marrow.SURF_SOLID_RECT, rgba0: rgba, rgba1: 0u32, radius_px: 0u8, border_half_px: 0u8, uv: (0u16, 0u16, 0u16, 0u16), aux: (0u8, 0u8, 0u8, 0u8), flags: 0u8 })
-}
 
 /// Draws the tiles in `r`, with map point `(u, v)` in its middle, `scale` screen pixels to a map unit and
 /// `gs` to a logical pixel.
@@ -730,85 +749,469 @@ fn draw_tiles(mut m: Map, r: marrow.Rect, u: f64, v: f64, scale: f32, gs: f32) n
     marrow.UiV2.pop_clip()
 }
 
-/// The player's arrow, turned to one of 32 ways, 15 pixels a side.
-fn draw_arrow(mut m: Map, x: f32, y: f32, yaw: f32) needs { marrow.UiV2 } {
-    let turn: u32 = (std.f32.round((yaw - std.f32.floor(yaw / 360.0f32) * 360.0f32) / 11.25f32).to_u32()) & 31u32
-    if ((m.arrows >> turn) & 1u32) == 0u32 {
-        let a: f64 = turn.to_f64() * std.f64.PI / 16.0f64
-        // Where the arrow points on the map: south is down, and yaw 0.
-        let (dx, dy): (f64, f64) = (-std.f64.sin(a), std.f64.cos(a))
-        let raw: std.bytes.Bytes = std.bytes.Bytes.new()
-        for py in 0i32..15i32 {
-            for px in 0i32..15i32 {
-                let (qx, qy): (f64, f64) = (px.to_f64() - 7.0f64, py.to_f64() - 7.0f64)
-                let along: f64 = qx * dx + qy * dy
-                let side: f64 = std.f64.abs(qx * dy - qy * dx)
-                let inside: f64 = std.f64.min((6.5f64 - along) * 0.42f64 - side, along + 5.0f64 - (4.6f64 - side) * 0.55f64)
-                raw.push_u32_le(if inside > 1.0f64 { 0xFFFFFFFFu32 } else if inside > -0.35f64 { 0xFF202020u32 } else { 0u32 })
+
+/// How far into the night it is, 0 by day to 1.
+fn night_at(time: i64) -> f64 {
+    let t: f64 = (time % 24000i64).to_f64()
+    if t < 12000.0f64 { std.f64.clamp(1.0f64 - t / 700.0f64, 0.0f64, 1.0f64) * 0.35f64 } else if t < 13700.0f64 { (t - 12000.0f64) / 1700.0f64 } else if t < 22300.0f64 { 1.0f64 } else { 1.0f64 - (t - 22300.0f64) / 1700.0f64 * 0.65f64 }
+}
+
+fn keys(mut m: Map, player: u32, pos: marrow.Vec3d, dim: i32) needs { marrow.Core, marrow.Input, marrow.WorldWrite } {
+    if m.open {
+        if marrow.Core.gui_screen_open() {
+            m.opening = 0u32
+        } else if m.opening > 0u32 {
+            m.opening -= 1u32
+        } else {
+            // Closed with Escape, or by the game.
+            m.open = false
+            m.sc.page = .Map
+            m.sc.menu = false
+            m.sc.tool = .None
+            m.sc.line = []
+        }
+    }
+    // Read whatever happens, so a key held through a text box isn't pressed when it closes.
+    let map: bool = pressed(mut m, 77u32, 1u32)
+    let closer: bool = pressed(mut m, 61u32, 2u32)
+    let further: bool = pressed(mut m, 45u32, 4u32)
+    let new: bool = pressed(mut m, 66u32, 8u32)
+    let list: bool = pressed(mut m, 85u32, 16u32)
+    let home: bool = pressed(mut m, 32u32, 32u32)
+    let light: bool = pressed(mut m, 76u32, 64u32)
+    let back: bool = pressed(mut m, 90u32, 128u32)
+    if m.sc.typing {
+        return
+    }
+    if m.open {
+        if map {
+            close(mut m)
+        } else if home && m.sc.tool == .None {
+            m.follow = true
+        } else if light {
+            m.prefs.set(P_NIGHT, (m.prefs.value[P_NIGHT] + 1i32) % 3i32)
+        } else if back && marrow.Input.key_down(341u32) {
+            undo(mut m)
+        } else if closer {
+            let (w, h): (f32, f32) = (m.screen_w, m.screen_h)
+            zoom_by(mut m, 1.6f32, w, h)
+        } else if further {
+            let (w, h): (f32, f32) = (m.screen_w, m.screen_h)
+            zoom_by(mut m, 0.625f32, w, h)
+        }
+        return
+    }
+    if marrow.Core.gui_screen_open() {
+        return
+    }
+    let step: f32 = if closer { 1.4142f32 } else if further { 0.70711f32 } else { 1.0f32 }
+    m.mini_scale = std.f32.clamp(m.mini_scale * step, 0.5f32, 12.0f32)
+    if map || new || list {
+        if !marrow.WorldWrite.open_screen(player, SCREEN, dim, 0i32, 0i32, 0i32) {
+            marrow.Core.log(.Warn, "Diorama: the host didn't open the map screen for player $player")
+            return
+        }
+        m.open = true
+        m.opening = 60u32
+        m.drag = false
+        m.follow = true
+        m.sc.scroll = 0.0f32
+        if new {
+            edit(mut m, NOTHING, std.f64.floor(pos.x).to_i32(), std.f64.floor(pos.y).to_i32(), std.f64.floor(pos.z).to_i32())
+        } else if list {
+            m.sc.page = .Waypoints
+        }
+    }
+}
+
+/// Where the player died or slept, and temporary waypoints reached.
+fn follow_events(mut m: Map, now: u64) needs { marrow.Core } {
+    if m.here.world.len() == 0u64 || !m.pins.read {
+        return
+    }
+    let living: bool = m.here.health > 0.0f64
+    if m.alive && !living && m.prefs.on(P_DEATHS) {
+        let (x, y, z): (i32, i32, i32) = (std.f64.floor(m.at.x).to_i32(), std.f64.floor(m.at.y).to_i32(), std.f64.floor(m.at.z).to_i32())
+        let _: u64 = m.pins.add("Death", x, y, z, m.here.dim, 0xE5484Du32, "DEATH", now)
+    }
+    m.alive = living
+    let bed: str = m.here.bed.clone()
+    if bed.len() > 0u64 && m.prefs.on(P_BEDS) {
+        let part: Vec<str> = []
+        let from: u64 = 0u64
+        for i in 0u64..bed.len() + 1u64 {
+            if i == bed.len() || bed.byte(i) == 44u8 {
+                part.push(bed[from..i].clone())
+                from = i + 1u64
             }
         }
-        if marrow.UiV2.sprite_upload(ARROW + turn.to_u64(), 15u32, 15u32, raw.view_of()) {
-            m.arrows = m.arrows | (1u32 << turn)
+        if part.len() == 4u64 {
+            let (x, y, z): (i32, i32, i32) = ((whole_of(part[1u64]) ?? 0i64).to_i32(), (whole_of(part[2u64]) ?? 0i64).to_i32(), (whole_of(part[3u64]) ?? 0i64).to_i32())
+            let known: bool = false
+            for i in 0u64..m.pins.all.len() {
+                if m.pins.all[i].kind == "BED" && m.pins.all[i].dimension == part[0u64] {
+                    known = true
+                    if m.pins.all[i].x != x || m.pins.all[i].y != y || m.pins.all[i].z != z {
+                        m.pins.all[i].x = x
+                        m.pins.all[i].y = y
+                        m.pins.all[i].z = z
+                        m.pins.changed = true
+                    }
+                }
+            }
+            if !known {
+                let _: u64 = m.pins.add("Bed", x, y, z, part[0u64], 0x0090FFu32, "BED", now)
+            }
         }
     }
-    let _: bool = marrow.UiV2.sprite(ARROW + turn.to_u64(), marrow.Rect { x: 0.0f32, y: 0.0f32, w: 15.0f32, h: 15.0f32 }, marrow.Rect { x: x - 7.0f32, y: y - 7.0f32, w: 15.0f32, h: 15.0f32 }, 0xFFFFFFFFu32)
-}
-
-fn draw_mini(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2, marrow.GpuV2 } {
-    let (w, h): (f32, f32) = marrow.UiV2.viewport()
-    let size: f32 = std.f32.round(std.f32.min(w, h) * 0.28f32 / 2.0f32) * 2.0f32
-    let r: marrow.Rect = marrow.Rect { x: w - size - 8.0f32, y: 8.0f32, w: size, h: size }
-    plate(marrow.Rect { x: r.x - 2.0f32, y: r.y - 2.0f32, w: size + 4.0f32, h: size + 4.0f32 }, 0x101014FFu32)
-    plate(r, 0x2A2E38FFu32)
-    let (u, v): (f64, f64) = centre(pos)
-    let (scale, gs): (f32, f32) = (m.mini_scale, marrow.UiV2.pixel_scale())
-    if m.card.on {
-        draw_view(mut m, 0u64, r, u, v, scale, gs, 0.0f64, false)
-    } else {
-        draw_tiles(mut m, r, u, v, scale, gs)
+    let i: u64 = m.pins.all.len()
+    while i > 0u64 {
+        i -= 1u64
+        let p: Pin = m.pins.all[i].clone()
+        let ends: bool = p.kind == "TEMPORARY" || (p.kind == "DEATH" && m.prefs.on(P_REACHED) && living && now / 1000000u64 > p.created.to_u64() + 10000u64)
+        if ends && p.dimension == m.here.dim && away(m, p.x.to_f64() + 0.5f64, p.y.to_f64(), p.z.to_f64() + 0.5f64) < 4.0f64 {
+            let _: Option<Pin> = (try m.pins.all.remove(i)).ok()
+            m.pins.changed = true
+        }
     }
-    let cam: marrow.CameraPose = marrow.Core.camera_pose()
-    draw_arrow(mut m, r.x + size * 0.5f32, r.y + size * 0.5f32, cam.yaw)
-    let text: str = "${std.f64.floor(pos.x).to_i64()}, ${std.f64.floor(pos.y).to_i64()}, ${std.f64.floor(pos.z).to_i64()}"
-    let tw: f32 = marrow.UiV2.measure_text(text, 0u8, 1.0f32, marrow.GLYPH_FLAG_SHADOW)
-    marrow.UiV2.glyph_run("coords", text, std.f32.round(r.x + (size - tw) * 0.5f32), r.y + size + 6.0f32, 0u8, 1.0f32, 0xFFFFFFFFu32, marrow.GLYPH_FLAG_SHADOW)
 }
 
-fn draw_full(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2, marrow.Input, marrow.GpuV2 } {
+const SETTINGS_FILE: u64 = 1u64
+const JAVA_FILE: u64 = 2u64
+const PINS_FILE: u64 = 3u64
+const SKETCH_FILE: u64 = 4u64
+
+/// Reads the settings, waypoints and drawings when the game or a world starts, and saves them a moment after they change.
+fn keep_files(mut m: Map, now: u64) needs { marrow.Core } {
+    let base: str = "${marrow.Core.cfg_get_str("game_dir", ".")}/diorama"
+    if m.prefs_state == 0u32 {
+        // This mod's own settings, and before it has any, the Java mod's.
+        if start_file(m.filed, .Text, SETTINGS_FILE, "$base/marrow.json", [], []) {
+            m.prefs_state = 1u32
+        }
+    } else if m.prefs_state == 2u32 {
+        if start_file(m.filed, .Text, JAVA_FILE, "$base/config.json", [], []) {
+            m.prefs_state = 3u32
+        }
+    }
+    if m.here.world.len() == 0u64 {
+        return
+    }
+    let pins: str = "$base/${m.here.world}/waypoints.json"
+    if m.pins.path != pins {
+        m.pins = Pins.new()
+        m.sketches = Sketches.new()
+        m.pins.path = pins.clone()
+        m.sketches.path = "$base/${m.here.world}/drawings.json"
+        let _: bool = start_file(m.filed, .Text, PINS_FILE, pins, [], [])
+        let _: bool = start_file(m.filed, .Text, SKETCH_FILE, m.sketches.path, [], [])
+    }
+    if now - m.saved_ns < 1000000000u64 {
+        return
+    }
+    if m.prefs.changed && m.prefs_state == 4u32 {
+        if start_file(m.filed, .SaveText, SETTINGS_FILE, "$base/marrow.json", bytes_of(m.prefs.write()), []) {
+            m.prefs.changed = false
+            m.saved_ns = now
+        }
+    }
+    if m.pins.changed && m.pins.read {
+        if start_file(m.filed, .SaveText, PINS_FILE, m.pins.path, bytes_of(m.pins.write()), []) {
+            m.pins.changed = false
+            m.saved_ns = now
+        }
+    }
+    if m.sketches.changed && m.sketches.read {
+        if start_file(m.filed, .SaveText, SKETCH_FILE, m.sketches.path, bytes_of(m.sketches.write()), []) {
+            m.sketches.changed = false
+            m.saved_ns = now
+        }
+    }
+}
+
+fn bytes_of(s: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    b.into_vec()
+}
+
+fn took_file(mut m: Map, move f: Filed) {
+    if f.what == .SaveText {
+        return
+    }
+    if f.key == SETTINGS_FILE {
+        m.prefs_state = if f.ok { 4u32 } else { 2u32 }
+        if f.ok {
+            m.prefs.read(f.pixels)
+        }
+    } else if f.key == JAVA_FILE {
+        m.prefs_state = 4u32
+        if f.ok {
+            m.prefs.read(f.pixels)
+        }
+    } else if f.key == PINS_FILE && f.path == m.pins.path {
+        m.pins.read = true
+        if f.ok {
+            m.pins.load(f.pixels)
+        }
+    } else if f.key == SKETCH_FILE && f.path == m.sketches.path {
+        m.sketches.read = true
+        if f.ok {
+            m.sketches.load(f.pixels)
+        }
+    }
+}
+
+/// How far the minimap's picture turns for the way the player looks to point up the screen. The picture is
+/// shorter north to south than east to west, so this isn't quite the look itself.
+fn turn_of(yaw: f32) -> f64 {
+    let a: f64 = yaw.to_f64() * 0.017453292519943295f64
+    -std.f64.PI / 2.0f64 - std.f64.atan2(std.f64.cos(a) * SIN, -std.f64.sin(a))
+}
+
+fn draw_mini(mut m: Map, now: u64) needs { marrow.Core, marrow.UiV2, marrow.GpuV2, marrow.Input } {
     let (w, h): (f32, f32) = marrow.UiV2.viewport()
     let gs: f32 = marrow.UiV2.pixel_scale()
-    let r: marrow.Rect = marrow.Rect { x: 0.0f32, y: 0.0f32, w, h }
-    let (mx, my): (f32, f32) = marrow.Input.mouse_pos()
-    let down: bool = (marrow.Input.mouse_buttons() & 1u32) != 0u32
-    if down && m.drag {
-        m.at_u -= ((mx - m.last_x) * gs / m.scale).to_f64()
-        m.at_v -= ((my - m.last_y) * gs / m.scale).to_f64()
+    let info: Vec<str> = []
+    if m.prefs.on(P_COORDS) {
+        info.push("${std.f64.floor(m.at.x).to_i64()}, ${std.f64.floor(m.at.y).to_i64()}, ${std.f64.floor(m.at.z).to_i64()}")
     }
-    m.drag = down
-    m.last_x = mx
-    m.last_y = my
-    // The wheel as the UI keeps it: how far a list a thousand lines either way would have scrolled.
-    let wheel: f32 = 1000.0f32 - marrow.UiV2.scroll_offset("zoom", r, 2000.0f32 + h, h, 1.0f32)
-    if wheel != 0.0f32 {
-        marrow.UiV2.set_scroll_offset("zoom", 1000.0f32)
+    if m.prefs.on(P_BIOME) && m.here.biome.len() > 0u64 {
+        info.push(title(m.here.biome))
     }
-    if wheel != 0.0f32 && wheel != 1000.0f32 {
-        // Zooms about the pointer.
-        let old: f32 = m.scale
-        m.scale = std.f32.clamp(if wheel > 0.0f32 { old * 2.0f32 } else { old * 0.5f32 }, 0.5f32, 16.0f32)
-        let k: f64 = ((1.0f32 / old - 1.0f32 / m.scale) * gs).to_f64()
-        m.at_u += (mx - w * 0.5f32).to_f64() * k
-        m.at_v += (my - h * 0.5f32).to_f64() * k
+    if m.prefs.value[P_CLOCK] != 0i32 {
+        info.push(clock(m.here.time, m.prefs.value[P_CLOCK] == 1i32))
     }
-    marrow.UiV2.capture_mouse()
-    plate(r, 0x2A2E38FFu32)
-    let (u, v, scale): (f64, f64, f32) = (m.at_u, m.at_v, m.scale)
-    if m.card.on {
-        draw_view(mut m, 1u64, r, u, v, scale, gs, 0.0f64, false)
-    } else {
-        draw_tiles(mut m, r, u, v, scale, gs)
-    }
-    let (pu, pv): (f64, f64) = centre(pos)
+    let words: f32 = m.prefs.value[P_TEXT].to_f32() / 100.0f32
+    let low: f32 = info.len().to_f32() * 10.0f32 * words
+    let big: bool = marrow.Input.key_down(90u32)
+    let size: f32 = std.f32.min(if big { m.prefs.value[P_ENLARGED] } else { m.prefs.value[P_SIZE] }.to_f32(), std.f32.min(w - 16.0f32, h - low - 20.0f32))
+    let corner: i32 = m.prefs.value[P_CORNER]
+    let x: f32 = if (corner & 1i32) == 1i32 { w - size - 6.0f32 } else { 6.0f32 }
+    let y: f32 = if corner < 2i32 { 6.0f32 } else { h - size - low - 10.0f32 }
+    let r: marrow.Rect = rect(x, y, size, size)
+    let round: bool = m.prefs.value[P_SHAPE] == 1i32
     let cam: marrow.CameraPose = marrow.Core.camera_pose()
-    draw_arrow(mut m, std.f32.round(w * 0.5f32 + ((pu - u) * (scale / gs).to_f64()).to_f32()), std.f32.round(h * 0.5f32 + ((pv - v) * (scale / gs).to_f64()).to_f32()), cam.yaw)
+    let turn: f64 = if m.prefs.on(P_NORTH) { 0.0f64 } else { turn_of(cam.yaw) }
+    let frame: i32 = m.prefs.value[P_FRAME]
+    if frame != 2i32 {
+        let (dark, edge): (u32, u32) = if frame == 0i32 { (0x0D1016FFu32, 0x59616EFFu32) } else { (0x2B2B2BFFu32, 0xC6C6C6FFu32) }
+        let q: u8 = if round { std.f32.round(size * 0.5f32 + 2.0f32).to_u8() } else { 0u8 }
+        rounded(rect(r.x - 3.0f32, r.y - 3.0f32, size + 6.0f32, size + 6.0f32), dark, if round { q + 1u8 } else { 2u8 })
+        rounded(rect(r.x - 2.0f32, r.y - 2.0f32, size + 4.0f32, size + 4.0f32), edge, q)
+        rounded(rect(r.x - 1.0f32, r.y - 1.0f32, size + 2.0f32, size + 2.0f32), dark, if round { q - 1u8 } else { 0u8 })
+    }
+    let (u, v): (f64, f64) = centre(m.at)
+    let scale: f32 = m.mini_scale * (if big { 1.0f32 } else { 1.0f32 })
+    draw_picture(mut m, 0u64, r, u, v, scale, gs, turn, round)
+    let f: Frame = Frame { r, u, v, k: (scale / gs).to_f64(), cos: std.f64.cos(turn), sin: std.f64.sin(turn), round }
+    draw_marks(mut m, f, false, now)
+    let k: f32 = m.prefs.value[P_ARROW].to_f32() / 100.0f32
+    draw_arrow_at(mut m, r.x + size * 0.5f32, r.y + size * 0.5f32, if m.prefs.on(P_NORTH) { cam.yaw } else { 180.0f32 }, k)
+    if m.prefs.on(P_COMPASS) {
+        let letters: [str; 4] = ["N", "E", "S", "W"]
+        for i in 0u64..4u64 {
+            let a: f64 = i.to_f64() * std.f64.PI * 0.5f64 + turn
+            let (dx, dy): (f64, f64) = (std.f64.sin(a), -std.f64.cos(a))
+            let reach: f64 = if round { 1.0f64 } else { std.f64.max(std.f64.abs(dx), std.f64.abs(dy)) }
+            let half: f64 = size.to_f64() * 0.5f64 - 5.0f64
+            let (bx, by): (f32, f32) = (r.x + size * 0.5f32 + (dx / reach * half).to_f32(), r.y + size * 0.5f32 + (dy / reach * half).to_f32())
+            rounded(rect(std.f32.round(bx) - 4.0f32, std.f32.round(by) - 5.0f32, 9.0f32, 10.0f32), 0x101418B0u32, 2u8)
+            centred(letters[i], std.f32.round(bx) + 1.0f32, std.f32.round(by) - 3.0f32, 1.0f32, if i == 0u64 { 0xFF6B6BFFu32 } else { 0xFFFFFFFFu32 })
+        }
+    }
+    for i in 0u64..info.len() {
+        let tw: f32 = width_of(info[i], words)
+        let tx: f32 = std.f32.clamp(r.x + (size - tw) * 0.5f32, 3.0f32, w - tw - 3.0f32)
+        text(info[i], std.f32.round(tx), r.y + size + 6.0f32 + i.to_f32() * 10.0f32 * words, words, 0xFFFFFFFFu32)
+    }
+}
+
+fn clock(time: i64, twelve: bool) -> str {
+    let t: i64 = (time + 6000i64) % 24000i64
+    let (hour, minute): (i64, i64) = (t / 1000i64, (t % 1000i64) * 60i64 / 1000i64)
+    let mm: str = if minute < 10i64 { "0$minute" } else { "$minute" }
+    if !twelve {
+        return "$hour:$mm"
+    }
+    let h12: i64 = if hour % 12i64 == 0i64 { 12i64 } else { hour % 12i64 }
+    "$h12:$mm ${if hour < 12i64 { "AM" } else { "PM" }}"
+}
+
+/// Waypoints floating in the world: a pin on the screen where each one is, its distance when you look at it.
+fn draw_in_world(mut m: Map, now: u64) needs { marrow.Core, marrow.UiV2 } {
+    let (w, h): (f32, f32) = marrow.UiV2.viewport()
+    let cam: marrow.CameraPose = marrow.Core.camera_pose()
+    let (yaw, pitch): (f64, f64) = (cam.yaw.to_f64() * 0.017453292519943295f64, cam.pitch.to_f64() * 0.017453292519943295f64)
+    let (sy, cy, sp, cp): (f64, f64, f64, f64) = (std.f64.sin(yaw), std.f64.cos(yaw), std.f64.sin(pitch), std.f64.cos(pitch))
+    let focal: f64 = h.to_f64() * 0.5f64 / std.f64.tan(m.here.fov * 0.5f64 * 0.017453292519943295f64)
+    let limit: f64 = m.prefs.value[P_FARTHEST].to_f64()
+    let size: f32 = m.prefs.value[P_PINWORLD].to_f32() / 100.0f32
+    let fade: f32 = m.prefs.value[P_PINWORLDFADE].to_f32() / 100.0f32
+    // Farthest first, so nearer ones lie over them.
+    let order: Vec<(f64, u64)> = []
+    for i in 0u64..m.pins.all.len() {
+        let p: Pin = m.pins.all[i].clone()
+        if !p.visible || !p.in_world {
+            continue
+        }
+        if p.stands(m.here.dim) is .Some((x, y, z, _)) {
+            let far: f64 = away(m, x, y, z)
+            if limit <= 0.0f64 || far <= limit {
+                order.push((far, i))
+            }
+        }
+    }
+    for a in 1u64..std.num.max(1u64, order.len()) {
+        let k: u64 = a
+        while k > 0u64 && order[k].0 > order[k - 1u64].0 {
+            let t: (f64, u64) = order[k]
+            order[k] = order[k - 1u64]
+            order[k - 1u64] = t
+            k -= 1u64
+        }
+    }
+    for n in 0u64..order.len() {
+        let (far, i): (f64, u64) = order[n]
+        let p: Pin = m.pins.all[i].clone()
+        let .Some((x, y, z, other)) = p.stands(m.here.dim) else {
+            continue
+        }
+        let (dx, dy, dz): (f64, f64, f64) = (x - cam.x, y + 1.0f64 - cam.y, z - cam.z)
+        // Right, up and forward of the camera: yaw 0 looks south, and turns to the west.
+        let right: f64 = -(dx * cy + dz * sy)
+        let flat: f64 = dz * cy - dx * sy
+        let ahead: f64 = flat * cp - dy * sp
+        let up: f64 = dy * cp + flat * sp
+        if ahead < 0.1f64 {
+            continue
+        }
+        let sx: f32 = w * 0.5f32 + (right / ahead * focal).to_f32()
+        let ty: f32 = h * 0.5f32 - (up / ahead * focal).to_f32()
+        if sx < -40.0f32 || sx > w + 40.0f32 || ty < -40.0f32 || ty > h + 40.0f32 {
+            continue
+        }
+        if m.prefs.value[P_BEAMS] == 2i32 || (m.prefs.value[P_BEAMS] == 1i32 && p.kind == "TEMPORARY") {
+            draw_beam(p.colour, dx, z - cam.z, cam.y, cy, sy, cp, sp, focal, w, h, far)
+        }
+        let look: bool = std.f32.abs(sx - w * 0.5f32) < 16.0f32 && std.f32.abs(ty - h * 0.5f32) < 18.0f32
+        // Close by, a pin thins out so it doesn't stand in the way.
+        let near: f32 = std.f64.clamp((far - 2.0f64) / 6.0f64, 0.25f64, 1.0f64).to_f32()
+        draw_pin(p, std.f32.round(sx), std.f32.round(ty), size, fade * near, other)
+        let style: i32 = m.prefs.value[P_LABELS]
+        if style == 1i32 || style == 2i32 || look {
+            let s: str = if style == 2i32 && !look { distance(far) } else { "${p.name} · ${distance(far)}" }
+            let tw: f32 = width_of(s, 1.0f32)
+            let lx: f32 = std.f32.round(sx - tw * 0.5f32)
+            rounded(rect(lx - 3.0f32, ty + 3.0f32, tw + 6.0f32, 12.0f32), 0x0C1017A8u32, 3u8)
+            text(s, lx, std.f32.round(ty) + 5.0f32, 1.0f32, INK)
+        }
+    }
+}
+
+/// A beam of light over a waypoint: where its foot and its top are on screen, and strips between.
+fn draw_beam(colour: u32, dx: f64, dz: f64, eye: f64, cy: f64, sy: f64, cp: f64, sp: f64, focal: f64, w: f32, h: f32, far: f64) needs { marrow.UiV2 } {
+    let right: f64 = -(dx * cy + dz * sy)
+    let flat: f64 = dz * cy - dx * sy
+    let last: Option<(f32, f32)> = .None
+    for i in 0i32..49i32 {
+        let dy: f64 = -64.0f64 + i.to_f64() * 8.0f64 - eye
+        let ahead: f64 = flat * cp - dy * sp
+        if ahead < 0.5f64 {
+            last = .None
+            continue
+        }
+        let sx: f32 = w * 0.5f32 + (right / ahead * focal).to_f32()
+        let ty: f32 = h * 0.5f32 - ((dy * cp + flat * sp) / ahead * focal).to_f32()
+        if last is .Some((lx, ly)) {
+            let wide: f32 = std.f64.clamp(focal * 0.35f64 / ahead, 0.75f64, 14.0f64).to_f32()
+            let (a, b): (f32, f32) = (std.f32.clamp(std.f32.min(ty, ly), -8.0f32, h + 8.0f32), std.f32.clamp(std.f32.max(ty, ly), -8.0f32, h + 8.0f32))
+            if b - a > 0.2f32 {
+                let mid: f32 = (sx + lx) * 0.5f32
+                fill(rect(mid - wide, a, wide * 2.0f32, b - a), (colour << 8) | 0x30u32)
+                fill(rect(mid - wide * 0.4f32, a, wide * 0.8f32, b - a), (colour << 8) | 0x90u32)
+            }
+        }
+        last = .Some((sx, ty))
+    }
+}
+
+/// Which chunks around the view are slime chunks, a bit each, from the world's seed as the game works it out.
+@overflow(wrap)
+fn slime_table(mut m: Map, u: f64, v: f64) needs { marrow.GpuV2 } {
+    let .Some(seed) = m.here.seed else {
+        return
+    }
+    if !m.prefs.on(P_SLIME) {
+        return
+    }
+    let x0: i32 = ((std.f64.floor(u / 16.0f64).to_i32() - 128i32) >> 5) << 5
+    let z0: i32 = ((std.f64.floor(v / SIN / 16.0f64).to_i32() - 128i32) >> 5) << 5
+    if x0 == m.slime_x && z0 == m.slime_z && seed == m.slime_seed {
+        return
+    }
+    m.slime_x = x0
+    m.slime_z = z0
+    m.slime_seed = seed
+    let bits: Vec<u32> = []
+    for z in z0..z0 + 256i32 {
+        for word in 0i32..8i32 {
+            let b: u32 = 0u32
+            for k in 0i32..32i32 {
+                if slimy(seed, x0 + word * 32i32 + k, z) {
+                    b = b | (1u32 << k.to_u32())
+                }
+            }
+            bits.push(b)
+        }
+    }
+    write_words(m.card.slime, bits)
+}
+
+@overflow(wrap)
+fn slimy(seed: i64, x: i32, z: i32) -> bool {
+    let s: i64 = seed + (x * x * 4987142i32).to_i64() + (x * 5947611i32).to_i64() + (z * z).to_i64() * 4392871i64 + (z * 389711i32).to_i64()
+    let r: u64 = ((s ^ 987234911i64).to_u64() ^ 0x5DEECE66Du64) & 0xFFFFFFFFFFFFu64
+    // Java's `Random.nextInt(10)`: 31 bits, and again in the rare case they'd be uneven.
+    for k in 0u32..8u32 {
+        r = (r * 0x5DEECE66Du64 + 11u64) & 0xFFFFFFFFFFFFu64
+        let bits: i32 = (r >> 17u64).to_i32()
+        let v: i32 = bits % 10i32
+        if bits - v + 9i32 >= 0i32 {
+            return v == 0i32
+        }
+    }
+    false
+}
+
+fn draw_arrow_at(mut m: Map, x: f32, y: f32, yaw: f32, k: f32) needs { marrow.UiV2 } {
+    let turn: u32 = (std.f32.round((yaw - std.f32.floor(yaw / 360.0f32) * 360.0f32) / 5.625f32).to_u32()) & 63u32
+    if ((m.arrows >> turn.to_u64()) & 1u64) == 0u64 {
+        let a: f64 = turn.to_f64() * std.f64.PI / 32.0f64
+        // Where the arrow points on the map: south is down, and yaw 0. Drawn at four times its size, smooth.
+        let (dx, dy): (f64, f64) = (-std.f64.sin(a), std.f64.cos(a))
+        let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+        for py in 0i32..48i32 {
+            for px in 0i32..48i32 {
+                let (qx, qy): (f64, f64) = ((px.to_f64() - 23.5f64) / 3.2f64, (py.to_f64() - 23.5f64) / 3.2f64)
+                let along: f64 = qx * dx + qy * dy
+                let side: f64 = std.f64.abs(qx * dy - qy * dx)
+                let deep: f64 = std.f64.min((6.4f64 - along) * 0.42f64 - side * 0.92f64, (along + 5.0f64 - (4.8f64 - side) * 0.5f64) * 0.9f64)
+                let white: f64 = std.f64.clamp((deep - 0.7f64) * 3.2f64 + 0.5f64, 0.0f64, 1.0f64)
+                let dark: f64 = std.f64.clamp((deep + 0.45f64) * 3.2f64 + 0.5f64, 0.0f64, 1.0f64)
+                let c: u32 = std.f64.round(24.0f64 + white * 231.0f64).to_u32()
+                raw.push_u32_le((std.f64.round(dark * 255.0f64).to_u32() << 24) | (c << 16) | (c << 8) | c)
+            }
+        }
+        if marrow.UiV2.sprite_upload(ARROW + turn.to_u64(), 48u32, 48u32, raw.view_of()) {
+            m.arrows = m.arrows | (1u64 << turn.to_u64())
+        }
+    }
+    let e: f32 = 15.0f32 * k
+    let _: bool = marrow.UiV2.sprite(ARROW + turn.to_u64(), rect(0.0f32, 0.0f32, 48.0f32, 48.0f32), rect(x - e * 0.5f32, y - e * 0.5f32, e, e), 0xFFFFFFFFu32)
+}
+
+fn draw_arrow(mut m: Map, x: f32, y: f32, yaw: f32) needs { marrow.UiV2 } {
+    let k: f32 = m.prefs.value[P_ARROW].to_f32() / 100.0f32
+    draw_arrow_at(mut m, x, y, yaw, k)
 }

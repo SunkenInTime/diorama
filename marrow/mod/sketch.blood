@@ -1,0 +1,151 @@
+namespace diorama
+
+// Drawing on the map: strokes, areas and notes, in the Java mod's own `drawings.json`. Their points are map
+// units, so they stay put at every zoom.
+
+pub struct Sketch {
+    pub id: str
+    /// STROKE, AREA or NOTE.
+    pub kind: str
+    pub dimension: str
+    pub colour: u32
+    pub points: Vec<f64>
+    pub text: str
+}
+
+pub struct Sketches {
+    pub all: Vec<Sketch>
+    pub path: str
+    pub changed: bool
+    pub read: bool
+    asked: bool
+}
+
+pub fn Sketches.new() -> Sketches { Sketches { all: [], path: "", changed: false, read: false, asked: false } }
+
+pub fn Sketches.load(mut s: Sketches, raw: [u8]) {
+    s.read = true
+    let list: std.json.Cursor = std.json.Cursor.new(raw)
+    for n in 0u64..20000u64 {
+        let got: Option<std.json.Cursor> = match (try list.next_elem()) {
+            .Ok(v) => v,
+            .Err(_) => .None,
+        }
+        let .Some(c) = got else {
+            break
+        }
+        let points: Vec<f64> = []
+        let field: Option<std.json.Cursor> = match (try c.get_field("points")) {
+            .Ok(v) => v,
+            .Err(_) => .None,
+        }
+        {
+            if field is .Some(p) {
+                let q: std.json.Cursor = p.clone()
+                for k in 0u64..100000u64 {
+                    let e: Option<std.json.Cursor> = match (try q.next_elem()) {
+                        .Ok(v) => v,
+                        .Err(_) => .None,
+                    }
+                    let .Some(v) = e else {
+                        break
+                    }
+                    points.push((try v.as_f64()).ok() ?? 0.0f64)
+                }
+            }
+        }
+        // Only ones drawn with north up: this map doesn't turn its camera.
+        if points.len() >= 2u64 && int_in(c, "turns", 0i64) == 0i64 {
+            s.all.push(Sketch { id: text_in(c, "id", ""), kind: text_in(c, "kind", "STROKE"), dimension: text_in(c, "dimension", ""), colour: (int_in(c, "color", -1i64) & 0xFFFFFFi64).to_u32(), points: move points, text: text_in(c, "text", "") })
+        }
+    }
+}
+
+fn plain(v: f64) -> str {
+    let k: i64 = std.f64.round(v * 100.0f64).to_i64()
+    let (sign, a): (str, i64) = if k < 0i64 { ("-", -k) } else { ("", k) }
+    let r: i64 = a % 100i64
+    "$sign${a / 100i64}.${if r < 10i64 { "0" } else { "" }}$r"
+}
+
+pub fn Sketches.write(s: Sketches) -> str {
+    let b: std.text.Builder = std.text.Builder.new()
+    b.push_str("[")
+    for i in 0u64..s.all.len() {
+        let d: Sketch = s.all[i].clone()
+        let colour: i64 = d.colour.to_i64() - 0x1000000i64
+        b.push_str(if i == 0u64 { "\n  {" } else { ",\n  {" })
+        b.push_str("\"id\": ${std.json.encode<str>(d.id)}, \"kind\": \"${d.kind}\", \"dimension\": ${std.json.encode<str>(d.dimension)}, \"color\": $colour, \"turns\": 0, \"text\": ${std.json.encode<str>(d.text)}, \"points\": [")
+        for k in 0u64..d.points.len() {
+            if k > 0u64 {
+                b.push_str(", ")
+            }
+            b.push_str(plain(d.points[k]))
+        }
+        b.push_str("]}")
+    }
+    b.push_str("\n]\n")
+    b.finish()
+}
+
+pub fn Sketches.add(mut s: Sketches, kind: str, dimension: str, colour: u32, move points: Vec<f64>, text: str, now: u64) {
+    let a: u64 = std.hash.xxh64("$now/${s.all.len()}", 11u64)
+    let b: u64 = std.hash.xxh64("$kind/$now", a)
+    s.all.push(Sketch {
+        id: "${hex(a >> 32u64, 8u32)}-${hex((a >> 16u64) & 0xFFFFu64, 4u32)}-4${hex(a & 0xFFFu64, 3u32)}-8${hex(b >> 52u64, 3u32)}-${hex(b & 0xFFFFFFFFFFFFu64, 12u32)}"
+        kind: kind.clone(), dimension: dimension.clone(), colour, points: move points, text: text.clone()
+    })
+    s.changed = true
+}
+
+/// How far a map point is from a drawing's line, in map units.
+pub fn Sketch.far(d: Sketch, u: f64, v: f64) -> f64 {
+    let best: f64 = 1.0e18f64
+    let n: u64 = d.points.len() / 2u64
+    for i in 0u64..n {
+        let j: u64 = if i + 1u64 < n { i + 1u64 } else if d.kind == "AREA" { 0u64 } else { i }
+        let (ax, ay, bx, by): (f64, f64, f64, f64) = (d.points[i * 2u64], d.points[i * 2u64 + 1u64], d.points[j * 2u64], d.points[j * 2u64 + 1u64])
+        let (dx, dy): (f64, f64) = (bx - ax, by - ay)
+        let l: f64 = dx * dx + dy * dy
+        let t: f64 = if l <= 0.0f64 { 0.0f64 } else { std.f64.clamp(((u - ax) * dx + (v - ay) * dy) / l, 0.0f64, 1.0f64) }
+        let (px, py): (f64, f64) = (ax + dx * t - u, ay + dy * t - v)
+        best = std.f64.min(best, std.f64.sqrt(px * px + py * py))
+    }
+    best
+}
+
+/// Adds the card's work for one drawing on a view: a pass over the pixels it covers.
+pub fn Card.stroke(mut card: Card, mut p: Passes, view: View, points: [f64], closed: bool, colour: u32, width: f64) {
+    let n: u64 = points.len() / 2u64
+    if n == 0u64 || card.line_words + n * 2u64 > LINE_WORDS {
+        return
+    }
+    let (cos, sin): (f64, f64) = (std.f64.cos(view.turn), std.f64.sin(view.turn))
+    let (x0, y0, x1, y1): (f64, f64, f64, f64) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    let first: u64 = card.line_words
+    let len: u64 = n * 8u64
+    card.lines.head(first * 4u64, len)
+    for i in 0u64..n {
+        let (du, dv): (f64, f64) = ((points[i * 2u64] - view.u) / view.unit, (points[i * 2u64 + 1u64] - view.v) / view.unit)
+        let x: f64 = view.w.to_f64() * 0.5f64 + du * cos - dv * sin
+        let y: f64 = view.h.to_f64() * 0.5f64 + du * sin + dv * cos
+        card.lines.raw.push_u32_le(std.f32.to_bits(x.to_f32()))
+        card.lines.raw.push_u32_le(std.f32.to_bits(y.to_f32()))
+        x0 = std.f64.min(x0, x)
+        y0 = std.f64.min(y0, y)
+        x1 = std.f64.max(x1, x)
+        y1 = std.f64.max(y1, y)
+    }
+    card.line_words += n * 2u64
+    let pad: f64 = width + 2.0f64
+    let (left, top): (i32, i32) = (std.f64.floor(std.f64.clamp(x0 - pad, 0.0f64, view.w.to_f64())).to_i32(), std.f64.floor(std.f64.clamp(y0 - pad, 0.0f64, view.h.to_f64())).to_i32())
+    let (right, low): (i32, i32) = (std.f64.ceil(std.f64.clamp(x1 + pad, 0.0f64, view.w.to_f64())).to_i32(), std.f64.ceil(std.f64.clamp(y1 + pad, 0.0f64, view.h.to_f64())).to_i32())
+    if right <= left || low <= top {
+        return
+    }
+    p.begin(card.line, ((right - left + 7i32) / 8i32).to_u32(), ((low - top + 7i32) / 8i32).to_u32(), 1u32, [card.line_buffer], [(if view.canvas == 0u64 { card.mini } else { card.full }, 0u32, 0u32, 2u32)], [], 64u32)
+    p.ints(left, top, view.w, view.h)
+    p.ints(first.to_i32() / 2i32, n.to_i32(), if closed { 1i32 } else { 0i32 }, if view.round { 1i32 } else { 0i32 })
+    p.floats(((colour >> 16) & 255u32).to_f64() / 255.0f64, ((colour >> 8) & 255u32).to_f64() / 255.0f64, (colour & 255u32).to_f64() / 255.0f64, width)
+    p.floats(view.opacity, 0.0f64, 0.0f64, 0.0f64)
+}

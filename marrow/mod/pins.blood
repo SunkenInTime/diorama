@@ -1,0 +1,225 @@
+namespace diorama
+
+// Waypoints: kept in the Java mod's own `waypoints.json`, drawn as pins on the maps and in the world.
+
+pub const PALETTE: [u32; 16] = [
+    0xE5484Du32, 0xF76B15u32, 0xFFC53Du32, 0x46A758u32, 0x12A594u32, 0x0090FFu32, 0x3E63DDu32, 0x8E4EC6u32
+    0xD6409Fu32, 0xFFFFFFu32, 0xB0B4BAu32, 0x60646Cu32, 0x8D6B4Bu32, 0x99D52Au32, 0x7CE2FEu32, 0xF0C0D8u32
+]
+pub const ICONS: [str; 11] = ["", "home", "bed", "farm", "animals", "villagers", "mine", "storage", "portal", "danger", "treasure"]
+
+pub struct Pin {
+    pub id: str
+    pub name: str
+    pub initials: str
+    pub icon: str
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub dimension: str
+    pub colour: u32
+    pub visible: bool
+    pub in_world: bool
+    pub on_minimap: bool
+    pub on_map: bool
+    pub folder: str
+    /// MANUAL, DEATH, TEMPORARY, BED and the rest of the Java mod's kinds.
+    pub kind: str
+    pub created: i64
+}
+
+pub struct Pins {
+    pub all: Vec<Pin>
+    pub path: str
+    pub changed: bool
+    /// Whether the file has been read; nothing is written over one that hasn't.
+    pub read: bool
+    asked: bool
+    made: u64
+}
+
+pub fn Pins.new() -> Pins { Pins { all: [], path: "", changed: false, read: false, asked: false, made: 0u64 } }
+
+/// Up to two letters for a name: its words' first ones.
+pub fn initials_for(name: str) -> str {
+    let out: str = ""
+    let start: bool = true
+    let n: u32 = 0u32
+    let i: u64 = 0u64
+    while i < name.len() && n < 2u32 {
+        let c: u8 = name.byte(i)
+        let end: u64 = i + 1u64
+        while end < name.len() && (name.byte(end) & 0xC0u8) == 0x80u8 {
+            end += 1u64
+        }
+        if c == 32u8 {
+            start = true
+        } else if start {
+            let one: str = name[i..end].clone()
+            out.push(if c >= 97u8 && c <= 122u8 { std.text.from_scalar((c - 32u8).to_u32()) } else { one })
+            n += 1u32
+            start = false
+        }
+        i = end
+    }
+    if out.len() == 0u64 { "X" } else { out }
+}
+
+/// Picks up one kind of JSON value or a fallback, whatever is wrong with it.
+fn text_in(c: std.json.Cursor, key: str, other: str) -> str {
+    if (try c.opt_str(key)).ok() is .Some(got) {
+        if got is .Some(v) {
+            return v
+        }
+    }
+    other.clone()
+}
+
+fn flag_in(c: std.json.Cursor, key: str, other: bool) -> bool {
+    if (try c.opt_bool(key)).ok() is .Some(got) {
+        if got is .Some(v) {
+            return v
+        }
+    }
+    other
+}
+
+fn int_in(c: std.json.Cursor, key: str, other: i64) -> i64 {
+    if (try c.opt_i64(key)).ok() is .Some(got) {
+        if got is .Some(v) {
+            return v
+        }
+    }
+    other
+}
+
+
+pub fn Pins.load(mut p: Pins, raw: [u8]) {
+    p.read = true
+    let list: std.json.Cursor = std.json.Cursor.new(raw)
+    // Bounded: a broken file must not hold the game up.
+    for n in 0u64..20000u64 {
+        let got: Option<std.json.Cursor> = match (try list.next_elem()) {
+            .Ok(v) => v,
+            .Err(_) => .None,
+        }
+        let .Some(c) = got else {
+            break
+        }
+        p.all.push(Pin {
+            id: text_in(c, "id", ""), name: text_in(c, "name", ""), initials: text_in(c, "initials", ""), icon: text_in(c, "icon", "")
+            x: int_in(c, "x", 0i64).to_i32(), y: int_in(c, "y", 64i64).to_i32(), z: int_in(c, "z", 0i64).to_i32()
+            dimension: text_in(c, "dimension", "minecraft:overworld"), colour: (int_in(c, "color", -1i64) & 0xFFFFFFi64).to_u32()
+            visible: flag_in(c, "visible", true), in_world: flag_in(c, "showInWorld", true), on_minimap: flag_in(c, "showOnMinimap", true), on_map: flag_in(c, "showOnMap", true)
+            folder: text_in(c, "folder", ""), kind: text_in(c, "kind", "MANUAL"), created: int_in(c, "created", 0i64)
+        })
+    }
+}
+
+pub fn Pins.write(p: Pins) -> str {
+    let b: std.text.Builder = std.text.Builder.new()
+    b.push_str("[")
+    let first: bool = true
+    for w in p.all {
+        if w.kind == "TEMPORARY" {
+            continue
+        }
+        b.push_str(if first { "\n  {" } else { ",\n  {" })
+        first = false
+        let colour: i64 = w.colour.to_i64() - 0x1000000i64
+        b.push_str("\n    \"id\": ${std.json.encode<str>(w.id)},\n    \"name\": ${std.json.encode<str>(w.name)},\n    \"initials\": ${std.json.encode<str>(w.initials)},\n    \"icon\": ${std.json.encode<str>(w.icon)},")
+        b.push_str("\n    \"x\": ${w.x},\n    \"y\": ${w.y},\n    \"z\": ${w.z},\n    \"dimension\": ${std.json.encode<str>(w.dimension)},\n    \"color\": $colour,\n    \"visible\": ${w.visible},")
+        b.push_str("\n    \"showInWorld\": ${w.in_world},\n    \"showOnMinimap\": ${w.on_minimap},\n    \"showOnMap\": ${w.on_map},\n    \"folder\": ${std.json.encode<str>(w.folder)},\n    \"kind\": ${std.json.encode<str>(w.kind)},\n    \"created\": ${w.created}\n  }")
+    }
+    b.push_str("\n]\n")
+    b.finish()
+}
+
+fn hex(v: u64, n: u32) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u32..n {
+        let d: u8 = ((v >> ((n - 1u32 - i) * 4u32).to_u64()) & 15u64).to_u8()
+        out.push_byte(if d < 10u8 { 48u8 + d } else { 87u8 + d })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Adds a waypoint. Its place in `all`.
+pub fn Pins.add(mut p: Pins, name: str, x: i32, y: i32, z: i32, dimension: str, colour: u32, kind: str, now: u64) -> u64 {
+    p.made += 1u64
+    let a: u64 = std.hash.xxh64("$now/${p.made}/$x/$z", 7u64)
+    let b: u64 = std.hash.xxh64("$name/$now", a)
+    p.all.push(Pin {
+        id: "${hex(a >> 32u64, 8u32)}-${hex((a >> 16u64) & 0xFFFFu64, 4u32)}-4${hex(a & 0xFFFu64, 3u32)}-8${hex(b >> 52u64, 3u32)}-${hex(b & 0xFFFFFFFFFFFFu64, 12u32)}"
+        name: name.clone(), initials: initials_for(name), icon: if kind == "BED" { "diorama:bed" } else { "" }, x, y, z, dimension: dimension.clone(), colour
+        visible: true, in_world: true, on_minimap: true, on_map: true, folder: "", kind: kind.clone(), created: (now / 1000000u64).to_i64()
+    })
+    p.changed = true
+    p.all.len() - 1u64
+}
+
+/// Where a waypoint stands in dimension `dim`, which is `scale` blocks of the Overworld a block, or none: the
+/// Overworld and the Nether show each other's, an eighth as far.
+pub fn Pin.stands(w: Pin, dim: str) -> Option<(f64, f64, f64, bool)> {
+    let (x, y, z): (f64, f64, f64) = (w.x.to_f64() + 0.5f64, w.y.to_f64(), w.z.to_f64() + 0.5f64)
+    if w.dimension == dim {
+        return .Some((x, y, z, false))
+    }
+    if w.dimension == "minecraft:overworld" && dim == "minecraft:the_nether" {
+        return .Some((x / 8.0f64, y, z / 8.0f64, true))
+    }
+    if w.dimension == "minecraft:the_nether" && dim == "minecraft:overworld" {
+        return .Some((x * 8.0f64, y, z * 8.0f64, true))
+    }
+    .None
+}
+
+fn light(c: u32) -> bool { ((c >> 16) & 255u32) * 3u32 + ((c >> 8) & 255u32) * 6u32 + (c & 255u32) > 1530u32 }
+
+/// Draws a pin whose point is at `(x, y)`: a head with letters or an icon, and a stem.
+pub fn draw_pin(w: Pin, x: f32, y: f32, scale: f32, alpha: f32, faded: bool) needs { marrow.UiV2 } {
+    let a: u32 = std.f32.round(std.f32.clamp(alpha * (if faded { 0.6f32 } else { 1.0f32 }), 0.0f32, 1.0f32) * 255.0f32).to_u32()
+    let icon: u64 = icon_key(w.icon)
+    let tw: f32 = if icon != 0u64 { 11.0f32 } else { width_of(w.initials, 1.0f32) }
+    let head: f32 = std.f32.max(13.0f32, tw + 5.0f32) * scale
+    let tall: f32 = 13.0f32 * scale
+    let stem: f32 = 4.0f32 * scale
+    let (l, t): (f32, f32) = (x - head * 0.5f32, y - stem - tall)
+    let dark: u32 = 0x10131800u32 | (a * 220u32 / 255u32)
+    let body: u32 = (w.colour << 8) | a
+    let r: u8 = std.f32.round(4.0f32 * scale).to_u8()
+    rounded(rect(x - 2.5f32 * scale, y - stem - 1.0f32 * scale, 5.0f32 * scale, 3.0f32 * scale), dark, 0u8)
+    rounded(rect(x - 1.5f32 * scale, y - 3.0f32 * scale, 3.0f32 * scale, 3.0f32 * scale), dark, 0u8)
+    rounded(rect(l - scale, t - scale, head + 2.0f32 * scale, tall + 2.0f32 * scale), dark, r + 1u8)
+    rounded(rect(l, t, head, tall), body, r)
+    rounded(rect(x - 1.5f32 * scale, y - stem, 3.0f32 * scale, 2.0f32 * scale), body, 0u8)
+    rounded(rect(x - 0.5f32 * scale, y - stem + 2.0f32 * scale, scale, scale), body, 0u8)
+    if icon != 0u64 {
+        let _: bool = marrow.UiV2.sprite(icon, rect(0.0f32, 0.0f32, 11.0f32, 11.0f32), rect(x - 5.5f32 * scale, t + scale, 11.0f32 * scale, 11.0f32 * scale), 0xFFFFFF00u32 | a)
+        return
+    }
+    let ink: u32 = if light(w.colour) { 0x15181E00u32 } else { 0xFFFFFF00u32 }
+    marrow.UiV2.glyph_run("", w.initials, x - tw * scale * 0.5f32 + 0.5f32 * scale, t + 3.0f32 * scale, 0u8, scale, ink | a, marrow.GLYPH_FLAG_NO_NODE)
+}
+
+const ICON_KEY: u64 = 0x44494F49434F0000u64
+
+/// The sprite of an icon by its id, `diorama:home` and so on, or 0.
+pub fn icon_key(id: str) -> u64 {
+    for i in 1u64..11u64 {
+        if id == "diorama:${ICONS[i]}" {
+            return ICON_KEY + i
+        }
+    }
+    0u64
+}
+
+/// Loads the icons, which ship as raw 11 by 11 pictures.
+pub fn load_icons() needs { marrow.UiV2, marrow.Assets } {
+    for i in 1u64..11u64 {
+        let raw: Vec<u8> = Vec.filled<u8>(484u64, 0u8)
+        if marrow.Assets.read_asset(std.hash.xxh64("diorama:icons/${ICONS[i]}.bin", 0u64), mut raw.view_of_mut()) == 484i64 {
+            let _: bool = marrow.UiV2.sprite_upload(ICON_KEY + i, 11u32, 11u32, raw)
+        }
+    }
+}

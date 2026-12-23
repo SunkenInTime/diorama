@@ -37,6 +37,7 @@ pub struct Here {
     /// Where the player last slept: dimension, x, y, z, or nothing.
     pub bed: str
     pub health: f64
+    pub fov: f64
     pub living: Vec<Living>
     /// When this arrived, to move things smoothly between ticks.
     pub at_ns: u64
@@ -44,7 +45,7 @@ pub struct Here {
 }
 
 pub fn Here.none() -> Here {
-    Here { world: "", dim: "", dim_folder: "", time: 6000i64, biome: "", mode: "", permission: 0i64, seed: .None, roof: false, scale: 1.0f64, name: "", bed: "", health: 20.0f64, living: [], at_ns: 0u64, said: 0u64 }
+    Here { world: "", dim: "", dim_folder: "", time: 6000i64, biome: "", mode: "", permission: 0i64, seed: .None, roof: false, scale: 1.0f64, name: "", bed: "", health: 20.0f64, fov: 70.0f64, living: [], at_ns: 0u64, said: 0u64 }
 }
 
 /// The fields of one line, split at tabs.
@@ -123,6 +124,10 @@ pub fn Here.read(mut h: Here, now: u64) -> bool needs { marrow.Core } {
             h.name = f.next()
             h.bed = f.next()
             h.health = number_of(f.next())
+            let fov: f64 = number_of(f.next())
+            if fov > 1.0f64 {
+                h.fov = fov
+            }
         } else if what == "e" {
             let id: i64 = whole_of(f.next()) ?? 0i64
             let kind_of: str = f.next()

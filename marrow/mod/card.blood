@@ -12,6 +12,8 @@ const MIPS: u32 = 6u32
 /// Room for this many sections' blocks: a full window of chunks with ten sections that aren't one block.
 const SLOTS: u64 = 10240u64
 const MASK_WORDS: u64 = 128u64
+/// Room for the points of the lines drawn in a frame, two words each.
+const LINE_WORDS: u64 = 65536u64
 /// Canvases views are drawn on. The first is the minimap's, the rest pieces of the fullscreen map.
 pub const CANVAS: u32 = 2048u32
 pub const MINI_CANVAS: u32 = 1024u32
@@ -42,6 +44,10 @@ pub struct Card {
     finish: u32
     shrink: u32
     gather: u32
+    line: u32
+    line_buffer: u32
+    lines: Outbox
+    line_words: u64
     mask: u32
     blur: u32
     view: u32
@@ -72,7 +78,7 @@ pub struct Card {
 /// What there is where the card can't be used.
 pub fn Card.off() -> Card {
     Card {
-        on: false, wipe: 0u32, trace: 0u32, mark: 0u32, sky: 0u32, finish: 0u32, shrink: 0u32, gather: 0u32, mask: 0u32, blur: 0u32, view: 0u32, buffers: [0u32; 12], table: 0u32, slime: 0u32, layers: 0u32
+        on: false, wipe: 0u32, trace: 0u32, mark: 0u32, sky: 0u32, finish: 0u32, shrink: 0u32, gather: 0u32, line: 0u32, line_buffer: 0u32, lines: Outbox.new(), line_words: 0u64, mask: 0u32, blur: 0u32, view: 0u32, buffers: [0u32; 12], table: 0u32, slime: 0u32, layers: 0u32
         pictures: 0u32, spots: 0u32, extra: 0u32, mini: 0u32, full: 0u32
         chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new(), sent: 0u64, lit: []
     }
@@ -119,11 +125,12 @@ pub fn Card.new(looks: diorama.bake.Looks, look: diorama.bake.Look) -> Option<Ca
     let finish: u32 = program("$v${asset("diorama:shaders/finish.comp")}")
     let shrink: u32 = program("$v${asset("diorama:shaders/shrink.comp")}")
     let gather: u32 = program("$v${asset("diorama:shaders/gather.comp")}")
+    let line: u32 = program("$v${asset("diorama:shaders/line.comp")}")
     let mask: u32 = program("$v$tiles$masks")
     let blur: u32 = program("$v#define BLUR\n$tiles$masks")
     let view: u32 = program("$v$tiles${asset("diorama:shaders/view.comp")}")
     let noise: u32 = program("$v${asset("diorama:shaders/noise.comp")}")
-    if wipe == 0u32 || trace == 0u32 || mark == 0u32 || sky == 0u32 || finish == 0u32 || shrink == 0u32 || gather == 0u32 || mask == 0u32 || blur == 0u32 || view == 0u32 || noise == 0u32 {
+    if wipe == 0u32 || trace == 0u32 || mark == 0u32 || sky == 0u32 || finish == 0u32 || shrink == 0u32 || gather == 0u32 || line == 0u32 || mask == 0u32 || blur == 0u32 || view == 0u32 || noise == 0u32 {
         return .None
     }
     let places: u64 = diorama.bake.CHUNKS.to_u64()
@@ -145,6 +152,7 @@ pub fn Card.new(looks: diorama.bake.Looks, look: diorama.bake.Look) -> Option<Ca
     }
     let table: i64 = number(marrow.COMPUTE_BUFFER, LODS.to_u64() * 4096u64 * 16u64, 0u64)
     let slime: i64 = number(marrow.COMPUTE_BUFFER, 8192u64, 0u64)
+    let line_buffer: i64 = number(marrow.COMPUTE_BUFFER, LINE_WORDS * 4u64, 0u64)
     // As many tiles as fit: 192 take about 330 MB, on a card with too little of it fewer do.
     let layers: u32 = 192u32
     let pictures: i64 = number(marrow.COMPUTE_IMAGE, image_size(512u32, 512u32, layers), MIPS.to_u64())
@@ -156,11 +164,11 @@ pub fn Card.new(looks: diorama.bake.Looks, look: diorama.bake.Look) -> Option<Ca
     let extra: i64 = number(marrow.COMPUTE_IMAGE, image_size(256u32, 256u32, 5u32), 1u64)
     let mini: i64 = number(marrow.COMPUTE_IMAGE, image_size(MINI_CANVAS, MINI_CANVAS, 1u32), 1u64)
     let full: i64 = number(marrow.COMPUTE_IMAGE, image_size(CANVAS * 2u32, CANVAS * 2u32, 1u32), 1u64)
-    if table <= 0i64 || slime <= 0i64 || pictures <= 0i64 || spots <= 0i64 || extra <= 0i64 || mini <= 0i64 || full <= 0i64 {
+    if line_buffer <= 0i64 || table <= 0i64 || slime <= 0i64 || pictures <= 0i64 || spots <= 0i64 || extra <= 0i64 || mini <= 0i64 || full <= 0i64 {
         return .None
     }
     let c: Card = Card {
-        on: true, wipe, trace, mark, sky, finish, shrink, gather, mask, blur, view, buffers, table: table.to_u32(), slime: slime.to_u32(), layers
+        on: true, wipe, trace, mark, sky, finish, shrink, gather, line, line_buffer: line_buffer.to_u32(), lines: Outbox.new(), line_words: 0u64, mask, blur, view, buffers, table: table.to_u32(), slime: slime.to_u32(), layers
         pictures: pictures.to_u32(), spots: spots.to_u32(), extra: extra.to_u32(), mini: mini.to_u32(), full: full.to_u32()
         chunks: Outbox.new(), sections: Outbox.new(), columns: Outbox.new(), ids: Outbox.new(), solid: Outbox.new(), tints: Outbox.new(), glow: Outbox.new()
         sent: 0u64, lit: Vec.filled<bool>(places * secs, false)
@@ -539,4 +547,11 @@ pub fn Card.draw(card: Card, mut p: Passes, view: View) {
         p.ints(bu * 128i32, view.slime_x, view.slime_z, soft + 1i32)
         p.floats(if view.grid { 1.0f64 } else { 0.0f64 }, if view.slime { 1.0f64 } else { 0.0f64 }, if view.spawns { 1.0f64 } else { 0.0f64 }, 1.0f64)
     }
+}
+
+/// Sends the points of this frame's lines, before the passes that draw them run.
+pub fn Card.send_lines(mut card: Card) needs { marrow.GpuV2 } {
+    let o: Outbox = std.mem.replace<Outbox>(mut card.lines, Outbox.new())
+    send(mut card, mut o, card.line_buffer)
+    card.line_words = 0u64
 }

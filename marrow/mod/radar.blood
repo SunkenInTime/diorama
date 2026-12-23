@@ -1,0 +1,124 @@
+namespace diorama
+
+// The radar: players, mobs and dropped items near the player, as their faces or as dots.
+
+const FACE_KEY: u64 = 0x44494F4641434500u64
+
+/// Which faces the host has sent, by type; each is a sprite once it's here.
+pub struct Faces { known: std.Map<str, u64>, next: u64 }
+
+pub fn Faces.new() -> Faces { Faces { known: std.Map.new(), next: 0u64 } }
+
+/// The sprite of a mob's face, or 0 where there's none.
+fn Faces.key(mut f: Faces, id: str) -> u64 needs { marrow.Core, marrow.UiV2 } {
+    if f.known.lookup(id) is .Some(k) {
+        return k
+    }
+    let raw: str = marrow.Core.cfg_get_str("client.face.$id", "")
+    if raw.len() != 512u64 {
+        // Not sent yet, or it never will be: dots until then.
+        return 0u64
+    }
+    let px: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    for i in 0u64..64u64 {
+        let v: u32 = 0u32
+        for k in 0u64..8u64 {
+            let c: u8 = raw.byte(i * 8u64 + k)
+            v = (v << 4) | (if c >= 97u8 { c - 87u8 } else { c - 48u8 }).to_u32()
+        }
+        px.push_u32_le(v)
+    }
+    f.next += 1u64
+    let key: u64 = FACE_KEY + f.next
+    if !marrow.UiV2.sprite_upload(key, 8u32, 8u32, px.view_of()) {
+        return 0u64
+    }
+    f.known.insert(id.clone(), key)
+    key
+}
+
+pub fn kind_colour(k: u8) -> u32 {
+    if k == 0u8 { 0xE5484DFFu32 } else if k == 1u8 { 0xFFC53DFFu32 } else if k == 2u8 { 0x46A758FFu32 } else if k == 3u8 { 0xFFFFFFFFu32 } else { 0x7CE2FEFFu32 }
+}
+
+/// A place on a view: where a map point is on screen, and whether the view shows it.
+pub struct Frame {
+    pub r: marrow.Rect
+    pub u: f64
+    pub v: f64
+    /// Logical pixels a map unit.
+    pub k: f64
+    pub cos: f64
+    pub sin: f64
+    pub round: bool
+}
+
+pub fn Frame.put(f: Frame, u: f64, v: f64) -> (f32, f32) {
+    let (dx, dy): (f64, f64) = ((u - f.u) * f.k, (v - f.v) * f.k)
+    (((f.r.x + f.r.w * 0.5f32).to_f64() + dx * f.cos - dy * f.sin).to_f32(), ((f.r.y + f.r.h * 0.5f32).to_f64() + dx * f.sin + dy * f.cos).to_f32())
+}
+
+pub fn Frame.shows(f: Frame, x: f32, y: f32, margin: f32) -> bool {
+    if f.round {
+        let (dx, dy): (f32, f32) = (x - f.r.x - f.r.w * 0.5f32, y - f.r.y - f.r.h * 0.5f32)
+        return dx * dx + dy * dy <= (f.r.w * 0.5f32 - margin) * (f.r.w * 0.5f32 - margin)
+    }
+    x >= f.r.x + margin && y >= f.r.y + margin && x <= f.r.x + f.r.w - margin && y <= f.r.y + f.r.h - margin
+}
+
+/// Draws the radar over a view. `me_y` is the player's height.
+pub fn draw_radar(here: Here, mut faces: Faces, p: Prefs, f: Frame, me_y: f64, now: u64, full: bool, names: bool, mut hand: Hand) needs { marrow.Core, marrow.UiV2 } {
+    let part: f64 = std.f64.clamp((now - here.at_ns).to_f64() / 50000000.0f64, 0.0f64, 1.0f64)
+    let reach: f64 = if full { 1.0e9f64 } else { p.value[P_RANGE].to_f64() }
+    let scale: f32 = p.value[P_ICONS].to_f32() / 100.0f32 * (if full { 1.1f32 } else { 0.8f32 })
+    // Items lie under mobs, and mobs under players.
+    for pass in 0u8..3u8 {
+        for e in here.living {
+            let of: u8 = if e.kind == 4u8 { 0u8 } else if e.kind == 3u8 { 2u8 } else { 1u8 }
+            if of != pass || e.me || (e.hidden && e.kind == 3u8) {
+                continue
+            }
+            let wanted: bool = if e.kind == 0u8 { p.on(P_HOSTILE) } else if e.kind == 1u8 { p.on(P_NEUTRAL) } else if e.kind == 3u8 { p.on(P_PLAYERS) } else if e.kind == 4u8 { p.on(P_ITEMS) } else { p.on(P_PASSIVE) }
+            let (x, y, z): (f64, f64, f64) = (e.last_x + (e.x - e.last_x) * part, e.last_y + (e.y - e.last_y) * part, e.last_z + (e.z - e.last_z) * part)
+            let apart: f64 = y - me_y
+            if !wanted || std.f64.abs(apart) > reach {
+                continue
+            }
+            let (sx, sy): (f32, f32) = f.put(x, z * SIN - y * COS)
+            let half: f32 = if e.kind == 4u8 { 1.5f32 } else { 4.0f32 * scale }
+            if !f.shows(sx, sy, half) {
+                continue
+            }
+            // Further above or below reads fainter.
+            let a: u32 = (255.0f64 * (1.0f64 - 0.55f64 * std.f64.clamp(std.f64.abs(apart) / 48.0f64, 0.0f64, 1.0f64))).to_u32()
+            if e.kind == 4u8 {
+                rounded(rect(sx - 2.0f32, sy - 2.0f32, 4.0f32, 4.0f32), 0x0A0E1400u32 | (a * 3u32 / 4u32), 1u8)
+                rounded(rect(sx - 1.0f32, sy - 1.0f32, 2.0f32, 2.0f32), 0x7CE2FE00u32 | a, 0u8)
+                continue
+            }
+            let key: u64 = if p.value[P_STYLE] == 0i32 { faces.key(e.kind_of) } else { 0u64 }
+            let rim: u32 = (kind_colour(e.kind) & 0xFFFFFF00u32) | a
+            if key == 0u64 {
+                rounded(rect(sx - 3.0f32 * scale, sy - 3.0f32 * scale, 6.0f32 * scale, 6.0f32 * scale), 0x0A0E1400u32 | a, std.f32.round(3.0f32 * scale).to_u8())
+                rounded(rect(sx - 2.0f32 * scale, sy - 2.0f32 * scale, 4.0f32 * scale, 4.0f32 * scale), rim, std.f32.round(2.0f32 * scale).to_u8())
+            } else {
+                let o: f32 = std.f32.max(0.75f32, scale)
+                fill(rect(sx - half - o, sy - half - o, half * 2.0f32 + o * 2.0f32, half * 2.0f32 + o * 2.0f32), if p.on(P_RIM) { rim } else { 0x0A0E1400u32 | a })
+                let _: bool = marrow.UiV2.sprite(key, rect(0.0f32, 0.0f32, 8.0f32, 8.0f32), rect(sx - half, sy - half, half * 2.0f32, half * 2.0f32), 0xFFFFFF00u32 | a)
+            }
+            if p.on(P_HEIGHTS) && std.f64.abs(apart) > 6.0f64 {
+                let up: bool = apart > 0.0f64
+                for k in 0i32..3i32 {
+                    let w: f32 = 1.0f32 + (if up { k } else { 2i32 - k }).to_f32() * 1.5f32
+                    fill(rect(sx + half + 1.5f32 - w * 0.5f32 + 1.5f32, sy - 2.0f32 + k.to_f32(), w, 1.0f32), 0xFFFFFF00u32 | a)
+                }
+            }
+            if e.name.len() > 0u64 && names {
+                centred(e.name, sx, sy + half + 2.0f32, 0.75f32, 0xFFFFFF00u32 | a)
+            }
+            if full && inside(rect(sx - half - 1.0f32, sy - half - 1.0f32, half * 2.0f32 + 2.0f32, half * 2.0f32 + 2.0f32), hand.x, hand.y) && !hand.taken {
+                hand.tip = "${if e.name.len() > 0u64 { e.name.clone() } else { title(e.kind_of) }}\n${std.f64.floor(x).to_i64()}, ${std.f64.floor(y).to_i64()}, ${std.f64.floor(z).to_i64()} · ${std.f32.round(e.health).to_i64()} health"
+            }
+        }
+    }
+}
