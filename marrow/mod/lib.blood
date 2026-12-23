@@ -41,6 +41,10 @@ linear struct Map {
     mini_scale: f32
     scale: f32
     open: bool
+    /// Which of the map's keys were down last frame, a bit each.
+    held: u32
+    /// Frames left for the host to put the map screen up, 0 once it's there.
+    opening: u32
     /// Where the fullscreen map looks, in map units, and the pointer while it's dragged.
     at_u: f64
     at_v: f64
@@ -51,7 +55,9 @@ linear struct Map {
     baked: u64
     bake_ns: u64
     joined_ns: u64
-    filled_ns: u64
+    /// When the last bake came back, and how many had when that was last logged.
+    last_ns: u64
+    logged: u64
 }
 
 /// Tile places in `Map.tiles`, by `tile_key`.
@@ -69,8 +75,8 @@ fn new_map(move world: Option<World>) -> Map {
         running: 0u32, kits: [], tiles: [], index: Map2 { by_key: std.Map.new() }, atlas: Atlas.new(), dim: 0i32
         seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32)
         changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), scan: 0u32
-        broken, mini_scale: 2.0f32, scale: 4.0f32, open: false, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
-        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, filled_ns: 0u64
+        broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
+        arrows: 0u32, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, last_ns: 0u64, logged: 0u64
     }
 }
 
@@ -84,7 +90,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, filled_ns: _ } = move m
+    let Map { world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, changed: _, queued: _, scan: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, last_ns: _, logged: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -158,6 +164,7 @@ fn collect(mut m: Map) needs { marrow.Core } {
     for b in move list {
         let Baked { u, v, sizes, took_ns, kit } = move b
         m.running -= 1u32
+        m.last_ns = marrow.Core.wall_time_ns()
         m.baked += 1u64
         m.bake_ns += took_ns
         m.kits.push(move kit)
@@ -359,9 +366,15 @@ fn send_out(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.Core } {
             }
         }
         if best == m.tiles.len() {
-            if m.running == 0u32 && m.filled_ns == 0u64 && m.baked > 8u64 {
-                m.filled_ns = now
-                marrow.Core.log(.Info, "Diorama: map filled in ${(now - m.joined_ns) / 1000000u64} ms after joining, ${m.baked} bakes, ${m.bake_ns / m.baked / 1000u64} us each")
+            if m.running == 0u32 && m.logged != m.baked && now - m.last_ns > 2000000000u64 {
+                m.logged = m.baked
+                let chunks: u64 = 0u64
+                for k in 0u64..diorama.bake.CHUNKS.to_u64() {
+                    if m.seen[k * 24u64 + 4u64] != 0u32 {
+                        chunks += 1u64
+                    }
+                }
+                marrow.Core.log(.Info, "Diorama: map complete ${(m.last_ns - m.joined_ns) / 1000000u64} ms after joining: $chunks chunks, ${m.tiles.len()} tiles, ${m.baked} bakes of ${m.bake_ns / m.baked / 1000u64} us")
             }
             return
         }
@@ -405,26 +418,45 @@ const COS: f64 = 0.6427876096865394f64
 /// The player's place on the map, in map units.
 fn centre(pos: marrow.Vec3d) -> (f64, f64) { (pos.x, pos.z * SIN - pos.y * COS) }
 
+/// Whether a key went down since the last frame.
+fn pressed(mut m: Map, key: u32, bit: u32) -> bool needs { marrow.Input } {
+    let down: bool = marrow.Input.key_down(key)
+    let was: bool = (m.held & bit) != 0u32
+    m.held = if down { m.held | bit } else { m.held & ~bit }
+    down && !was
+}
+
 fn keys(mut m: Map, player: u32, pos: marrow.Vec3d, dim: i32) needs { marrow.Core, marrow.Input, marrow.WorldWrite } {
-    if m.open && !marrow.Core.gui_screen_open() {
-        // Closed with Escape, or by the game.
-        m.open = false
+    if m.open {
+        if marrow.Core.gui_screen_open() {
+            m.opening = 0u32
+        } else if m.opening > 0u32 {
+            m.opening -= 1u32
+        } else {
+            // Closed with Escape, or by the game.
+            m.open = false
+        }
     }
-    if marrow.Input.key_just_pressed(KEY_M) {
+    if pressed(mut m, KEY_M, 1u32) {
         if m.open {
             let _: bool = marrow.WorldWrite.close_screen()
             m.open = false
         } else if !marrow.Core.gui_screen_open() {
             if marrow.WorldWrite.open_screen(player, SCREEN, dim, 0i32, 0i32, 0i32) {
                 m.open = true
+                m.opening = 60u32
                 m.drag = false
                 let (u, v): (f64, f64) = centre(pos)
                 m.at_u = u
                 m.at_v = v
+            } else {
+                marrow.Core.log(.Warn, "Diorama: the host didn't open the map screen for player $player")
             }
         }
     }
-    let step: f32 = if marrow.Input.key_just_pressed(KEY_EQUAL) { 2.0f32 } else if marrow.Input.key_just_pressed(KEY_MINUS) { 0.5f32 } else { 1.0f32 }
+    let closer: bool = pressed(mut m, KEY_EQUAL, 2u32)
+    let further: bool = pressed(mut m, KEY_MINUS, 4u32)
+    let step: f32 = if closer { 2.0f32 } else if further { 0.5f32 } else { 1.0f32 }
     if !m.open && !marrow.Core.gui_screen_open() {
         m.mini_scale = std.f32.clamp(m.mini_scale * step, 0.5f32, 8.0f32)
     }
@@ -434,13 +466,15 @@ fn plate(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
     marrow.UiV2.surface(r, marrow.SurfaceStyle { mode: marrow.SURF_SOLID_RECT, rgba0: rgba, rgba1: 0u32, radius_px: 0u8, border_half_px: 0u8, uv: (0u16, 0u16, 0u16, 0u16), aux: (0u8, 0u8, 0u8, 0u8), flags: 0u8 })
 }
 
-/// Draws the tiles in `r`, with map point `(u, v)` in its middle, `scale` pixels to a map unit.
-fn draw_tiles(mut m: Map, r: marrow.Rect, u: f64, v: f64, scale: f32) needs { marrow.UiV2 } {
-    let s: f64 = scale.to_f64()
+/// Draws the tiles in `r`, with map point `(u, v)` in its middle, `scale` screen pixels to a map unit and
+/// `gs` to a logical pixel.
+fn draw_tiles(mut m: Map, r: marrow.Rect, u: f64, v: f64, scale: f32, gs: f32) needs { marrow.UiV2 } {
+    let g: f64 = gs.to_f64()
+    let s: f64 = scale.to_f64() / g
     let level: u64 = if scale > 2.0f32 { 0u64 } else if scale > 1.0f32 { 1u64 } else if scale > 0.5f32 { 2u64 } else { 3u64 }
-    // The map moves by whole pixels, so its blocks stay crisp and tiles meet without seams.
-    let ox: f64 = std.f64.round((r.x + r.w * 0.5f32).to_f64() - u * s)
-    let oy: f64 = std.f64.round((r.y + r.h * 0.5f32).to_f64() - v * s)
+    // The map moves by whole screen pixels, so its blocks stay crisp and tiles meet without seams.
+    let ox: f64 = std.f64.round(((r.x + r.w * 0.5f32).to_f64() - u * s) * g) / g
+    let oy: f64 = std.f64.round(((r.y + r.h * 0.5f32).to_f64() - v * s) * g) / g
     let edge: f64 = 128.0f64 * s
     marrow.UiV2.push_clip(r)
     let tu: i32 = std.f64.floor((r.x.to_f64() - ox) / edge).to_i32()
@@ -489,8 +523,8 @@ fn draw_mini(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2 } {
     plate(marrow.Rect { x: r.x - 2.0f32, y: r.y - 2.0f32, w: size + 4.0f32, h: size + 4.0f32 }, 0x101014FFu32)
     plate(r, 0x2A2E38FFu32)
     let (u, v): (f64, f64) = centre(pos)
-    let scale: f32 = m.mini_scale
-    draw_tiles(mut m, r, u, v, scale)
+    let (scale, gs): (f32, f32) = (m.mini_scale, marrow.UiV2.pixel_scale())
+    draw_tiles(mut m, r, u, v, scale, gs)
     let cam: marrow.CameraPose = marrow.Core.camera_pose()
     draw_arrow(mut m, r.x + size * 0.5f32, r.y + size * 0.5f32, cam.yaw)
     let text: str = "${std.f64.floor(pos.x).to_i64()}, ${std.f64.floor(pos.y).to_i64()}, ${std.f64.floor(pos.z).to_i64()}"
@@ -500,12 +534,13 @@ fn draw_mini(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2 } {
 
 fn draw_full(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2, marrow.Input } {
     let (w, h): (f32, f32) = marrow.UiV2.viewport()
+    let gs: f32 = marrow.UiV2.pixel_scale()
     let r: marrow.Rect = marrow.Rect { x: 0.0f32, y: 0.0f32, w, h }
     let (mx, my): (f32, f32) = marrow.Input.mouse_pos()
     let down: bool = (marrow.Input.mouse_buttons() & 1u32) != 0u32
     if down && m.drag {
-        m.at_u -= ((mx - m.last_x) / m.scale).to_f64()
-        m.at_v -= ((my - m.last_y) / m.scale).to_f64()
+        m.at_u -= ((mx - m.last_x) * gs / m.scale).to_f64()
+        m.at_v -= ((my - m.last_y) * gs / m.scale).to_f64()
     }
     m.drag = down
     m.last_x = mx
@@ -515,15 +550,15 @@ fn draw_full(mut m: Map, pos: marrow.Vec3d) needs { marrow.Core, marrow.UiV2, ma
         // Zooms about the pointer.
         let old: f32 = m.scale
         m.scale = std.f32.clamp(if wheel > 0.0f32 { old * 2.0f32 } else { old * 0.5f32 }, 0.5f32, 16.0f32)
-        let k: f64 = (1.0f32 / old - 1.0f32 / m.scale).to_f64()
+        let k: f64 = ((1.0f32 / old - 1.0f32 / m.scale) * gs).to_f64()
         m.at_u += (mx - w * 0.5f32).to_f64() * k
         m.at_v += (my - h * 0.5f32).to_f64() * k
     }
     marrow.UiV2.capture_mouse()
     plate(r, 0x2A2E38FFu32)
     let (u, v, scale): (f64, f64, f32) = (m.at_u, m.at_v, m.scale)
-    draw_tiles(mut m, r, u, v, scale)
+    draw_tiles(mut m, r, u, v, scale, gs)
     let (pu, pv): (f64, f64) = centre(pos)
     let cam: marrow.CameraPose = marrow.Core.camera_pose()
-    draw_arrow(mut m, std.f32.round(w * 0.5f32 + ((pu - u) * scale.to_f64()).to_f32()), std.f32.round(h * 0.5f32 + ((pv - v) * scale.to_f64()).to_f32()), cam.yaw)
+    draw_arrow(mut m, std.f32.round(w * 0.5f32 + ((pu - u) * (scale / gs).to_f64()).to_f32()), std.f32.round(h * 0.5f32 + ((pv - v) * (scale / gs).to_f64()).to_f32()), cam.yaw)
 }
