@@ -320,7 +320,9 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
             let w: World = move own
             let pos: marrow.Vec3d = marrow.WorldRead.player_pos()
             let raw: Vec<u8> = Vec.filled<u8>(marrow.SECTION_WIRE_BYTES, 0u8)
-            while m.changed.len() > 0u64 && marrow.Core.wall_time_ns() - now < INTAKE_NS {
+            // The game's own clock stands still within a frame.
+            let began: u64 = std.perf.now_ns()
+            while m.changed.len() > 0u64 && std.perf.now_ns() - began < INTAKE_NS {
                 let place: i32 = m.changed.pop_front() ?? 0i32
                 m.queued[place.to_u64()] = false
                 let (cx, cz): (i32, i32) = chunk_at(place, pos)
@@ -344,15 +346,22 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
                     }
                     m.seen[base + i] = gens[i]
                     let n: u64 = marrow.WorldRead.read_section(m.dim, cx, s - 4i32, cz, mut raw.view_of_mut())
-                    if n > 0u64 {
+                    let changed: bool = if n > 0u64 {
                         w.set_section(c, s, raw[0u64..n])
-                    } else {
+                    } else if w.scene.single[(c * 24i32 + s).to_u64()] != 0i32 {
                         w.scene.set_single(c, s, 0i32)
+                        true
+                    } else {
+                        false
                     }
-                    fresh = fresh | (1u64 << i)
+                    if changed {
+                        fresh = fresh | (1u64 << i)
+                    }
                 }
-                w.finish(c, fresh)
-                touch(mut m, w, c, now)
+                if fresh != 0u64 {
+                    w.finish(c, fresh)
+                    touch(mut m, w, c, now)
+                }
             }
             put_world(mut m, std.sync.Shared.new<World>(move w))
         }

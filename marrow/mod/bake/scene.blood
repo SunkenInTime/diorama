@@ -81,7 +81,12 @@ pub struct Scene {
 }
 
 pub fn Scene.new(min_y: i32, max_y: i32) -> Scene {
+    // Room for a full window at once, since growing would copy tens of megabytes in one frame. The system
+    // gives out the memory only as it fills up.
+    let ids: Vec<u16> = []
+    ids.reserve(CHUNKS.to_u64() * 10u64 * 4096u64)
     let masks: Vec<u64> = Vec.filled<u64>(128u64, 0u64)
+    masks.reserve(CHUNKS.to_u64() * 14u64 * 64u64)
     let i: u64 = 64u64
     while i < 128u64 {
         masks[i] = 0xFFFF_FFFF_FFFF_FFFFu64
@@ -99,7 +104,7 @@ pub fn Scene.new(min_y: i32, max_y: i32) -> Scene {
         surface: Vec.filled<i32>(n * 256u64, min_y), tints: Vec.filled<u32>(n * 1024u64, 0xFFFFFFu32), open: Vec.filled<i32>(n * 256u64, min_y)
         single: Vec.filled<i32>(all, 0i32), ids_at: Vec.filled<u32>(all, 0u32), solid_at: Vec.filled<u32>(all, 0u32), partial_at: Vec.filled<u32>(all, 0u32)
         max_ly: Vec.filled<i32>(all, -1i32)
-        ids: [], masks: move masks, free_ids: [], free_masks: []
+        ids: move ids, masks: move masks, free_ids: [], free_masks: []
     }
 }
 
@@ -168,6 +173,15 @@ fn Scene.drop_section(mut sc: Scene, s: u64) {
         sc.free_ids.push(sc.ids_at[s])
     }
     sc.single[s] = 0i32
+    sc.give_masks(s)
+}
+
+/// Gives a section's masks back, for `finish_chunk` to make again once its blocks have changed in place.
+pub fn Scene.drop_masks(mut sc: Scene, c: i32, s: i32) {
+    sc.give_masks((c * sc.secs + s).to_u64())
+}
+
+fn Scene.give_masks(mut sc: Scene, s: u64) {
     if sc.solid_at[s] > 64u32 {
         sc.free_masks.push(sc.solid_at[s])
     }

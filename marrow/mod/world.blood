@@ -79,37 +79,62 @@ pub fn World.read(move data: Vec<u8>) -> Option<World> {
     })
 }
 
-/// Takes in one section as `marrow.WorldRead.read_section` gives it.
+/// Takes in one section as `marrow.WorldRead.read_section` gives it. False when its blocks and biomes are
+/// what the map had: most new revisions are only about light.
 @overflow(wrap)
-pub fn World.set_section(mut w: World, c: i32, s: i32, raw: [u8]) {
-    let cells: u64 = (c * w.scene.secs + s).to_u64() * 64u64
+pub fn World.set_section(mut w: World, c: i32, s: i32, raw: [u8]) -> bool {
+    let si: u64 = (c * w.scene.secs + s).to_u64()
+    let changed: bool = false
     for i in 0u64..64u64 {
-        w.cells[cells + i] = raw[8u64 + i * 4u64]
-    }
-    let blocks: [u8] = raw[marrow.SECTION_AIR_WIRE_BYTES..]
-    if blocks.len() < 16384u64 {
-        w.scene.set_single(c, s, 0i32)
-        return
-    }
-    let known: u32 = w.looks.kind.len().to_u32()
-    let first: u32 = std.bytes.load_u32_le(blocks, 0u64)
-    let same: bool = true
-    for i in 1u64..4096u64 {
-        if std.bytes.load_u32_le(blocks, i * 4u64) != first {
-            same = false
-            break
+        if w.cells[si * 64u64 + i] != raw[8u64 + i * 4u64] {
+            w.cells[si * 64u64 + i] = raw[8u64 + i * 4u64]
+            changed = true
         }
     }
-    // A block from another mod, which the vanilla table has no look for, draws as stone.
+    let known: u32 = w.looks.kind.len().to_u32()
+    let blocks: [u8] = raw[marrow.SECTION_AIR_WIRE_BYTES..]
+    let first: u32 = 0u32
+    let same: bool = true
+    if blocks.len() >= 16384u64 {
+        // A block from another mod, which the vanilla table has no look for, draws as stone.
+        first = std.bytes.load_u32_le(blocks, 0u64)
+        for i in 1u64..4096u64 {
+            if std.bytes.load_u32_le(blocks, i * 4u64) != first {
+                same = false
+                break
+            }
+        }
+    }
     if same {
-        w.scene.set_single(c, s, (if first < known { first } else { 1u32 }).to_i32())
-        return
+        let id: i32 = (if first < known { first } else { 1u32 }).to_i32()
+        if w.scene.single[si] == id {
+            return changed
+        }
+        w.scene.set_single(c, s, id)
+        return true
+    }
+    if w.scene.single[si] < 0i32 {
+        // Over the blocks already there, in place.
+        let at: u64 = w.scene.ids_at[si].to_u64()
+        for i in 0u64..4096u64 {
+            let id: u32 = std.bytes.load_u32_le(blocks, i * 4u64)
+            let own: u16 = (if id < known { id } else { 1u32 }).to_u16()
+            if w.scene.ids[at + i] != own {
+                w.scene.ids[at + i] = own
+                changed = true
+            }
+        }
+        if changed {
+            w.scene.drop_masks(c, s)
+        }
+        return changed
     }
     let at: u64 = w.scene.set_blocks(c, s)
     for i in 0u64..4096u64 {
         let id: u32 = std.bytes.load_u32_le(blocks, i * 4u64)
         w.scene.ids[at + i] = (if id < known { id } else { 1u32 }).to_u16()
     }
+    true
 }
 
 /// Works a chunk out once its sections are in: tops, biomes, and its own and its neighbours' colours,
