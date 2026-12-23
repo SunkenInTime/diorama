@@ -224,7 +224,11 @@ fn look_over(mut m: Map, pos: marrow.Vec3d, now: u64) needs { marrow.WorldRead }
 fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
     if m.whole_ns != 0u64 {
         for place in std.mem.take<Vec<i32>>(mut m.dimmed) {
-            m.changed.push_back(place)
+            m.unlit[place.to_u64()] = false
+            if !m.queued[place.to_u64()] {
+                m.queued[place.to_u64()] = true
+                m.changed.push_back(place)
+            }
         }
     }
     if m.changed.len() == 0u64 || m.running > 0u32 || m.away {
@@ -265,10 +269,10 @@ fn take_in(mut m: Map, now: u64) needs { marrow.Core, marrow.WorldRead } {
         }
         if blocks == 0u32 && light != 0u32 && (m.whole_ns == 0u64 || !m.card.on) {
             // Light alone settles for a while after a chunk comes, so that waits until the map is whole.
-            if m.card.on {
+            m.queued[i] = false
+            if m.card.on && !m.unlit[i] {
+                m.unlit[i] = true
                 m.dimmed.push(place)
-            } else {
-                m.queued[i] = false
             }
             continue
         }

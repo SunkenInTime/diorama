@@ -102,6 +102,8 @@ linear struct Map {
     queued: Vec<bool>
     /// Those that only have light to take in, for once the map is whole.
     dimmed: Vec<i32>
+    /// Whether each place is in there. Not the same as being queued: a new chunk may need the place meanwhile.
+    unlit: Vec<bool>
     broken: bool
     /// Screen pixels a block across, on each map.
     mini_scale: f32
@@ -163,7 +165,7 @@ fn new_map(move world: Option<World>) -> Map {
         seen: Vec.filled<u32>(diorama.bake.CHUNKS.to_u64() * 24u64, 0u32)
         held_x: Vec.filled<i32>(1024u64, LOWEST), held_z: Vec.filled<i32>(1024u64, LOWEST), heard: 0u64, win_x: LOWEST, win_z: LOWEST, news: [], news_since: Vec.filled<u64>(1024u64, 0u64), news_last: Vec.filled<u64>(1024u64, 0u64)
         away: false, taken: std.sync.Shared.new_mutex<Vec<Taken>>([]), raw: [], moving: false, moving_ns: 0u64, recut: false, unsaved: 0u32
-        changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), dimmed: []
+        changed: std.VecDeque.new<i32>(), queued: Vec.filled<bool>(diorama.bake.CHUNKS.to_u64(), false), dimmed: [], unlit: Vec.filled<bool>(1024u64, false)
         broken, mini_scale: 4.0f32, scale: 4.0f32, open: false, held: 0u32, opening: 0u32, at_u: 0.0f64, at_v: 0.0f64, drag: false, last_x: 0.0f32, last_y: 0.0f32
         arrows: 0u64, baked: 0u64, bake_ns: 0u64, joined_ns: 0u64, whole_ns: 0u64, placed_ns: 0u64, last_ns: 0u64, logged: 0u64, frames: 0u64, cost_ns: 0u64, worst_ns: 0u64, part: "", places: [], abroad: "", viewed: "", shoot: false, photo: 0i64, photo_size: (0i32, 0i32)
     }
@@ -179,7 +181,7 @@ pub fn on_shutdown() needs { marrow.Core } {
 }
 
 fn drop_map(move m: Map) {
-    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, owed: _, parts: _, part_at: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, held_x: _, held_z: _, heard: _, win_x: _, win_z: _, news: _, news_since: _, news_last: _, away: _, taken, raw: _, moving: _, moving_ns: _, recut: _, unsaved: _, changed: _, queued: _, dimmed: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _, part: _, places: _, abroad: _, viewed: _, shoot: _, photo: _, photo_size: _ } = move m
+    let Map { card: _, chart: _, caves: _, in_caves: _, mini_caves: _, under: _, looked_up: _, lit: _, filed, here: _, canvas: _, started_ns: _, night: _, bake_budget: _, tile_ms: _, owed: _, parts: _, part_at: _, prefs: _, prefs_state: _, pins: _, sketches: _, faces: _, hand: _, sc: _, at: _, over_pin: _, screen_w: _, screen_h: _, gs: _, scale_to: _, zoom_x: _, zoom_y: _, follow: _, alive: _, saved_ns: _, fov: _, slime_x: _, slime_z: _, slime_seed: _, world, done, running: _, kits: _, tiles: _, index: _, atlas: _, dim: _, seen: _, held_x: _, held_z: _, heard: _, win_x: _, win_z: _, news: _, news_since: _, news_last: _, away: _, taken, raw: _, moving: _, moving_ns: _, recut: _, unsaved: _, changed: _, queued: _, dimmed: _, unlit: _, broken: _, mini_scale: _, scale: _, open: _, held: _, opening: _, at_u: _, at_v: _, drag: _, last_x: _, last_y: _, arrows: _, baked: _, bake_ns: _, joined_ns: _, whole_ns: _, placed_ns: _, last_ns: _, logged: _, frames: _, cost_ns: _, worst_ns: _, part: _, places: _, abroad: _, viewed: _, shoot: _, photo: _, photo_size: _ } = move m
     if move world is .Some(w) {
         std.sync.Shared.release<World>(move w)
     }
@@ -326,18 +328,20 @@ fn tell_costs(mut m: Map) needs { marrow.Core, marrow.WorldRead } {
         for i in 0u64..8u64 {
             said = "$said ${names[i]} ${m.parts[i] / m.frames / 1000u64}"
         }
-        let (held, there): (u32, u32) = (0u32, 0u32)
+        // Chunks the host has within reach that aren't on the map: none, once it has settled.
+        let (there, missing, stuck): (u32, u32, u32) = (0u32, 0u32, 0u32)
         for i in 0u64..1024u64 {
             let gens: [u32; 24] = [0u32; 24]
             let (cx, cz): (i32, i32) = chunk_at(i.to_i32(), m.at)
             if marrow.WorldRead.column_generations(m.dim, cx, cz, -4i32, mut gens) != 0u32 {
                 there += 1u32
-            }
-            if m.held_x[i] == cx && m.held_z[i] == cz {
-                held += 1u32
+                if m.held_x[i] != cx || m.held_z[i] != cz {
+                    missing += 1u32
+                    if m.queued[i] { stuck += 1u32 }
+                }
             }
         }
-        marrow.Core.log(.Info, "Diorama: ${m.part}: $held chunks on the map of $there the host has; ${m.cost_ns / m.frames / 1000u64} us a frame, worst ${m.worst_ns / 1000u64}, of it$said; ${m.baked} tiles, ${std.f64.round(m.tile_ms * 100.0f64) / 100.0f64} ms each")
+        marrow.Core.log(.Info, "Diorama: ${m.part}: $missing of $there chunks missing ($stuck queued, ${m.changed.len()} in line, ${m.dimmed.len()} dimmed); ${m.cost_ns / m.frames / 1000u64} us a frame, worst ${m.worst_ns / 1000u64}, of it$said; ${m.baked} tiles, ${std.f64.round(m.tile_ms * 100.0f64) / 100.0f64} ms each")
     }
     m.part = part.clone()
     m.parts = [0u64; 8]
@@ -622,6 +626,7 @@ fn forget(mut m: Map, dim: i32) needs { marrow.Core } {
     for i in 0u64..1024u64 {
         m.held_x[i] = LOWEST
         m.news_since[i] = 0u64
+        m.unlit[i] = false
     }
     m.index.by_key = std.Map.new()
     m.atlas = Atlas.new()
