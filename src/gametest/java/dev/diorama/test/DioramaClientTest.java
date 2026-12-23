@@ -74,6 +74,8 @@ public class DioramaClientTest implements FabricClientGameTest {
 	public void runTest(ClientGameTestContext context) {
 		context.getInput().resizeWindow(1600, 900);
 		context.runOnClient(mc -> mc.options.renderDistance().set(12));
+		// On a virtual screen, waiting for vsync can take a second a frame.
+		context.runOnClient(mc -> mc.options.enableVsync().set(false));
 		// The clock runs through the tests, and some set midnight for their mobs: the map stays as
 		// baked, so what other tests compare it with doesn't depend on the time. day-night tests the night.
 		context.runOnClient(mc -> Settings.get().dayNight = Settings.DayNight.DAY);
