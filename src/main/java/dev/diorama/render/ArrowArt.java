@@ -7,7 +7,8 @@ import java.util.List;
 /**
  * The player arrow as a little voxel model: a dart shape built from one-unit blocks on the world
  * grid, seen through the map's own camera and lit by its sun, with its shadow on the ground and a
- * dark rim. Pure pixels at four texels per GUI pixel, so it stays sharp at GUI scale 4 and below.
+ * dark rim. Blocks at its edge fade in and out as it turns, so it doesn't jump from one shape to the
+ * next. Pure pixels at four texels per GUI pixel, so it stays sharp at GUI scale 4 and below.
  */
 public final class ArrowArt {
 	/** GUI pixels across the drawing; the arrow is centred on the player's spot in the middle. */
@@ -16,6 +17,11 @@ public final class ArrowArt {
 	public static final int SCALE = 4;
 	/** Supersampled pixels per GUI pixel while drawing. */
 	private static final int SS = 16;
+	/** Points across a block that are checked for how much of it the shape covers. */
+	private static final int COVER_STEPS = 16;
+	/** How much of a block the shape covers when the block starts to show, and when it's solid. */
+	private static final float FADE_FROM = 0.2F;
+	private static final float FADE_TO = 0.6F;
 	private static final int WHITE = 0xFFFFFF;
 	private static final int LIT_SIDE = 0xE8EEF4;
 	private static final int DARK = 0x101418;
@@ -36,39 +42,30 @@ public final class ArrowArt {
 		float s = size * 1.15F;
 		float[] outer = turn(dart(s), yawDegrees);
 		float[] inner = turn(dart(s * 0.5F), yawDegrees);
+		// The middle of the dart's length, which stays on the player's spot at every heading.
+		float[] middle = turn(new float[] {0.3F * s, 0}, yawDegrees);
+		for (int i = 0; i < outer.length; i += 2) {
+			outer[i] -= middle[0];
+			outer[i + 1] -= middle[1];
+			inner[i] -= middle[0];
+			inner[i + 1] -= middle[1];
+		}
 		int range = (int) (size * 1.3F) + 2;
-		List<int[]> cells = new ArrayList<>();
-		for (int i = -range; i <= range; i++) {
-			for (int j = -range; j <= range; j++) {
-				if (PinArt.inside(outer, i + 0.5F, j + 0.5F)) {
-					cells.add(new int[] {i, j, PinArt.inside(inner, i + 0.5F, j + 0.5F) ? 1 : 0});
+		List<Block> blocks = new ArrayList<>();
+		for (int j = -range; j <= range; j++) {
+			for (int i = -range; i <= range; i++) {
+				float shown = shown(outer, i, j);
+				if (shown > 0) {
+					blocks.add(new Block(i, j, PinArt.mix(WHITE, accent, shown(inner, i, j)), shown));
 				}
 			}
 		}
-		// Centre the drawn blocks on the canvas, so the arrow sits on the player's spot at every heading.
-		double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, minY = Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
-		List<double[]> corners = new ArrayList<>();
-		for (int[] c : cells) {
-			for (int k = 0; k < 4; k++) {
-				double x = c[0] + (k == 1 || k == 2 ? 1 : 0);
-				double z = c[1] + (k >= 2 ? 1 : 0);
-				for (int y = 0; y <= 1; y++) {
-					corners.add(new double[] {x, y, z});
-					double sx = x;
-					double sy = z * sin - y * cos;
-					minX = Math.min(minX, sx);
-					maxX = Math.max(maxX, sx);
-					minY = Math.min(minY, sy);
-					maxY = Math.max(maxY, sy);
-				}
-			}
-		}
-		Canvas canvas = new Canvas(GUI_SIZE / 2.0 - (minX + maxX) / 2, GUI_SIZE / 2.0 - (minY + maxY) / 2, sin);
+		Canvas canvas = new Canvas(GUI_SIZE / 2.0, GUI_SIZE / 2.0 + cos / 2);
 		// The shadow: every corner pushed down to the ground along the sunlight, then their outline.
 		List<double[]> flat = new ArrayList<>();
-		for (double[] p : corners) {
-			double t = p[1] / SUN[1];
-			flat.add(new double[] {p[0] - SUN[0] * t, p[2] - SUN[2] * t});
+		for (int i = 0; i < outer.length; i += 2) {
+			flat.add(new double[] {outer[i], outer[i + 1]});
+			flat.add(new double[] {outer[i] - SUN[0] / SUN[1], outer[i + 1] - SUN[2] / SUN[1]});
 		}
 		List<double[]> hull = hull(flat);
 		double[] shadow = new double[hull.size() * 2];
@@ -77,11 +74,28 @@ public final class ArrowArt {
 			shadow[i * 2 + 1] = hull.get(i)[1] * sin;
 		}
 		canvas.cast(shadow);
-		cells.sort(Comparator.comparingInt(c -> c[1]));
-		for (int[] c : cells) {
-			prism(canvas, c[0], c[1], c[2] == 1 ? accent : WHITE, sin, cos, shade);
+		for (Block block : blocks) {
+			prism(canvas, block, sin, cos, shade);
 		}
 		return canvas.result(0.28F, 1.0F);
+	}
+
+	/** A block of the arrow at (i, j), its top's colour, and how solid it is, from 0 to 1. */
+	private record Block(int i, int j, int top, float shown) {
+	}
+
+	/** How solid the block at (i, j) is: whole when the shape covers most of it, gone when it covers little, and fading in between. */
+	private static float shown(float[] shape, int i, int j) {
+		int inside = 0;
+		for (int y = 0; y < COVER_STEPS; y++) {
+			for (int x = 0; x < COVER_STEPS; x++) {
+				if (PinArt.inside(shape, i + (x + 0.5F) / COVER_STEPS, j + (y + 0.5F) / COVER_STEPS)) {
+					inside++;
+				}
+			}
+		}
+		float covered = inside / (float) (COVER_STEPS * COVER_STEPS);
+		return Math.max(0, Math.min(1, (covered - FADE_FROM) / (FADE_TO - FADE_FROM)));
 	}
 
 	/** The arrow in the ground plane pointing +x: tip, right wing, notch, left wing. Its tip reaches well past its wings, so it never reads sideways. */
@@ -105,10 +119,12 @@ public final class ArrowArt {
 	}
 
 	/** One block: its top and the sides the camera sees, far ones first. */
-	private static void prism(Canvas canvas, int i, int j, int top, double sin, double cos, int shade) {
+	private static void prism(Canvas canvas, Block block, double sin, double cos, int shade) {
+		int i = block.i();
+		int j = block.j();
 		double[][] base = {{i, j}, {i + 1, j}, {i + 1, j + 1}, {i, j + 1}};
 		List<Object[]> faces = new ArrayList<>();
-		faces.add(new Object[] {new double[][] {{i, 1, j}, {i + 1, 1, j}, {i + 1, 1, j + 1}, {i, 1, j + 1}}, top, new double[] {0, 1, 0}});
+		faces.add(new Object[] {new double[][] {{i, 1, j}, {i + 1, 1, j}, {i + 1, 1, j + 1}, {i, 1, j + 1}}, block.top(), new double[] {0, 1, 0}});
 		double area = 0;
 		for (int k = 0; k < 4; k++) {
 			area += base[k][0] * base[(k + 1) % 4][1] - base[(k + 1) % 4][0] * base[k][1];
@@ -141,7 +157,7 @@ public final class ArrowArt {
 				poly[k * 2] = pts[k][0];
 				poly[k * 2 + 1] = pts[k][2] * sin - pts[k][1] * cos;
 			}
-			canvas.poly(poly, (int) f[1]);
+			canvas.poly(poly, (int) f[1], block.shown());
 		}
 	}
 
@@ -191,22 +207,24 @@ public final class ArrowArt {
 		private final float[] r = new float[this.size * this.size];
 		private final float[] g = new float[this.size * this.size];
 		private final float[] b = new float[this.size * this.size];
-		private final boolean[] covered = new boolean[this.size * this.size];
+		private final float[] covered = new float[this.size * this.size];
 		private final boolean[] shadow = new boolean[this.size * this.size];
 		private final double ox;
 		private final double oy;
 
-		Canvas(double ox, double oy, double sin) {
+		Canvas(double ox, double oy) {
 			this.ox = ox;
 			this.oy = oy;
 		}
 
-		void poly(double[] pts, int rgb) {
+		void poly(double[] pts, int rgb, float alpha) {
 			this.fill(pts, (i) -> {
-				this.r[i] = (rgb >> 16) & 0xFF;
-				this.g[i] = (rgb >> 8) & 0xFF;
-				this.b[i] = rgb & 0xFF;
-				this.covered[i] = true;
+				float under = this.covered[i] * (1 - alpha);
+				float total = alpha + under;
+				this.r[i] = (((rgb >> 16) & 0xFF) * alpha + this.r[i] * under) / total;
+				this.g[i] = (((rgb >> 8) & 0xFF) * alpha + this.g[i] * under) / total;
+				this.b[i] = ((rgb & 0xFF) * alpha + this.b[i] * under) / total;
+				this.covered[i] = total;
 			});
 		}
 
@@ -253,12 +271,11 @@ public final class ArrowArt {
 					for (int dy = 0; dy < f; dy++) {
 						for (int dx = 0; dx < f; dx++) {
 							int i = (y * f + dy) * this.size + x * f + dx;
-							if (this.covered[i]) {
-								cov++;
-								rr += this.r[i];
-								gg += this.g[i];
-								bb += this.b[i];
-							}
+							float covered = this.covered[i];
+							cov += covered;
+							rr += this.r[i] * covered;
+							gg += this.g[i] * covered;
+							bb += this.b[i] * covered;
 							if (this.shadow[i]) {
 								shade++;
 							}
