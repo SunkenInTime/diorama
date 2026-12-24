@@ -79,7 +79,7 @@ final class SurfaceSaveTest {
 		Path[] storeFolder = new Path[1];
 		int[] startPos = new int[2];
 		int[] endPos = new int[2];
-		int[] backlogCounts = new int[2];
+		int[] backlogCounts = new int[3];
 		TileKey[] pendingTile = new TileKey[1];
 		int[] pendingPixel = new int[1];
 		int[] pendingBeforeRgb = new int[1];
@@ -185,7 +185,7 @@ final class SurfaceSaveTest {
 					}
 				}
 			});
-			context.waitFor(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(unsavedChunk), 40);
+			waitForMarker(context, new BlockPos(unsavedX, unsavedY, unsavedZ), Blocks.EMERALD_BLOCK);
 			context.waitFor(mc -> !mapKeys(MapSession.get(), MapSession.class, "pending").contains(unsavedChunk)
 				&& mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]), 160);
 			world.getServer().runOnServer(server -> {
@@ -195,7 +195,7 @@ final class SurfaceSaveTest {
 					}
 				}
 			});
-			context.waitFor(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk), 40);
+			waitForMarker(context, new BlockPos(endAt[0], markerY, endAt[1]), Blocks.GOLD_BLOCK);
 			context.runOnClient(mc -> {
 				noteSeen(mc, seen);
 				MapSession s = MapSession.get();
@@ -210,6 +210,10 @@ final class SurfaceSaveTest {
 				unsavedQueued[0] = !mapKeys(s, MapSession.class, "pending").contains(unsavedChunk)
 					&& mapKeys(m, MapLevel.class, "unsaved").contains(unsavedTile[0])
 					&& !setContains(m, MapLevel.class, "inFlight", unsavedTile[0]);
+				// Tiles waiting for a bake, besides the marker's: a baker may have taken that one already.
+				java.util.Set<Object> waiting = new java.util.HashSet<>(mapKeys(m, MapLevel.class, "unsaved"));
+				waiting.removeIf(tile -> setContains(m, MapLevel.class, "inFlight", tile));
+				backlogCounts[2] = waiting.size();
 				Map<TileKey, int[]> beforeCache = new HashMap<>();
 				// Also record any interior flight chunks whose surface tile is queued in MapLevel.unsaved
 				// (not yet baking) and whose pixel is currently absent in TileStore before Save & Quit.
@@ -241,16 +245,17 @@ final class SurfaceSaveTest {
 					+ " chunks=" + m.chunkCount()
 					+ " pendingMarkerQueued=" + pendingQueued[0]
 					+ " unsavedMarkerQueued=" + unsavedQueued[0]
+					+ " waiting=" + backlogCounts[2]
 					+ " unsavedSamples=" + unsavedSamples.size();
 			});
 			Diorama.LOGGER.info("SurfaceSave 1 before Save & Quit: {} (seen {} chunks)", backlog, seen.size());
 			if (endPos[0] - startPos[0] < blocks) {
 				failures.add("Flight timed out after only " + (endPos[0] - startPos[0]) + " of " + blocks + " blocks");
 			}
-			if (!pendingQueued[0] || (!unsavedQueued[0] && unsavedSamples.isEmpty())) {
+			if (!pendingQueued[0] || backlogCounts[2] == 0) {
 				failures.add("Save & Quit test did not exercise both queues (pendingMarkerQueued="
 					+ pendingQueued[0] + ", unsavedMarkerQueued=" + unsavedQueued[0]
-					+ ", unsavedSamples=" + unsavedSamples.size() + ")");
+					+ ", waiting=" + backlogCounts[2] + ", unsavedSamples=" + unsavedSamples.size() + ")");
 			}
 		}
 		context.waitFor(mc -> MapSession.get() == null, 400);
@@ -401,7 +406,6 @@ final class SurfaceSaveTest {
 				int[] px = MapSession.get().map().savedMap().read(diamondTile[0]);
 				return px == null ? 0 : px[diamondPixel[0]];
 			});
-			long markerChunk = ChunkSnapshot.key(at[0] >> 4, at[1] >> 4);
 			world.getServer().runOnServer(server -> {
 				for (int dx = -3; dx <= 3; dx++) {
 					for (int dz = -3; dz <= 3; dz++) {
@@ -409,7 +413,7 @@ final class SurfaceSaveTest {
 					}
 				}
 			});
-			context.waitFor(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk), 60);
+			waitForMarker(context, new BlockPos(at[0], ground, at[1]), Blocks.DIAMOND_BLOCK);
 		} finally {
 			MapLevel.switchLikeLeavingForTests = prevSwitchFlag;
 		}
@@ -1072,6 +1076,17 @@ final class SurfaceSaveTest {
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
+	}
+
+	/**
+	 * Waits until the client has a marker the server just placed and its chunk is queued for the map.
+	 * The chunk can be queued already, from loading or a light update, and quitting before the marker
+	 * arrives saves the chunk as the client has it, without.
+	 */
+	private static void waitForMarker(ClientGameTestContext context, BlockPos marker, net.minecraft.world.level.block.Block block) {
+		long chunk = ChunkSnapshot.key(marker.getX() >> 4, marker.getZ() >> 4);
+		context.waitFor(mc -> mc.level.getBlockState(marker).getBlock() == block
+			&& mapKeys(MapSession.get(), MapSession.class, "pending").contains(chunk), 200);
 	}
 
 	private static List<?> mapKeys(Object owner, Class<?> type, String field) {
