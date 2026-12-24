@@ -79,7 +79,7 @@ final class SurfaceSaveTest {
 		Path[] storeFolder = new Path[1];
 		int[] startPos = new int[2];
 		int[] endPos = new int[2];
-		int[] backlogCounts = new int[3];
+		int[] backlogCounts = new int[2];
 		TileKey[] pendingTile = new TileKey[1];
 		int[] pendingPixel = new int[1];
 		int[] pendingBeforeRgb = new int[1];
@@ -167,35 +167,46 @@ final class SurfaceSaveTest {
 			pendingTile[0] = tileAt(endAt[0], markerY + 1, endAt[1]);
 			pendingPixel[0] = pixelAt(endAt[0], markerY + 1, endAt[1]);
 			long markerChunk = ChunkSnapshot.key(endAt[0] >> 4, endAt[1] >> 4);
-			// Wait for unsavedTile to be completely idle before placing the emerald patch so an older flight bake
-			// cannot race into inFlight or re-queue it with timestamp 0L during the pending delay.
-			context.waitFor(mc -> !mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0])
-				&& !setContains(MapSession.get().map(), MapLevel.class, "inFlight", unsavedTile[0]), 600);
-			context.runOnClient(mc -> {
-				TileStore store = MapSession.get().map().savedMap();
-				int[] ux = store.read(unsavedTile[0]);
-				unsavedBeforeRgb[0] = ux == null ? 0 : ux[unsavedPixel[0]];
-				int[] px = store.read(pendingTile[0]);
-				pendingBeforeRgb[0] = px == null ? 0 : px[pendingPixel[0]];
-			});
-			world.getServer().runOnServer(server -> {
-				for (int dx = -3; dx <= 3; dx++) {
-					for (int dz = -3; dz <= 3; dz++) {
-						server.overworld().setBlockAndUpdate(new BlockPos(unsavedX + dx, unsavedY, unsavedZ + dz), Blocks.EMERALD_BLOCK.defaultBlockState());
+			// A server that is behind can take longer to deliver the gold than the emerald waits for its bake (2 s).
+			// Then place both again, in other blocks so that either one going missing still shows.
+			for (int attempt = 0; attempt < 5; attempt++) {
+				boolean first = attempt == 0;
+				net.minecraft.world.level.block.Block unsavedBlock = attempt % 2 == 0 ? Blocks.EMERALD_BLOCK : Blocks.LAPIS_BLOCK;
+				net.minecraft.world.level.block.Block pendingBlock = attempt % 2 == 0 ? Blocks.GOLD_BLOCK : Blocks.IRON_BLOCK;
+				// Wait for unsavedTile to be completely idle before placing the emerald patch so an older flight bake
+				// cannot race into inFlight or re-queue it with timestamp 0L during the pending delay. After the first
+				// attempt both must be, so that what is on disk before is the last attempt's markers.
+				context.waitFor(mc -> isIdle(unsavedTile[0], unsavedChunk) && (first || isIdle(pendingTile[0], markerChunk)), 600);
+				context.runOnClient(mc -> {
+					TileStore store = MapSession.get().map().savedMap();
+					int[] ux = store.read(unsavedTile[0]);
+					unsavedBeforeRgb[0] = ux == null ? 0 : ux[unsavedPixel[0]];
+					int[] px = store.read(pendingTile[0]);
+					pendingBeforeRgb[0] = px == null ? 0 : px[pendingPixel[0]];
+				});
+				world.getServer().runOnServer(server -> {
+					for (int dx = -3; dx <= 3; dx++) {
+						for (int dz = -3; dz <= 3; dz++) {
+							server.overworld().setBlockAndUpdate(new BlockPos(unsavedX + dx, unsavedY, unsavedZ + dz), unsavedBlock.defaultBlockState());
+						}
 					}
-				}
-			});
-			waitForMarker(context, new BlockPos(unsavedX, unsavedY, unsavedZ), Blocks.EMERALD_BLOCK);
-			context.waitFor(mc -> !mapKeys(MapSession.get(), MapSession.class, "pending").contains(unsavedChunk)
-				&& mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]), 160);
-			world.getServer().runOnServer(server -> {
-				for (int dx = -3; dx <= 3; dx++) {
-					for (int dz = -3; dz <= 3; dz++) {
-						server.overworld().setBlockAndUpdate(new BlockPos(endAt[0] + dx, markerY, endAt[1] + dz), Blocks.GOLD_BLOCK.defaultBlockState());
+				});
+				waitForMarker(context, new BlockPos(unsavedX, unsavedY, unsavedZ), unsavedBlock);
+				context.waitFor(mc -> !mapKeys(MapSession.get(), MapSession.class, "pending").contains(unsavedChunk)
+					&& mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]), 160);
+				world.getServer().runOnServer(server -> {
+					for (int dx = -3; dx <= 3; dx++) {
+						for (int dz = -3; dz <= 3; dz++) {
+							server.overworld().setBlockAndUpdate(new BlockPos(endAt[0] + dx, markerY, endAt[1] + dz), pendingBlock.defaultBlockState());
+						}
 					}
+				});
+				waitForMarker(context, new BlockPos(endAt[0], markerY, endAt[1]), pendingBlock);
+				if (context.computeOnClient(mc -> mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]))) {
+					break;
 				}
-			});
-			waitForMarker(context, new BlockPos(endAt[0], markerY, endAt[1]), Blocks.GOLD_BLOCK);
+				Diorama.LOGGER.info("SurfaceSave 1 markers, attempt {}: the first was baked before the second arrived", attempt + 1);
+			}
 			context.runOnClient(mc -> {
 				noteSeen(mc, seen);
 				MapSession s = MapSession.get();
@@ -210,10 +221,6 @@ final class SurfaceSaveTest {
 				unsavedQueued[0] = !mapKeys(s, MapSession.class, "pending").contains(unsavedChunk)
 					&& mapKeys(m, MapLevel.class, "unsaved").contains(unsavedTile[0])
 					&& !setContains(m, MapLevel.class, "inFlight", unsavedTile[0]);
-				// Tiles waiting for a bake, besides the marker's: a baker may have taken that one already.
-				java.util.Set<Object> waiting = new java.util.HashSet<>(mapKeys(m, MapLevel.class, "unsaved"));
-				waiting.removeIf(tile -> setContains(m, MapLevel.class, "inFlight", tile));
-				backlogCounts[2] = waiting.size();
 				Map<TileKey, int[]> beforeCache = new HashMap<>();
 				// Also record any interior flight chunks whose surface tile is queued in MapLevel.unsaved
 				// (not yet baking) and whose pixel is currently absent in TileStore before Save & Quit.
@@ -245,17 +252,16 @@ final class SurfaceSaveTest {
 					+ " chunks=" + m.chunkCount()
 					+ " pendingMarkerQueued=" + pendingQueued[0]
 					+ " unsavedMarkerQueued=" + unsavedQueued[0]
-					+ " waiting=" + backlogCounts[2]
 					+ " unsavedSamples=" + unsavedSamples.size();
 			});
 			Diorama.LOGGER.info("SurfaceSave 1 before Save & Quit: {} (seen {} chunks)", backlog, seen.size());
 			if (endPos[0] - startPos[0] < blocks) {
 				failures.add("Flight timed out after only " + (endPos[0] - startPos[0]) + " of " + blocks + " blocks");
 			}
-			if (!pendingQueued[0] || backlogCounts[2] == 0) {
+			if (!pendingQueued[0] || (!unsavedQueued[0] && unsavedSamples.isEmpty())) {
 				failures.add("Save & Quit test did not exercise both queues (pendingMarkerQueued="
 					+ pendingQueued[0] + ", unsavedMarkerQueued=" + unsavedQueued[0]
-					+ ", waiting=" + backlogCounts[2] + ", unsavedSamples=" + unsavedSamples.size() + ")");
+					+ ", unsavedSamples=" + unsavedSamples.size() + ")");
 			}
 		}
 		context.waitFor(mc -> MapSession.get() == null, 400);
@@ -1089,6 +1095,14 @@ final class SurfaceSaveTest {
 		long chunk = ChunkSnapshot.key(marker.getX() >> 4, marker.getZ() >> 4);
 		context.waitFor(mc -> mc.level.getBlockState(marker).getBlock() == block
 			&& mapKeys(MapSession.get(), MapSession.class, "pending").contains(chunk), 200);
+	}
+
+	/** Neither the tile nor the marker's chunk on it is waiting to be saved. */
+	private static boolean isIdle(TileKey tile, long chunk) {
+		MapLevel map = MapSession.get().map();
+		return !mapKeys(MapSession.get(), MapSession.class, "pending").contains(chunk)
+			&& !mapKeys(map, MapLevel.class, "unsaved").contains(tile)
+			&& !setContains(map, MapLevel.class, "inFlight", tile);
 	}
 
 	private static List<?> mapKeys(Object owner, Class<?> type, String field) {
