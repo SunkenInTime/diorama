@@ -1,0 +1,165 @@
+namespace diorama
+
+// Saved maps, in the Java mod's own files: `diorama/<world>/<dimension>/<map>/<u>_<v>.omt`, zoomed out ones in
+// `lod<n>` folders. Reading, writing and packing them happens on worker threads.
+//
+// A file is `OMT1`, the edge length, then deflated: the ABGR pixels, then blocks that each start with a name.
+// This mod's own block, `MRW1`, is what's at each spot (see `trace.comp`); the Java mod skips it.
+
+pub const FILE_PIXELS: u64 = 1048576u64
+pub const FILE_SPOTS: u64 = 262144u64
+
+/// For files that aren't a map's tiles.
+pub const NOBODYS: u8 = 255u8
+
+@derive(Copy, Eq)
+pub enum Errand { Read, Write, List, Text, SaveText, Picture }
+
+/// Something to do with a file, on its way to a worker thread.
+linear struct FileJob {
+    done: std.sync.Shared<std.sync.Mutex<Vec<Filed>>>
+    what: Errand
+    /// Whose it is: a map's `id`, or `NOBODYS`.
+    whose: u8
+    key: u64
+    path: str
+    pixels: Vec<u8>
+    spots: Vec<u8>
+}
+
+pub struct Filed {
+    pub what: Errand
+    pub whose: u8
+    pub key: u64
+    pub ok: bool
+    pub path: str
+    pub pixels: Vec<u8>
+    pub spots: Vec<u8>
+    pub names: Vec<str>
+}
+
+fn run_file(move job: FileJob) needs { std.sys.Fs } {
+    let FileJob { done, what, whose, key, path, pixels, spots } = move job
+    let out: Filed = Filed { what, whose, key, ok: false, path, pixels: [], spots: [], names: [] }
+    {
+        if what == .Read {
+            if (try std.sys.Fs.read(out.path)).ok() is .Some(raw) {
+                out.ok = unpack(raw, mut out)
+            }
+        } else if what == .Write {
+            out.ok = put(out.path, pack(pixels, spots))
+        } else if what == .List {
+            if (try std.sys.Fs.list(out.path)).ok() is .Some(entries) {
+                for e in entries {
+                    out.names.push(e.name.clone())
+                }
+                out.ok = true
+            }
+        } else if what == .Text {
+            if (try std.sys.Fs.read(out.path)).ok() is .Some(raw) {
+                out.pixels = move raw
+                out.ok = true
+            }
+        } else if what == .Picture {
+            out.ok = put(out.path, png(pixels, key & 0xFFFFFFFFu64, key >> 32u64))
+        } else {
+            out.ok = put(out.path, move pixels)
+        }
+    }
+    let back: Option<Filed> = .Some(move out)
+    std.sync.Shared.with_mutex<Vec<Filed>, ()>(done, |mut list: Vec<Filed>| {
+        if std.mem.replace<Option<Filed>>(mut back, .None) is .Some(b) {
+            list.push(move b)
+        }
+    })
+    std.sync.Shared.release_mutex<Vec<Filed>>(move done)
+}
+
+/// Writes beside the file and moves it over the old one, so a crash can't leave half of it.
+fn put(path: str, move bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let end: u64 = path.len()
+    while end > 0u64 && path.byte(end - 1u64) != 47u8 {
+        end -= 1u64
+    }
+    if end > 1u64 {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(path[0u64..end - 1u64].clone())
+    }
+    let beside: str = "$path.new"
+    if (try std.sys.Fs.write(beside, bytes)).ok().is_none() {
+        return false
+    }
+    (try std.sys.Fs.rename(beside, path)).ok().is_some()
+}
+
+fn pack(pixels: [u8], spots: [u8]) -> Vec<u8> {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(FILE_PIXELS + FILE_SPOTS + 4u64)
+    raw.push_bytes(pixels)
+    if spots.len() == FILE_SPOTS {
+        raw.push_u32_le(0x4D525731u32)
+        raw.push_bytes(spots)
+    }
+    let small: Vec<u8> = std.compress.deflate.deflate_zlib_level(raw.view_of(), 3u8)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(small.len() + 8u64)
+    out.push_u32_be(0x4F4D5431u32)
+    out.push_u32_be(512u32)
+    out.push_bytes(small)
+    out.into_vec()
+}
+
+fn unpack(raw: [u8], mut out: Filed) -> bool {
+    if raw.len() < 16u64 || raw[0u64] != 0x4Fu8 || raw[3u64] != 0x31u8 || raw[6u64] != 2u8 {
+        return false
+    }
+    let o: std.compress.deflate.Options = std.compress.deflate.Options { max_out: 16777216u64, size_hint: FILE_PIXELS + FILE_SPOTS }
+    let .Some(all) = (try std.compress.deflate.inflate_zlib(raw[8u64..], o)).ok() else {
+        return false
+    }
+    if all.len() < FILE_PIXELS {
+        return false
+    }
+    let px: std.bytes.Bytes = std.bytes.Bytes.with_capacity(FILE_PIXELS)
+    px.push_bytes(all[0u64..FILE_PIXELS])
+    out.pixels = px.into_vec()
+    if all.len() >= FILE_PIXELS + 4u64 + FILE_SPOTS && std.bytes.load_u32_le(all, FILE_PIXELS) == 0x4D525731u32 {
+        let s: std.bytes.Bytes = std.bytes.Bytes.with_capacity(FILE_SPOTS)
+        s.push_bytes(all[FILE_PIXELS + 4u64..FILE_PIXELS + 4u64 + FILE_SPOTS])
+        out.spots = s.into_vec()
+    }
+    true
+}
+
+/// RGBA pixels as a PNG without the A.
+fn png(pixels: [u8], w: u64, h: u64) -> Vec<u8> {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(h * (w * 3u64 + 1u64))
+    for y in 0u64..h {
+        // Each byte less the one a pixel to its left, which packs better.
+        raw.push_byte(1u8)
+        for i in y * w..y * w + w {
+            for k in 0u64..3u64 {
+                let left: u8 = if i > y * w { pixels[i * 4u64 - 4u64 + k] } else { 0u8 }
+                raw.push_byte(pixels[i * 4u64 + k].wrapping_sub(left))
+            }
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_u32_be(0x89504E47u32)
+    out.push_u32_be(0x0D0A1A0Au32)
+    let head: std.bytes.Bytes = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(h.to_u32())
+    head.push_u32_be(0x08020000u32)
+    head.push_byte(0u8)
+    chunk(mut out, 0x49484452u32, head.view_of())
+    chunk(mut out, 0x49444154u32, std.compress.deflate.deflate_zlib_level(raw.view_of(), 6u8))
+    chunk(mut out, 0x49454E44u32, "")
+    out.into_vec()
+}
+
+fn chunk(mut out: std.bytes.Bytes, name: u32, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len() + 4u64)
+    body.push_u32_be(name)
+    body.push_bytes(data)
+    out.push_bytes(body.view_of())
+    out.push_u32_be(std.hash.crc32(body.view_of()))
+}

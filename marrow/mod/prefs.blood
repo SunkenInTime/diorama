@@ -1,0 +1,215 @@
+namespace diorama
+
+// Every setting there is, under the Java mod's names, so its `config.json` reads here. Each is a whole number:
+// 0 or 1, a value in a range, or which of its choices.
+
+pub const TABS: [str; 4] = ["Minimap", "Map", "Radar", "Waypoints"]
+
+pub const P_MINIMAP: u64 = 0u64
+pub const P_SIZE: u64 = 1u64
+pub const P_CORNER: u64 = 2u64
+pub const P_SHAPE: u64 = 3u64
+pub const P_FRAME: u64 = 4u64
+pub const P_NORTH: u64 = 5u64
+pub const P_OPACITY: u64 = 6u64
+pub const P_COMPASS: u64 = 7u64
+pub const P_COORDS: u64 = 8u64
+pub const P_BIOME: u64 = 9u64
+pub const P_CLOCK: u64 = 10u64
+pub const P_TEXT: u64 = 11u64
+pub const P_ARROW: u64 = 12u64
+pub const P_ENLARGED: u64 = 13u64
+pub const P_NIGHT: u64 = 14u64
+pub const P_QUALITY: u64 = 15u64
+pub const P_OUTLINES: u64 = 16u64
+pub const P_CAVES: u64 = 17u64
+pub const P_GRID: u64 = 18u64
+pub const P_SLIME: u64 = 19u64
+pub const P_SPAWNS: u64 = 20u64
+pub const P_MAPCOORDS: u64 = 21u64
+pub const P_TELEPORT: u64 = 22u64
+pub const P_DRAWINGS: u64 = 23u64
+pub const P_RADAR: u64 = 24u64
+pub const P_RADARMAP: u64 = 25u64
+pub const P_PLAYERS: u64 = 26u64
+pub const P_HOSTILE: u64 = 27u64
+pub const P_NEUTRAL: u64 = 28u64
+pub const P_PASSIVE: u64 = 29u64
+pub const P_ITEMS: u64 = 30u64
+pub const P_STYLE: u64 = 31u64
+pub const P_RANGE: u64 = 32u64
+pub const P_ICONS: u64 = 33u64
+pub const P_RIM: u64 = 34u64
+pub const P_HEIGHTS: u64 = 35u64
+pub const P_NAMES: u64 = 36u64
+pub const P_WAYMAP: u64 = 37u64
+pub const P_WAYWORLD: u64 = 38u64
+pub const P_DEATHS: u64 = 39u64
+pub const P_REACHED: u64 = 40u64
+pub const P_BEDS: u64 = 41u64
+pub const P_BEAMS: u64 = 42u64
+pub const P_LABELS: u64 = 43u64
+pub const P_FARTHEST: u64 = 44u64
+pub const P_PINWORLD: u64 = 45u64
+pub const P_PINWORLDFADE: u64 = 46u64
+pub const PREFS: u64 = 47u64
+
+pub struct Pref { pub key: str, pub label: str, pub tab: u64, pub kind: u8, pub lo: i32, pub hi: i32, pub step: i32, pub usual: i32, pub choices: str, pub tip: str }
+
+pub fn all_prefs() -> Vec<Pref> {
+    let p: Vec<Pref> = []
+    p.push(Pref { key: "minimap", label: "Show minimap", tab: 0u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "minimapSize", label: "Size", tab: 0u64, kind: 'r', lo: 64i32, hi: 240i32, step: 4i32, usual: 96i32, choices: "", tip: "" })
+    p.push(Pref { key: "minimapCorner", label: "Corner", tab: 0u64, kind: 'c', lo: 0i32, hi: 3i32, step: 1i32, usual: 1i32, choices: "TOP_LEFT=Top left|TOP_RIGHT=Top right|BOTTOM_LEFT=Bottom left|BOTTOM_RIGHT=Bottom right", tip: "" })
+    p.push(Pref { key: "minimapShape", label: "Shape", tab: 0u64, kind: 'c', lo: 0i32, hi: 1i32, step: 1i32, usual: 0i32, choices: "SQUARE=Square|ROUND=Round", tip: "" })
+    p.push(Pref { key: "minimapFrame", label: "Frame", tab: 0u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 0i32, choices: "CLASSIC=Classic|MINECRAFT=Minecraft|NONE=None", tip: "" })
+    p.push(Pref { key: "minimapLockNorth", label: "North stays up", tab: 0u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "Off, the minimap turns with you" })
+    p.push(Pref { key: "minimapOpacity", label: "Opacity", tab: 0u64, kind: 'r', lo: 20i32, hi: 100i32, step: 5i32, usual: 100i32, choices: "", tip: "" })
+    p.push(Pref { key: "compass", label: "Compass", tab: 0u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "coordinates", label: "Coordinates", tab: 0u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "biome", label: "Biome", tab: 0u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "gameTime", label: "Game time", tab: 0u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 0i32, choices: "OFF=Off|TWELVE_HOUR=12-hour|TWENTY_FOUR_HOUR=24-hour", tip: "" })
+    p.push(Pref { key: "minimapTextSize", label: "Text size", tab: 0u64, kind: 'r', lo: 50i32, hi: 200i32, step: 25i32, usual: 100i32, choices: "", tip: "" })
+    p.push(Pref { key: "arrowSize", label: "Arrow size", tab: 0u64, kind: 'r', lo: 70i32, hi: 200i32, step: 10i32, usual: 100i32, choices: "", tip: "" })
+    p.push(Pref { key: "minimapEnlarged", label: "Enlarged size", tab: 0u64, kind: 'r', lo: 120i32, hi: 400i32, step: 10i32, usual: 200i32, choices: "", tip: "How big it gets while you hold Z" })
+    p.push(Pref { key: "dayNight", label: "Day and night", tab: 1u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 0i32, choices: "FOLLOW=Follow the sun|DAY=Always day|NIGHT=Always night", tip: "" })
+    p.push(Pref { key: "quality", label: "Fog quality", tab: 1u64, kind: 'c', lo: 0i32, hi: 1i32, step: 1i32, usual: 0i32, choices: "FANCY=Fancy|FAST=Fast", tip: "" })
+    p.push(Pref { key: "outlines", label: "Outlines", tab: 1u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "autoCaves", label: "Caves underground", tab: 1u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "The minimap shows the cave you're in" })
+    p.push(Pref { key: "chunkGrid", label: "Chunk grid", tab: 1u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 0i32, choices: "", tip: "" })
+    p.push(Pref { key: "slimeChunks", label: "Slime chunks", tab: 1u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 0i32, choices: "", tip: "Singleplayer only: it needs the world's seed" })
+    p.push(Pref { key: "spawnSpots", label: "Monster spawn spots", tab: 1u64, kind: 'c', lo: 0i32, hi: 1i32, step: 1i32, usual: 0i32, choices: "OFF=Off|ALWAYS=On", tip: "" })
+    p.push(Pref { key: "mapCoordinates", label: "Coordinates on the map", tab: 1u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "allowTeleport", label: "Teleport in the menu", tab: 1u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "drawings", label: "Drawings", tab: 1u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 0i32, choices: "ALWAYS=Both maps|FULLSCREEN=Fullscreen only|OFF=Off", tip: "" })
+    p.push(Pref { key: "radarOnMinimap", label: "Radar on the minimap", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarOnMap", label: "Radar on the map", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarPlayers", label: "Players", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarHostile", label: "Hostile mobs", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarNeutral", label: "Neutral mobs", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarPassive", label: "Passive mobs", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarItems", label: "Dropped items", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarStyle", label: "Shown as", tab: 2u64, kind: 'c', lo: 0i32, hi: 1i32, step: 1i32, usual: 0i32, choices: "HEADS=Faces|DOTS=Dots", tip: "" })
+    p.push(Pref { key: "radarRange", label: "Height range", tab: 2u64, kind: 'r', lo: 16i32, hi: 128i32, step: 16i32, usual: 32i32, choices: "", tip: "How far above and below you mobs still show" })
+    p.push(Pref { key: "radarIconScale", label: "Icon size", tab: 2u64, kind: 'r', lo: 50i32, hi: 200i32, step: 25i32, usual: 100i32, choices: "", tip: "" })
+    p.push(Pref { key: "radarTypeOutline", label: "Coloured outlines", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "Red hostile, yellow neutral, green passive" })
+    p.push(Pref { key: "radarHeightArrows", label: "Height arrows", tab: 2u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "playerNames", label: "Names", tab: 2u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 1i32, choices: "OFF=Off|FULLSCREEN=On the map|ALWAYS=Always", tip: "" })
+    p.push(Pref { key: "waypointsOnMap", label: "Waypoints on maps", tab: 3u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "waypointsInWorld", label: "Waypoints in the world", tab: 3u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "deathMarkers", label: "Mark where you died", tab: 3u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "removeReachedDeaths", label: "Remove it once you're back", tab: 3u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "bedMarkers", label: "Mark your bed", tab: 3u64, kind: 't', lo: 0i32, hi: 1i32, step: 1i32, usual: 1i32, choices: "", tip: "" })
+    p.push(Pref { key: "waypointBeams", label: "Beams", tab: 3u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 2i32, choices: "OFF=Off|TEMPORARY=Temporary only|ALL=All", tip: "" })
+    p.push(Pref { key: "waypointLabels", label: "Labels", tab: 3u64, kind: 'c', lo: 0i32, hi: 2i32, step: 1i32, usual: 0i32, choices: "AUTO=When you look|ALWAYS=Always|DISTANCE=Distance only", tip: "" })
+    p.push(Pref { key: "waypointDistance", label: "Hide beyond (0: never)", tab: 3u64, kind: 'r', lo: 0i32, hi: 5000i32, step: 250i32, usual: 0i32, choices: "", tip: "" })
+    p.push(Pref { key: "waypointWorldSize", label: "Size in the world", tab: 3u64, kind: 'r', lo: 50i32, hi: 200i32, step: 10i32, usual: 100i32, choices: "", tip: "" })
+    p.push(Pref { key: "waypointWorldOpacity", label: "Opacity in the world", tab: 3u64, kind: 'r', lo: 20i32, hi: 100i32, step: 10i32, usual: 100i32, choices: "", tip: "" })
+    p
+}
+
+pub struct Prefs {
+    pub known: Vec<Pref>
+    pub value: Vec<i32>
+    /// Screen pixels a map unit across, on the minimap and the map.
+    pub changed: bool
+}
+
+pub fn Prefs.new() -> Prefs {
+    let known: Vec<Pref> = all_prefs()
+    let value: Vec<i32> = []
+    for p in known {
+        value.push(p.usual)
+    }
+    Prefs { known: move known, value: move value, changed: false }
+}
+
+@inline
+pub fn Prefs.on(p: Prefs, i: u64) -> bool { p.value[i] != 0i32 }
+
+/// The `n`th of `A=one|B=two`: its name in the file, or how it's shown.
+pub fn choice(list: str, n: i32, shown: bool) -> str {
+    let from: u64 = 0u64
+    let k: i32 = 0i32
+    let i: u64 = 0u64
+    while i <= list.len() {
+        if i == list.len() || list.byte(i) == '|' {
+            if k == n {
+                let cut: u64 = from
+                while cut < i && list.byte(cut) != '=' {
+                    cut += 1u64
+                }
+                return if shown { list[cut + 1u64..i].clone() } else { list[from..cut].clone() }
+            }
+            k += 1i32
+            from = i + 1u64
+        }
+        i += 1u64
+    }
+    ""
+}
+
+/// What a setting is set to, for its control.
+pub fn Prefs.shown(p: Prefs, i: u64) -> str {
+    let k: Pref = p.known[i].clone()
+    if k.kind == 't' {
+        return if p.value[i] != 0i32 { "On" } else { "Off" }
+    }
+    if k.kind == 'c' {
+        return choice(k.choices, p.value[i], true)
+    }
+    "${p.value[i]}"
+}
+
+pub fn Prefs.set(mut p: Prefs, i: u64, v: i32) {
+    let to: i32 = std.num.max(p.known[i].lo, std.num.min(p.known[i].hi, v))
+    if p.value[i] != to {
+        p.value[i] = to
+        p.changed = true
+    }
+}
+
+/// Reads settings out of JSON, skipping what isn't there or isn't known.
+pub fn Prefs.read(mut p: Prefs, text: [u8]) {
+    let c: std.json.Cursor = std.json.Cursor.new(text)
+    for i in 0u64..PREFS {
+        let k: Pref = p.known[i].clone()
+        let v: Option<i32> = .None
+        if k.kind == 't' {
+            if (try c.opt_bool(k.key)).ok() is .Some(got) {
+                if got is .Some(b) {
+                    v = .Some(if b { 1i32 } else { 0i32 })
+                }
+            }
+        } else if k.kind == 'r' {
+            if (try c.opt_i64(k.key)).ok() is .Some(got) {
+                if got is .Some(n) {
+                    v = .Some(n.to_i32())
+                }
+            }
+        } else if (try c.opt_str(k.key)).ok() is .Some(got) {
+            if got is .Some(s) {
+                for n in k.lo..k.hi + 1i32 {
+                    if choice(k.choices, n, false) == s {
+                        v = .Some(n)
+                    }
+                }
+            }
+        }
+        if v is .Some(n) {
+            p.value[i] = std.num.max(k.lo, std.num.min(k.hi, n))
+        }
+    }
+}
+
+pub fn Prefs.write(p: Prefs) -> str {
+    let b: std.text.Builder = std.text.Builder.new()
+    b.push_str("{\n")
+    for i in 0u64..PREFS {
+        let k: Pref = p.known[i].clone()
+        let v: str = if k.kind == 't' { if p.value[i] != 0i32 { "true" } else { "false" } } else if k.kind == 'r' { "${p.value[i]}" } else { "\"${choice(k.choices, p.value[i], false)}\"" }
+        b.push_str("  \"${k.key}\": $v${if i + 1u64 < PREFS { "," } else { "" }}\n")
+    }
+    b.push_str("}\n")
+    b.finish()
+}

@@ -1,0 +1,224 @@
+namespace diorama
+
+// Tiles and their pictures: what needs drawing, bakes on worker threads, and which pictures are in the
+// HUD's sprite atlas. A tile's picture comes in four sizes, each half the last, so any zoom draws one
+// texture pixel a screen pixel or close to it.
+
+pub const LEVELS: u64 = 4u64
+
+/// Buffers a bake works in, handed from bake to bake.
+struct Kit {
+    work: diorama.bake.Work
+    px: Vec<u32>
+    depth: Vec<f32>
+    water: Vec<f32>
+    out: Vec<u32>
+}
+
+pub struct Baked {
+    pub u: i32
+    pub v: i32
+    pub sizes: Vec<Vec<u8>>
+    pub took_ns: u64
+    kit: Kit
+}
+
+/// A bake on its way to a worker thread.
+linear struct Job {
+    world: std.sync.Shared<World>
+    done: std.sync.Shared<std.sync.Mutex<Vec<Baked>>>
+    u: i32
+    v: i32
+    kit: Option<Kit>
+}
+
+/// Bakes a tile on a worker thread. `arg` is the box holding its `Job`, which is this function's to empty.
+pub fn on_job(arg: u64) needs { std.sys.Fs } {
+    match std.hot.try_box_into_inner<Job>(arg) {
+        .None => {
+            if std.hot.try_box_into_inner<FileJob>(arg) is .Some(file) {
+                run_file(move file)
+            } else if std.hot.try_box_into_inner<Intake>(arg) is .Some(chunks) {
+                run_intake(move chunks)
+            }
+        }
+        .Some(job) => {
+            let Job { world, done, u, v, kit } = move job
+            let kit0: Option<Kit> = move kit
+            let made: Option<Baked> = .None
+            std.sync.Shared.with<World, ()>(world, |w: World| {
+                made = .Some(bake(w, u, v, std.mem.replace<Option<Kit>>(mut kit0, .None)))
+            })
+            // The world goes back first: the frame that finds this tile done may want to change it.
+            std.sync.Shared.release<World>(move world)
+            std.sync.Shared.with_mutex<Vec<Baked>, ()>(done, |mut list: Vec<Baked>| {
+                if std.mem.replace<Option<Baked>>(mut made, .None) is .Some(b) {
+                    list.push(move b)
+                }
+            })
+            std.sync.Shared.release_mutex<Vec<Baked>>(move done)
+        }
+    }
+}
+
+fn bake(w: World, u: i32, v: i32, move old: Option<Kit>) -> Baked {
+    let start: u64 = std.perf.now_ns()
+    let k: Kit = match move old {
+        .Some(k) => {
+            let k0: Kit = move k
+            k0.work.aim(w.scene, w.look, u, v)
+            move k0
+        }
+        .None => {
+            let n: u64 = diorama.bake.WORK.to_u64() * diorama.bake.WORK.to_u64()
+            Kit {
+                work: diorama.bake.Work.new(w.scene, w.look, u, v)
+                px: Vec.filled<u32>(n, 0u32), depth: Vec.filled<f32>(n, 0.0f32), water: Vec.filled<f32>(n, 0.0f32), out: Vec.filled<u32>(262144u64, 0u32)
+            }
+        }
+    }
+    k.work.trace_columns(w.scene, w.looks, w.look, -1i32, 129i32, mut k.px, mut k.depth, mut k.water)
+    w.look.outline_rows(k.px, k.depth, k.water, 0i32, diorama.bake.TILE_PIXELS, mut k.out)
+    let sizes: Vec<Vec<u8>> = []
+    let from: Vec<u32> = []
+    let edge: u64 = 512u64
+    for level in 0u64..LEVELS {
+        let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(edge * edge * 4u64)
+        if level == 0u64 {
+            for p in k.out {
+                raw.push_u32_le(p)
+            }
+            from = halve(k.out, edge)
+        } else {
+            for p in from {
+                raw.push_u32_le(p)
+            }
+            if level + 1u64 < LEVELS {
+                from = halve(from, edge)
+            }
+        }
+        sizes.push(raw.into_vec())
+        edge = edge / 2u64
+    }
+    Baked { u, v, sizes: move sizes, took_ns: std.perf.now_ns() - start, kit: move k }
+}
+
+/// The picture at half the size, each pixel the average of four by how much of them is known.
+fn halve(px: [u32], edge: u64) -> Vec<u32> {
+    let half: u64 = edge / 2u64
+    let out: Vec<u32> = Vec.with_capacity<u32>(half * half)
+    for y in 0u64..half {
+        for x in 0u64..half {
+            let i: u64 = y * 2u64 * edge + x * 2u64
+            let (a, b, c, d): (u32, u32, u32, u32) = (px[i], px[i + 1u64], px[i + edge], px[i + edge + 1u64])
+            if (a & b & c & d) >= 0xFF000000u32 {
+                // Red and blue, then green, side by side.
+                let rb: u32 = (((a & 0xFF00FFu32) + (b & 0xFF00FFu32) + (c & 0xFF00FFu32) + (d & 0xFF00FFu32)) >> 2) & 0xFF00FFu32
+                let g: u32 = (((a & 0xFF00u32) + (b & 0xFF00u32) + (c & 0xFF00u32) + (d & 0xFF00u32)) >> 2) & 0xFF00u32
+                out.push(0xFF000000u32 | rb | g)
+                continue
+            }
+            let alpha: u32 = (a >> 24) + (b >> 24) + (c >> 24) + (d >> 24)
+            if alpha == 0u32 {
+                out.push(0u32)
+                continue
+            }
+            let p: u32 = (alpha / 4u32) << 24
+            for s in 0u32..3u32 {
+                let k: u32 = s * 8u32
+                let sum: u32 = ((a >> k) & 255u32) * (a >> 24) + ((b >> k) & 255u32) * (b >> 24) + ((c >> k) & 255u32) * (c >> 24) + ((d >> k) & 255u32) * (d >> 24)
+                p = p | ((sum / alpha) << k)
+            }
+            out.push(p)
+        }
+    }
+    out
+}
+
+pub struct Tile {
+    pub u: i32
+    pub v: i32
+    /// Something under it changed since the bake it shows, or it has none.
+    pub stale: bool
+    pub baking: bool
+    /// When it last went stale, so a tile isn't baked over and over while its chunks arrive.
+    pub since_ns: u64
+    /// Counts its pictures; 0 for none yet.
+    pub version: u32
+    pub sizes: Vec<Vec<u8>>
+}
+
+/// A sprite in the atlas holding some tile's picture at one size.
+struct Sprite { tile: u64, version: u32, used: u64 }
+
+/// Sprites kept a size, which together fit seven layers of the HUD's atlas.
+const SPRITES: [u64; 4] = [48u64, 96u64, 192u64, 256u64]
+/// Picture bytes sent to the graphics card a frame, at most: one tile at full size.
+const UPLOAD: u64 = 1048576u64
+
+pub struct Atlas {
+    sprites: Vec<Vec<Sprite>>
+    frame: u64
+    budget: u64
+}
+
+pub fn Atlas.new() -> Atlas {
+    Atlas { sprites: [[], [], [], []], frame: 0u64, budget: UPLOAD }
+}
+
+pub fn Atlas.next_frame(mut a: Atlas) {
+    a.frame += 1u64
+    a.budget = UPLOAD
+}
+
+pub fn tile_key(u: i32, v: i32) -> u64 {
+    ((u.to_u32().to_u64()) << 32u64) | v.to_u32().to_u64()
+}
+
+/// Draws a tile's picture at one size into `to`, sending it to the graphics card first if there's
+/// budget left this frame. Until its latest picture is there, the last one stands in.
+pub fn Atlas.draw(mut a: Atlas, t: Tile, wanted: u64, to: marrow.Rect, tint: u32) needs { marrow.UiV2 } {
+    if t.version == 0u32 {
+        return
+    }
+    let level: u64 = wanted
+    while level + 1u64 < LEVELS && t.sizes[level].len() == 0u64 {
+        level += 1u64
+    }
+    let key: u64 = tile_key(t.u, t.v)
+    let list: u64 = a.sprites[level].len()
+    let at: u64 = list
+    let oldest: u64 = 0u64
+    for i in 0u64..list {
+        if a.sprites[level][i].tile == key {
+            at = i
+            break
+        }
+        if a.sprites[level][i].used < a.sprites[level][oldest].used {
+            oldest = i
+        }
+    }
+    let edge: u64 = 512u64 >> level
+    let name: u64 = 0x44494F0000000000u64 | (level << 32u64)
+    if at == list || a.sprites[level][at].version != t.version {
+        let bytes: u64 = edge * edge * 4u64
+        if a.budget >= bytes {
+            let place: u64 = at
+            if at == list && list >= SPRITES[level] {
+                place = oldest
+            }
+            if marrow.UiV2.sprite_upload(name | (place + 1u64), edge.to_u32(), edge.to_u32(), t.sizes[level]) {
+                a.budget -= bytes
+                let s: Sprite = Sprite { tile: key, version: t.version, used: a.frame }
+                if place == list { a.sprites[level].push(move s) } else { a.sprites[level][place] = move s }
+                at = place
+            }
+        }
+        if at == list {
+            return
+        }
+    }
+    a.sprites[level][at].used = a.frame
+    let e: f32 = edge.to_f32()
+    let _: bool = marrow.UiV2.sprite(name | (at + 1u64), marrow.Rect { x: 0.0f32, y: 0.0f32, w: e, h: e }, to, tint)
+}
