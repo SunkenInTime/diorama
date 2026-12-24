@@ -660,8 +660,10 @@ final class SurfaceSaveTest {
 						MapLevel map = MapSession.get().map();
 						if (setContains(map, MapLevel.class, "inFlight", targetTile[0]) && map.peek(targetTile[0]) != null) {
 							removeFromMap(map, MapLevel.class, "tiles", targetTile[0]);
-							// Close MapScreen in the same client tick so it never renders another frame wanting targetTile.
+							// Close MapScreen in the same client tick so it never renders another frame wanting targetTile,
+							// and forget that the last frame did: a patch done by the next update would let that bake the whole tile.
 							mc.gui.setScreen(null);
+							removeFromMap(map, MapLevel.class, "wanted", targetTile[0]);
 							return true;
 						}
 						return false;
