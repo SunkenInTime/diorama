@@ -169,8 +169,9 @@ final class SurfaceSaveTest {
 			long markerChunk = ChunkSnapshot.key(endAt[0] >> 4, endAt[1] >> 4);
 			// A server that is behind can take longer to deliver the gold than the emerald waits for its bake (2 s).
 			// Then place both again, in other blocks so that either one going missing still shows.
-			for (int attempt = 0; attempt < 5; attempt++) {
+			for (int attempt = 0; ; attempt++) {
 				boolean first = attempt == 0;
+				boolean last = attempt == 7;
 				net.minecraft.world.level.block.Block unsavedBlock = attempt % 2 == 0 ? Blocks.EMERALD_BLOCK : Blocks.LAPIS_BLOCK;
 				net.minecraft.world.level.block.Block pendingBlock = attempt % 2 == 0 ? Blocks.GOLD_BLOCK : Blocks.IRON_BLOCK;
 				// Wait for unsavedTile to be completely idle before placing the emerald patch so an older flight bake
@@ -202,47 +203,51 @@ final class SurfaceSaveTest {
 					}
 				});
 				waitForMarker(context, new BlockPos(endAt[0], markerY, endAt[1]), pendingBlock);
-				if (context.computeOnClient(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk)
-					&& mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]))) {
+				// In one step, so that neither leaves its queue between the check and what's noted for it.
+				boolean ready = context.computeOnClient(mc -> {
+					if (!last && !bothMarkersWaiting(markerChunk, unsavedChunk, unsavedTile[0])) {
+						return false;
+					}
+					noteSeen(mc, seen);
+					MapSession s = MapSession.get();
+					MapLevel m = s.map();
+					TileStore store = m.savedMap();
+					endPos[0] = mc.player.blockPosition().getX();
+					endPos[1] = mc.player.blockPosition().getZ();
+					storeFolder[0] = store.folder();
+					backlogCounts[0] = mapSize(s, MapSession.class, "pending");
+					backlogCounts[1] = mapSize(m, MapLevel.class, "unsaved");
+					pendingQueued[0] = mapKeys(s, MapSession.class, "pending").contains(markerChunk);
+					unsavedQueued[0] = !mapKeys(s, MapSession.class, "pending").contains(unsavedChunk)
+						&& mapKeys(m, MapLevel.class, "unsaved").contains(unsavedTile[0])
+						&& !setContains(m, MapLevel.class, "inFlight", unsavedTile[0]);
+					Map<TileKey, int[]> beforeCache = new HashMap<>();
+					// Also record any interior flight chunks whose surface tile is queued in MapLevel.unsaved
+					// (not yet baking) and whose pixel is currently absent in TileStore before Save & Quit.
+					java.util.Set<Object> unsavedSet = new java.util.HashSet<>(mapKeys(m, MapLevel.class, "unsaved"));
+					for (Map.Entry<Long, double[]> e : seen.entrySet()) {
+						long key = e.getKey();
+						if (!m.chunksNow().containsKey(key)) {
+							continue;
+						}
+						int cx = (int) (key >> 32);
+						int cz = (int) (long) key;
+						if (!isInterior(seen, cx, cz)) {
+							continue;
+						}
+						double[] uv = e.getValue();
+						TileKey tk = new TileKey(TileKey.SURFACE, (int) Math.floor(uv[0] / Projection.TILE_UNITS), (int) Math.floor(uv[1] / Projection.TILE_UNITS));
+						if (unsavedSet.contains(tk) && !setContains(m, MapLevel.class, "inFlight", tk) && pixelMissing(store, beforeCache, uv)) {
+							unsavedSamples.put(key, uv);
+						}
+					}
+					return true;
+				});
+				if (ready) {
 					break;
 				}
 				Diorama.LOGGER.info("SurfaceSave 1 markers, attempt {}: they weren't both waiting", attempt + 1);
 			}
-			context.runOnClient(mc -> {
-				noteSeen(mc, seen);
-				MapSession s = MapSession.get();
-				MapLevel m = s.map();
-				TileStore store = m.savedMap();
-				endPos[0] = mc.player.blockPosition().getX();
-				endPos[1] = mc.player.blockPosition().getZ();
-				storeFolder[0] = store.folder();
-				backlogCounts[0] = mapSize(s, MapSession.class, "pending");
-				backlogCounts[1] = mapSize(m, MapLevel.class, "unsaved");
-				pendingQueued[0] = mapKeys(s, MapSession.class, "pending").contains(markerChunk);
-				unsavedQueued[0] = !mapKeys(s, MapSession.class, "pending").contains(unsavedChunk)
-					&& mapKeys(m, MapLevel.class, "unsaved").contains(unsavedTile[0])
-					&& !setContains(m, MapLevel.class, "inFlight", unsavedTile[0]);
-				Map<TileKey, int[]> beforeCache = new HashMap<>();
-				// Also record any interior flight chunks whose surface tile is queued in MapLevel.unsaved
-				// (not yet baking) and whose pixel is currently absent in TileStore before Save & Quit.
-				java.util.Set<Object> unsavedSet = new java.util.HashSet<>(mapKeys(m, MapLevel.class, "unsaved"));
-				for (Map.Entry<Long, double[]> e : seen.entrySet()) {
-					long key = e.getKey();
-					if (!m.chunksNow().containsKey(key)) {
-						continue;
-					}
-					int cx = (int) (key >> 32);
-					int cz = (int) (long) key;
-					if (!isInterior(seen, cx, cz)) {
-						continue;
-					}
-					double[] uv = e.getValue();
-					TileKey tk = new TileKey(TileKey.SURFACE, (int) Math.floor(uv[0] / Projection.TILE_UNITS), (int) Math.floor(uv[1] / Projection.TILE_UNITS));
-					if (unsavedSet.contains(tk) && !setContains(m, MapLevel.class, "inFlight", tk) && pixelMissing(store, beforeCache, uv)) {
-						unsavedSamples.put(key, uv);
-					}
-				}
-			});
 			String backlog = context.computeOnClient(mc -> {
 				MapSession s = MapSession.get();
 				MapLevel m = s.map();
@@ -1111,6 +1116,26 @@ final class SurfaceSaveTest {
 		return !mapKeys(MapSession.get(), MapSession.class, "pending").contains(chunk)
 			&& !mapKeys(map, MapLevel.class, "unsaved").contains(tile)
 			&& !setContains(map, MapLevel.class, "inFlight", tile);
+	}
+
+	/** The gold's chunk waits for its snapshot, and the emerald's tile for its bake (2 s) with at least a second to go. */
+	private static boolean bothMarkersWaiting(long goldChunk, long emeraldChunk, TileKey emeraldTile) {
+		MapLevel map = MapSession.get().map();
+		List<?> pending = mapKeys(MapSession.get(), MapSession.class, "pending");
+		Object since = mapValue(map, MapLevel.class, "unsaved", emeraldTile);
+		return pending.contains(goldChunk) && !pending.contains(emeraldChunk)
+			&& since != null && System.currentTimeMillis() - (Long) since < 1000
+			&& !setContains(map, MapLevel.class, "inFlight", emeraldTile);
+	}
+
+	private static Object mapValue(Object owner, Class<?> type, String field, Object key) {
+		try {
+			Field f = type.getDeclaredField(field);
+			f.setAccessible(true);
+			return ((Map<?, ?>) f.get(owner)).get(key);
+		} catch (ReflectiveOperationException e) {
+			throw new AssertionError(e);
+		}
 	}
 
 	private static List<?> mapKeys(Object owner, Class<?> type, String field) {
