@@ -7,7 +7,7 @@ Needs JDK 25. Gradle downloads everything else.
 One source tree builds a jar for each supported Minecraft version, using [Stonecutter](https://codeberg.org/stonecutter/stonecutter). The source is written for the newest version, 26.4. Names that only changed between versions are translated by the replacements in `stonecutter.gradle.kts`. Code that differs in other ways sits in `//? if >=26.1 { … //?} else { /* … *///?}` blocks, with the older version commented out. Keep the active version at 26.4: the replacements only translate in one direction.
 
 ```sh
-./gradlew :26.4:build
+./gradlew :26.4:build   # also runs on 26.4.1
 ./gradlew :26.3:build
 ./gradlew :26.2:build
 ./gradlew :26.1:build   # also runs on 26.1.1 and 26.1.2

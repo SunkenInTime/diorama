@@ -87,12 +87,11 @@ public final class ChunkTags {
 	}
 
 	/** The chunk in {@code tag}, already brought up to this version. */
-	@SuppressWarnings("unchecked")
 	public SavedChunk read(int chunkX, int chunkZ, CompoundTag tag) {
 		boolean finished = finished(tag);
 		int count = this.level.getSectionsCount();
 		int minSection = this.level.getMinSectionY();
-		PalettedContainer<BlockState>[] states = new PalettedContainer[count];
+		PalettedContainer<BlockState>[] states = finished ? this.states(tag) : noStates(count);
 		PalettedContainerRO<Holder<Biome>>[] biomes = this.biomes(tag);
 		DataLayer[] blockLight = new DataLayer[count];
 		DataLayer[] skyLight = new DataLayer[count];
@@ -104,9 +103,6 @@ public final class ChunkTags {
 				continue;
 			}
 			if (finished) {
-				states[i] = this.blockStates(section);
-			}
-			if (finished) {
 				// Block light lights every view at night; sky light only the view from under a roof.
 				blockLight[i] = light(section, "BlockLight");
 				if (this.withLight) {
@@ -114,15 +110,31 @@ public final class ChunkTags {
 				}
 			}
 		}
-		int[] surface = finished ? this.surface(tag) : null;
-		int[] solid = finished ? this.solid(tag) : null;
-		if (finished && surface == null && solid == null && !Nbt.compound(tag, "Heightmaps").contains(Heightmap.Types.WORLD_SURFACE.getSerializationKey())) {
-			// A shared chunk comes without its height maps: they follow from its blocks.
-			surface = heights(states, minSection, Heightmap.Types.WORLD_SURFACE);
-			solid = heights(states, minSection, Heightmap.Types.MOTION_BLOCKING);
-		}
+		boolean fromBlocks = finished && !hasHeights(tag);
+		int[] surface = fromBlocks ? this.heights(states, minSection, Heightmap.Types.WORLD_SURFACE) : finished ? this.surface(tag) : null;
+		int[] solid = fromBlocks ? this.heights(states, minSection, Heightmap.Types.MOTION_BLOCKING) : finished ? this.solid(tag) : null;
 		finished &= surface != null && solid != null;
 		return new SavedChunk(chunkX, chunkZ, finished, states, biomes, blockLight, skyLight, finished ? surface : new int[0], finished ? solid : new int[0]);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static PalettedContainer<BlockState>[] noStates(int count) {
+		return new PalettedContainer[count];
+	}
+
+	/** Only the blocks of the chunk in {@code tag}, already brought up to this version: per section, null where the save has none. */
+	private PalettedContainer<BlockState>[] states(CompoundTag tag) {
+		int minSection = this.level.getMinSectionY();
+		PalettedContainer<BlockState>[] states = noStates(this.level.getSectionsCount());
+		ListTag sections = Nbt.list(tag, "sections");
+		for (int s = 0; s < sections.size(); s++) {
+			CompoundTag section = Nbt.compound(sections, s);
+			int i = Nbt.sectionY(section) - minSection;
+			if (i >= 0 && i < states.length) {
+				states[i] = this.blockStates(section);
+			}
+		}
+		return states;
 	}
 
 	/** Only the biomes of the chunk in {@code tag}, already brought up to this version: per section, null where the save has none. */
@@ -179,13 +191,46 @@ public final class ChunkTags {
 		}).orElse(null);
 	}
 
+	/**
+	 * Whether the chunk's save has height maps. Some finished chunks have none, and their heights
+	 * follow from their blocks: a shared chunk is sent without them, the game's Optimize World can
+	 * erase them, and 26.4.1's upgrade drops them from every chunk saved before it, until the game
+	 * next loads the chunk.
+	 */
+	public static boolean hasHeights(CompoundTag tag) {
+		return Nbt.compound(tag, "Heightmaps").contains(Heightmap.Types.WORLD_SURFACE.getSerializationKey());
+	}
+
+	/**
+	 * Whether {@link #summary} needs the whole chunk, brought up to this version, and not only the
+	 * status and height maps a scan of the save picks out.
+	 */
+	public static boolean needsWhole(CompoundTag tag) {
+		return fromOlderVersion(tag) || finished(tag) && !hasHeights(tag);
+	}
+
+	/** The chunk's {@link Summary}, from its height maps, or from its blocks if it has none. */
+	public Summary summary(CompoundTag tag) {
+		if (!finished(tag)) {
+			return Summary.UNFINISHED;
+		}
+		if (!hasHeights(tag)) {
+			PalettedContainer<BlockState>[] states = this.states(tag);
+			int minSection = this.level.getMinSectionY();
+			return summaryOf(this.heights(states, minSection, Heightmap.Types.WORLD_SURFACE), this.heights(states, minSection, Heightmap.Types.MOTION_BLOCKING));
+		}
+		int[] surface = this.surface(tag);
+		int[] solid = this.solid(tag);
+		return surface == null || solid == null ? Summary.UNFINISHED : summaryOf(surface, solid);
+	}
+
 	/** Each column's top block y, or null if the chunk's save has no such height map. */
-	public int @Nullable [] surface(CompoundTag tag) {
+	private int @Nullable [] surface(CompoundTag tag) {
 		return this.heights(Nbt.longs(Nbt.compound(tag, "Heightmaps"), Heightmap.Types.WORLD_SURFACE.getSerializationKey()));
 	}
 
 	/** Each column's top block that stops movement or holds fluid, or null if the save has none. */
-	public int @Nullable [] solid(CompoundTag tag) {
+	private int @Nullable [] solid(CompoundTag tag) {
 		return this.heights(Nbt.longs(Nbt.compound(tag, "Heightmaps"), Heightmap.Types.MOTION_BLOCKING.getSerializationKey()));
 	}
 

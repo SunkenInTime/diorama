@@ -17,7 +17,8 @@ import net.minecraft.world.level.chunk.PalettedContainerRO;
 // A chunk a world saved before 26.4, read from the save as the map reads one (upgraded-chunk).
 // 26.4's upgrade leaves every such chunk at the noise_biomes step, with the step it had reached in
 // its retrogen and its biomes as 4-block cells, until the game next loads it. The map still draws
-// it, with its biomes.
+// it, with its biomes. 26.4.1's upgrade also drops the chunk's height maps, which the save's readers
+// and the server's shared map then work out from its blocks.
 final class UpgradedChunkTest {
 	// 26.3's data version.
 	private static final int DATA_VERSION_26_3 = 5023;
@@ -35,10 +36,8 @@ final class UpgradedChunkTest {
 			saved.putInt("xPos", 500);
 			saved.putInt("zPos", 500);
 			saved.putInt("yPos", level.getMinSectionY());
-			CompoundTag stone = new CompoundTag();
-			stone.putString("Name", "minecraft:stone");
 			ListTag statePalette = new ListTag();
-			statePalette.add(stone);
+			statePalette.add(StringTag.valueOf("minecraft:stone"));
 			CompoundTag states = new CompoundTag();
 			states.put("palette", statePalette);
 			ListTag biomePalette = new ListTag();
@@ -75,6 +74,16 @@ final class UpgradedChunkTest {
 			SavedChunk chunk = tags.read(500, 500, upgraded);
 			if (!chunk.finished()) {
 				return "The upgraded chunk reads as unfinished";
+			}
+			// As 26.4.1 leaves it, whichever of the two this runs on.
+			upgraded.remove("Heightmaps");
+			if (!ChunkTags.needsWhole(upgraded)) {
+				return "An upgraded chunk with no height maps would be judged without its blocks";
+			}
+			ChunkTags.Summary summary = tags.summary(upgraded);
+			int top = section * 16 + 15;
+			if (!summary.finished() || summary.maxY() != top || summary.floorY() != top - 24) {
+				return "An upgraded chunk with no height maps, solid up to " + top + ", reads as " + summary;
 			}
 			PalettedContainerRO<Holder<Biome>> cells = tags.biomes(upgraded)[section - level.getMinSectionY()];
 			if (cells == null) {
