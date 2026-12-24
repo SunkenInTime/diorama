@@ -202,10 +202,11 @@ final class SurfaceSaveTest {
 					}
 				});
 				waitForMarker(context, new BlockPos(endAt[0], markerY, endAt[1]), pendingBlock);
-				if (context.computeOnClient(mc -> mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]))) {
+				if (context.computeOnClient(mc -> mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk)
+					&& mapKeys(MapSession.get().map(), MapLevel.class, "unsaved").contains(unsavedTile[0]))) {
 					break;
 				}
-				Diorama.LOGGER.info("SurfaceSave 1 markers, attempt {}: the first was baked before the second arrived", attempt + 1);
+				Diorama.LOGGER.info("SurfaceSave 1 markers, attempt {}: they weren't both waiting", attempt + 1);
 			}
 			context.runOnClient(mc -> {
 				noteSeen(mc, seen);
@@ -659,12 +660,19 @@ final class SurfaceSaveTest {
 						}
 					}
 				});
+				BlockPos marker = new BlockPos(markerPos[0], markerPos[1], markerPos[2]);
+				long markerChunk = ChunkSnapshot.key(markerPos[0] >> 4, markerPos[2] >> 4);
 				boolean caughtInFlight = false;
 				for (int tick = 0; tick < 200; tick++) {
 					context.waitTick();
 					boolean evicted = context.computeOnClient(mc -> {
 						MapLevel map = MapSession.get().map();
-						if (setContains(map, MapLevel.class, "inFlight", targetTile[0]) && map.peek(targetTile[0]) != null) {
+						// The bake with the gold in it, not one that was already running when the gold came:
+						// the map has the gold's chunk, and nothing about the tile is left for a later bake.
+						boolean hasGold = mc.level.getBlockState(marker).getBlock() == Blocks.GOLD_BLOCK
+							&& !mapKeys(MapSession.get(), MapSession.class, "pending").contains(markerChunk)
+							&& !mapKeys(map, MapLevel.class, "unsaved").contains(targetTile[0]);
+						if (hasGold && setContains(map, MapLevel.class, "inFlight", targetTile[0]) && map.peek(targetTile[0]) != null) {
 							removeFromMap(map, MapLevel.class, "tiles", targetTile[0]);
 							// Close MapScreen in the same client tick so it never renders another frame wanting targetTile,
 							// and forget that the last frame did: a patch done by the next update would let that bake the whole tile.
