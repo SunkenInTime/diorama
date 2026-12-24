@@ -14,6 +14,9 @@ import dev.diorama.gameshim.GameShim;
 import dev.diorama.gameshim.ShimThreading;
 import dev.diorama.gameshim.WindowHooks;
 import net.minecraft.client.Minecraft;
+//? if >=26.2 {
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+//?}
 
 @Mixin(Minecraft.class)
 public abstract class MinecraftMixin {
@@ -47,6 +50,24 @@ public abstract class MinecraftMixin {
 	*///?}
 
 	//? if >=26.2 {
+	// Leaving a world, the game draws frames without it until the server has saved, but goes on
+	// building its terrain. Only drawing the world empties the buffer that goes to, so once it was
+	// full every worker waited for room in it, and the server never got one to save with.
+	@Inject(method = "renderFrame", at = @At("HEAD"))
+	private void diorama$uploadTerrainWhileLeaving(boolean tick, CallbackInfo ci) {
+		Minecraft minecraft = (Minecraft) (Object) this;
+		SectionRenderDispatcher sections = minecraft.level == null ? minecraft.levelRenderer.sectionRenderDispatcher() : null;
+		if (sections == null) {
+			return;
+		}
+		sections.lock();
+		try {
+			sections.uploadTerrainBuffersToGpu();
+		} finally {
+			sections.unlock();
+		}
+	}
+
 	// Exit code 1 if a test failed, 2 if the game closed before the tests finished. From 26.2 the
 	// game leaves main() instead of calling System.exit, so the shim exits once it has closed.
 	@Inject(method = "exitWorldAndClose", at = @At("RETURN"))
