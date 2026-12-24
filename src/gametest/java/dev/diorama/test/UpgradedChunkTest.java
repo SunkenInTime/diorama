@@ -36,10 +36,8 @@ final class UpgradedChunkTest {
 			saved.putInt("xPos", 500);
 			saved.putInt("zPos", 500);
 			saved.putInt("yPos", level.getMinSectionY());
-			CompoundTag stone = new CompoundTag();
-			stone.putString("Name", "minecraft:stone");
 			ListTag statePalette = new ListTag();
-			statePalette.add(stone);
+			statePalette.add(StringTag.valueOf("minecraft:stone"));
 			CompoundTag states = new CompoundTag();
 			states.put("palette", statePalette);
 			ListTag biomePalette = new ListTag();
