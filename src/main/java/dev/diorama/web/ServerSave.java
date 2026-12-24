@@ -102,14 +102,7 @@ final class ServerSave implements ChunkSave {
 			this.setTop(chunkX, chunkZ, null);
 			return null;
 		}
-		ChunkTags.Summary summary = ChunkTags.Summary.UNFINISHED;
-		if (ChunkTags.finished(tag)) {
-			int[] surface = this.tags.surface(tag);
-			int[] solid = this.tags.solid(tag);
-			if (surface != null && solid != null) {
-				summary = ChunkTags.summaryOf(surface, solid);
-			}
-		}
+		ChunkTags.Summary summary = this.tags.summary(tag);
 		this.setTop(chunkX, chunkZ, summary);
 		ListTag sections = Nbt.list(tag, "sections");
 		int hash = 1;

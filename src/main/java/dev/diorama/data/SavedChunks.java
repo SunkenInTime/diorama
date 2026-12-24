@@ -356,17 +356,13 @@ public final class SavedChunks implements ChunkSave {
 		if (!(fields.getResult() instanceof CompoundTag tag) || tag.isEmpty()) {
 			return null;
 		}
-		if (ChunkTags.fromOlderVersion(tag)) {
-			// Saved by an older version: its fields only mean what they say once it's upgraded.
+		if (ChunkTags.needsWhole(tag)) {
+			// Saved by an older version, whose fields only mean what they say once it's upgraded, or
+			// without height maps.
 			SavedChunk chunk = this.read(chunkX, chunkZ);
 			return chunk == null ? null : chunk.finished() ? ChunkTags.summaryOf(chunk.surface(), chunk.solid()) : ChunkTags.Summary.UNFINISHED;
 		}
-		if (!ChunkTags.finished(tag)) {
-			return ChunkTags.Summary.UNFINISHED;
-		}
-		int[] surface = this.tags.surface(tag);
-		int[] solid = this.tags.solid(tag);
-		return surface == null || solid == null ? ChunkTags.Summary.UNFINISHED : ChunkTags.summaryOf(surface, solid);
+		return this.tags.summary(tag);
 	}
 
 	/** The chunk as saved, or null if the save has none or it can't be read. */

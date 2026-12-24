@@ -211,8 +211,9 @@ final class RegionTables {
 		try {
 			scan.get(READ_SECONDS, TimeUnit.SECONDS);
 			tag = fields.getResult() instanceof CompoundTag found ? found : null;
-			if (tag != null && ChunkTags.fromOlderVersion(tag)) {
-				// Saved by an older version: its fields only mean what they say once it's upgraded.
+			if (tag != null && ChunkTags.needsWhole(tag)) {
+				// Saved by an older version, whose fields only mean what they say once it's upgraded,
+				// or without height maps.
 				tag = this.read(pos);
 			}
 		} catch (InterruptedException e) {
@@ -227,15 +228,13 @@ final class RegionTables {
 			table.failed = true;
 			return;
 		}
-		if (tag == null || tag.isEmpty() || !ChunkTags.finished(tag)) {
+		if (tag == null || tag.isEmpty()) {
 			return;
 		}
-		int[] surface = this.tags.surface(tag);
-		int[] solid = this.tags.solid(tag);
-		if (surface == null || solid == null) {
+		ChunkTags.Summary summary = this.tags.summary(tag);
+		if (!summary.finished()) {
 			return;
 		}
-		ChunkTags.Summary summary = ChunkTags.summaryOf(surface, solid);
 		table.finished[index] = summary.maxY() > this.level.getMinY();
 		table.top[index] = (short) summary.maxY();
 		table.floor[index] = (short) Math.max(Short.MIN_VALUE, summary.floorY());

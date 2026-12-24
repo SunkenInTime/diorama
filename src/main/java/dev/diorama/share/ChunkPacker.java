@@ -101,16 +101,8 @@ final class ChunkPacker {
 
 	/** The chunk packed, or null if it has nothing finished to draw. {@code tag} is brought up to this version. */
 	byte @Nullable [] pack(int chunkX, int chunkZ, CompoundTag tag) {
-		if (!ChunkTags.finished(tag)) {
-			return null;
-		}
-		int[] surface = this.tags.surface(tag);
-		int[] solid = this.tags.solid(tag);
-		if (surface == null || solid == null) {
-			return null;
-		}
-		ChunkTags.Summary summary = ChunkTags.summaryOf(surface, solid);
-		if (summary.maxY() <= this.level.getMinY()) {
+		ChunkTags.Summary summary = this.tags.summary(tag);
+		if (!summary.finished() || summary.maxY() <= this.level.getMinY()) {
 			return null;
 		}
 		int minSolid = summary.floorY() + 24;
