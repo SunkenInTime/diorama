@@ -49,7 +49,7 @@ public final class MapSession {
 	/** Chunk light usually lands a moment after the blocks, so new chunks wait this long. */
 	private static final long LOAD_DELAY_MS = 750;
 	private static final long CHANGE_DELAY_MS = 250;
-	private static final int SNAPSHOTS_PER_TICK = 4;
+	private static final int SNAPSHOTS_PER_TICK = 24;
 	private static final long MAX_SNAPSHOT_NANOS_PER_TICK = 500_000L;
 	/** How many blocks of rock above the player count as underground. A house roof is thinner. */
 	private static final int MIN_CAVE_DEPTH = 8;
