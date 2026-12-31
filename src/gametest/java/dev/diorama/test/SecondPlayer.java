@@ -165,6 +165,11 @@ final class SecondPlayer implements AutoCloseable {
 		this.command(Puppet.LAN + port);
 	}
 
+	/** A player hosting ({@link #host}) runs a command on their world's server, as its console would. */
+	void onServer(String command) {
+		this.command(Puppet.SERVER + command);
+	}
+
 	/** The player says a line in chat. */
 	void say(String line) {
 		this.command(Puppet.SAY + line);

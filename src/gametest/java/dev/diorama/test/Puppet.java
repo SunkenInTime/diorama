@@ -29,6 +29,8 @@ public final class Puppet implements ClientModInitializer {
 	static final String NOTE = "+note ";
 	/** {@code +lan <port>}: opens this game's singleplayer world to LAN on a port, letting in players without accounts. */
 	static final String LAN = "+lan ";
+	/** {@code +server <command>}: runs a command on this game's own server, as its console would. */
+	static final String SERVER = "+server ";
 	/** Whether the second player does what it's told here: only on Fabric. */
 	static final boolean WORKS = true;
 	private static volatile boolean sneaking;
@@ -66,6 +68,10 @@ public final class Puppet implements ClientModInitializer {
 						if (command.startsWith(NOTE)) {
 							String[] parts = command.substring(NOTE.length()).split(" ", 3);
 							mc.execute(() -> note(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]), parts[2]));
+							continue;
+						}
+						if (command.startsWith(SERVER)) {
+							mc.execute(() -> onServer(mc, command.substring(SERVER.length())));
 							continue;
 						}
 						if (command.startsWith(LAN)) {
@@ -128,6 +134,13 @@ public final class Puppet implements ClientModInitializer {
 		});
 	}
 
+	private static void onServer(Minecraft mc, String command) {
+		net.minecraft.server.MinecraftServer server = mc.getSingleplayerServer();
+		if (server != null) {
+			server.execute(() -> server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command));
+		}
+	}
+
 	/** Shares a note as the player would: among their own first, then on the server. */
 	private static void note(double x, double z, String text) {
 		dev.diorama.drawing.DrawingStore store = dev.diorama.drawing.DrawingStore.get();
@@ -170,6 +183,7 @@ public final class Puppet implements ClientModInitializer {
 	static final String DRAWINGS_FILE = "drawings.txt";
 	static final String NOTE = "+note ";
 	static final String LAN = "+lan ";
+	static final String SERVER = "+server ";
 	static final boolean WORKS = false;
 }
 *///?}

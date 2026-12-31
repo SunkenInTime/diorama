@@ -76,15 +76,17 @@ final class LanRejoinTest {
 					String address = context.computeOnClient(mc -> mc.getCurrentServer().ip);
 					String joined = context.computeOnClient(mc -> ServerAddresses.joined());
 					dev.diorama.Diorama.LOGGER.info("lan-rejoin visit {}: joined {} from the LAN list, map {}", visit, address, keys[visit]);
-					asPlayer(context, "gamemode creative");
+					// On 26.4 a world opened to LAN with commands doesn't let a guest teleport: the host does.
+					String me = context.computeOnClient(mc -> mc.player.getScoreboardName());
+					host.onServer("gamemode creative " + me);
 					context.waitTicks(10);
 					if (visit == 0) {
-						walk(context, command -> asPlayer(context, command), "@s", at, FAR);
+						walk(context, host::onServer, me, at, FAR);
 					} else {
 						expect(wrong, keys[0].equals(keys[visit]), when[visit] + " opened map " + keys[visit] + ", not " + keys[0]);
 						expectKnown(context, wrong, at, FAR, "lan-rejoin-0" + (2 * visit) + "-east", when[visit] + ", land seen east of spawn the first time");
 						if (visit == 1) {
-							walk(context, command -> asPlayer(context, command), "@s", at, -FAR);
+							walk(context, host::onServer, me, at, -FAR);
 						} else {
 							expectKnown(context, wrong, at, -FAR, "lan-rejoin-0" + (2 * visit + 1) + "-west", when[visit] + ", land seen west of spawn the time before");
 						}
@@ -189,11 +191,6 @@ final class LanRejoinTest {
 		dev.diorama.Diorama.LOGGER.info("lan-rejoin, {}: land {} blocks from spawn {} known", when, far, seen);
 		expect(wrong, seen >= 0.5F, when + ": the land " + far + " blocks from spawn is " + seen + " known");
 		context.setScreen(() -> null);
-	}
-
-	/** Sends a command as this game's player, as if typed after a slash. */
-	private static void asPlayer(ClientGameTestContext context, String command) {
-		context.runOnClient(mc -> mc.getConnection().sendCommand(command));
 	}
 
 	private static int freePort() {
