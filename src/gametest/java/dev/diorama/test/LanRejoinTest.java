@@ -108,13 +108,12 @@ final class LanRejoinTest {
 	 * same port each time has it from before the update.
 	 */
 	private static void keptPort(ClientGameTestContext context, String key, String joined, String address) {
-		String portless = joined;
-		if (!key.startsWith(portless + "-") || joined.equals(WorldKey.key("server", address))) {
+		if (!key.startsWith(joined + "-") || joined.equals(WorldKey.key("server", address))) {
 			// This Diorama keeps the port: the map is in that folder already.
 			return;
 		}
 		Path from = context.computeOnClient(mc -> WorldKey.folder(key));
-		Path to = context.computeOnClient(mc -> WorldKey.folder(WorldKey.key("server", address) + key.substring(portless.length())));
+		Path to = context.computeOnClient(mc -> WorldKey.folder(WorldKey.key("server", address) + key.substring(joined.length())));
 		dev.diorama.render.MapLevel.awaitFolder(from);
 		try {
 			java.nio.file.Files.move(from, to);
