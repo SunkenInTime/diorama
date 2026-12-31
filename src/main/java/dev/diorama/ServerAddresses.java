@@ -152,11 +152,15 @@ public final class ServerAddresses {
 
 	/**
 	 * An address as players typed it, near enough: folder names are lower case with anything but
-	 * letters, digits, dots and dashes made {@code _}, so a port's colon comes back from that.
+	 * letters, digits, dots and dashes made {@code _}, so a port's colon comes back from that. A
+	 * LAN world's ends in its name ("Host - World 2", see WorldKey.serverAddress), not a port.
 	 */
 	public static String readable(String address) {
 		Matcher m = ADDRESS.matcher(address);
-		return m.matches() ? m.group(1).replaceFirst("_(\\d{1,5})$", ":$1") : address;
+		if (!m.matches()) {
+			return address;
+		}
+		return m.group(1).contains("_-_") ? m.group(1) : m.group(1).replaceFirst("_(\\d{1,5})$", ":$1");
 	}
 
 	/** The server list's names, by the address they join at. */
