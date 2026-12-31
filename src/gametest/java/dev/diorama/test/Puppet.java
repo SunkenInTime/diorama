@@ -27,6 +27,10 @@ public final class Puppet implements ClientModInitializer {
 	static final String DRAWINGS_FILE = "drawings.txt";
 	/** {@code +note <x> <z> <text>}: shares a note at a place in the Overworld, on the ground at y 64. */
 	static final String NOTE = "+note ";
+	/** {@code +lan <port>}: opens this game's singleplayer world to LAN on a port, letting in players without accounts. */
+	static final String LAN = "+lan ";
+	/** {@code +server <command>}: runs a command on this game's own server, as its console would. */
+	static final String SERVER = "+server ";
 	/** Whether the second player does what it's told here: only on Fabric. */
 	static final boolean WORKS = true;
 	private static volatile boolean sneaking;
@@ -64,6 +68,15 @@ public final class Puppet implements ClientModInitializer {
 						if (command.startsWith(NOTE)) {
 							String[] parts = command.substring(NOTE.length()).split(" ", 3);
 							mc.execute(() -> note(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]), parts[2]));
+							continue;
+						}
+						if (command.startsWith(SERVER)) {
+							mc.execute(() -> onServer(mc, command.substring(SERVER.length())));
+							continue;
+						}
+						if (command.startsWith(LAN)) {
+							int port = Integer.parseInt(command.substring(LAN.length()).strip());
+							mc.execute(() -> openToLan(mc, port));
 							continue;
 						}
 						if (command.equals(SNEAK) || command.equals(STAND)) {
@@ -104,6 +117,27 @@ public final class Puppet implements ClientModInitializer {
 			Files.move(written, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
 		} catch (IOException e) {
 			// Asked again.
+		}
+	}
+
+	/** Opens the world to LAN as Open to LAN does. The test's players have no accounts, so it lets in players without one. */
+	private static void openToLan(Minecraft mc, int port) {
+		net.minecraft.server.MinecraftServer server = mc.getSingleplayerServer();
+		if (server == null) {
+			return;
+		}
+		server.execute(() -> {
+			server.setUsesAuthentication(false);
+			// One of the two is this version's: the game mode went from the command in 26.x.
+			server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "publish true " + port);
+			server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "publish true creative " + port);
+		});
+	}
+
+	private static void onServer(Minecraft mc, String command) {
+		net.minecraft.server.MinecraftServer server = mc.getSingleplayerServer();
+		if (server != null) {
+			server.execute(() -> server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command));
 		}
 	}
 
@@ -148,6 +182,8 @@ public final class Puppet implements ClientModInitializer {
 	static final String DRAWINGS = "+drawings";
 	static final String DRAWINGS_FILE = "drawings.txt";
 	static final String NOTE = "+note ";
+	static final String LAN = "+lan ";
+	static final String SERVER = "+server ";
 	static final boolean WORKS = false;
 }
 *///?}

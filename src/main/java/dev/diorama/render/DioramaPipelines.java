@@ -52,6 +52,13 @@ public final class DioramaPipelines {
 	/*public static final RenderPipeline TILE_NIGHT = mapPipeline("tile_night", 2);
 	*///?}
 
+	/** The radar's icons, solid pieces and a picture's in one draw (IconBatch); see {@code icons.fsh}. */
+	//? if >=26.2 {
+	public static final RenderPipeline ICONS = mapPipeline("icons", BindGroupLayouts.SAMPLER0);
+	//?} else {
+	/*public static final RenderPipeline ICONS = mapPipeline("icons", 1);
+	*///?}
+
 	/**
 	 * One of the map's own shaders, with the fog's vertex shader. Each version builds it like its
 	 * own vanilla GUI_TEXTURED_SNIPPET, with the globals added.

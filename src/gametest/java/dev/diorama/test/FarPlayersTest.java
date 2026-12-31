@@ -348,7 +348,7 @@ final class FarPlayersTest {
 	 * Opens the world to LAN, as Open to LAN does, and returns its port. The test's players have no
 	 * accounts, so the world lets in players without one.
 	 */
-	private static int openLan(TestSingleplayerContext world) {
+	static int openLan(TestSingleplayerContext world) {
 		int port;
 		try (java.net.ServerSocket free = new java.net.ServerSocket(0)) {
 			port = free.getLocalPort();

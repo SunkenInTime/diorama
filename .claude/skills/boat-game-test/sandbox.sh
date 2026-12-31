@@ -34,6 +34,11 @@ if [ ! -x ~/jdk25/bin/java ]; then
 	mv ~/zulu25.36.205-ca-jdk25.0.4.1-linux_x64 ~/jdk25
 fi
 
+# Open to LAN's pings go to a multicast group, and the VM's firewall drops them on their way back
+# in from the network card, so a game on the VM never lists another's world. Through lo they come
+# back like any local packet (LanRejoinTest).
+ip route show 224.0.2.60 | grep -q . || sudo -n ip route add 224.0.2.60/32 dev lo
+
 mkdir -p ~/diorama
 if [ -d ~/src ]; then
 	rsync -a --delete --exclude .git --exclude .gradle --exclude build --exclude run --exclude logs ~/src/ ~/diorama/ || exit 1

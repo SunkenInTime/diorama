@@ -133,15 +133,29 @@ final class LegacyShaders extends RenderType {
 		.withCull(false)
 		.build();
 
+	private static final RenderPipeline ICONS_PIPELINE = RenderPipeline.builder(RenderPipelines.MATRICES_COLOR_SNIPPET)
+		.withLocation(Diorama.id("pipeline/icons"))
+		.withVertexShader(Diorama.id("core/fog"))
+		.withFragmentShader(Diorama.id("core/icons"))
+		.withSampler("Sampler0")
+		.withBlend(BlendFunction.TRANSLUCENT)
+		.withVertexFormat(DefaultVertexFormat.POSITION_TEX_COLOR, VertexFormat.Mode.QUADS)
+		.withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+		.withDepthWrite(false)
+		.withCull(false)
+		.build();
+
 	static final RenderType TEXTURED = RenderType.create("diorama_textured", 1536, TEXTURED_PIPELINE, RenderType.CompositeState.builder().createCompositeState(false));
 	static final RenderType SOLID = RenderType.create("diorama_solid", 1536, SOLID_PIPELINE, RenderType.CompositeState.builder().createCompositeState(false));
 	static final RenderType FOG = RenderType.create("diorama_fog", 1536, FOG_PIPELINE, RenderType.CompositeState.builder().createCompositeState(false));
 	private static final RenderType TILE = RenderType.create("diorama_tile", 1536, TILE_PIPELINE, RenderType.CompositeState.builder().createCompositeState(false));
 	private static final RenderType TILE_NIGHT = RenderType.create("diorama_tile_night", 1536, TILE_NIGHT_PIPELINE, RenderType.CompositeState.builder().createCompositeState(false));
+	private static final RenderType ICONS = RenderType.create("diorama_icons", 1536, ICONS_PIPELINE, RenderType.CompositeState.builder().createCompositeState(false));
 
 	private static boolean fogFailed;
 	private static boolean tileFailed;
 	private static boolean tileNightFailed;
+	private static boolean iconsFailed;
 
 	static boolean fogReady() {
 		// Compiled at most once per resource reload (the device clears its pipeline cache then).
@@ -173,6 +187,19 @@ final class LegacyShaders extends RenderType {
 
 	static void drawTileNight(MeshData mesh) {
 		TILE_NIGHT.draw(mesh);
+	}
+
+	static boolean iconsReady() {
+		boolean ready = RenderSystem.getDevice().precompilePipeline(ICONS_PIPELINE).isValid();
+		if (!ready && !iconsFailed) {
+			iconsFailed = true;
+			LOGGER.error("Diorama's icon shader didn't compile; the radar draws a crowd in more draws");
+		}
+		return ready;
+	}
+
+	static void drawIcons(MeshData mesh) {
+		ICONS.draw(mesh);
 	}
 
 	static void draw(RenderType type, MeshData mesh) {
@@ -216,6 +243,7 @@ final class LegacyShaders extends RenderType {
 	private static final ShaderProgram FOG_PROGRAM = new ShaderProgram(Diorama.id("core/fog"), DefaultVertexFormat.POSITION_TEX_COLOR, ShaderDefines.EMPTY);
 	private static final ShaderProgram TILE_PROGRAM = new ShaderProgram(Diorama.id("core/tile"), DefaultVertexFormat.POSITION_TEX_COLOR, ShaderDefines.EMPTY);
 	private static final ShaderProgram TILE_NIGHT_PROGRAM = new ShaderProgram(Diorama.id("core/tile_night"), DefaultVertexFormat.POSITION_TEX_COLOR, ShaderDefines.EMPTY);
+	private static final ShaderProgram ICONS_PROGRAM = new ShaderProgram(Diorama.id("core/icons"), DefaultVertexFormat.POSITION_TEX_COLOR, ShaderDefines.EMPTY);
 	private static final RenderStateShard.ShaderStateShard TEXTURED_SHADER = new RenderStateShard.ShaderStateShard(CoreShaders.POSITION_TEX_COLOR);
 	// No shader shard: drawFog sets the program fogReady() got through the side door. A shard would
 	// fetch it through the normal path, which on a compile failure clears the player's resource packs.
@@ -223,6 +251,7 @@ final class LegacyShaders extends RenderType {
 	private static CompiledShaderProgram fogProgram;
 	private static CompiledShaderProgram tileProgram;
 	private static CompiledShaderProgram tileNightProgram;
+	private static CompiledShaderProgram iconsProgram;
 	//?} else {
 	private static ShaderInstance fogShader;
 	private static ShaderInstance fogLayerShader;
@@ -235,15 +264,19 @@ final class LegacyShaders extends RenderType {
 	private static final RenderStateShard.ShaderStateShard FOG_SHADER = new RenderStateShard.ShaderStateShard(() -> fogShader);
 	private static final RenderStateShard.ShaderStateShard FOG_LAYER_SHADER = new RenderStateShard.ShaderStateShard(() -> fogLayerShader);
 	private static final RenderStateShard.ShaderStateShard TILE_SHADER = new RenderStateShard.ShaderStateShard(() -> tileShader);
+	private static ShaderInstance iconsShader;
+	private static final RenderStateShard.ShaderStateShard ICONS_SHADER = new RenderStateShard.ShaderStateShard(() -> iconsShader);
 	//?}
 	// Each resource reload makes new instances of vanilla's own programs; this is the one seen at the
 	// last check, so a different one means the fog has to be checked again.
 	private static Object fogReload;
 	private static Object tileReload;
 	private static Object tileNightReload;
+	private static Object iconsReload;
 	private static boolean fogFailed;
 	private static boolean tileFailed;
 	private static boolean tileNightFailed;
+	private static boolean iconsFailed;
 
 	static final RenderType TEXTURED = create("diorama_textured", DefaultVertexFormat.POSITION_TEX_COLOR, TEXTURED_SHADER);
 	static final RenderType SOLID = create("diorama_solid", DefaultVertexFormat.POSITION_COLOR, RenderStateShard.POSITION_COLOR_SHADER);
@@ -254,9 +287,11 @@ final class LegacyShaders extends RenderType {
 	//? if >=1.21.2 {
 	private static final RenderType TILE = create("diorama_tile", DefaultVertexFormat.POSITION_TEX_COLOR, FOG_SHADER);
 	private static final RenderType TILE_NIGHT = create("diorama_tile_night", DefaultVertexFormat.POSITION_TEX_COLOR, FOG_SHADER);
+	private static final RenderType ICONS = create("diorama_icons", DefaultVertexFormat.POSITION_TEX_COLOR, FOG_SHADER);
 	//?} else {
 	private static final RenderType TILE = create("diorama_tile", DefaultVertexFormat.POSITION_TEX_COLOR, TILE_SHADER);
 	private static final RenderType TILE_NIGHT = create("diorama_tile_night", DefaultVertexFormat.POSITION_TEX_COLOR, TILE_NIGHT_SHADER);
+	private static final RenderType ICONS = create("diorama_icons", DefaultVertexFormat.POSITION_TEX_COLOR, ICONS_SHADER);
 	//?}
 
 	private static RenderType create(String name, VertexFormat format, RenderStateShard.ShaderStateShard shader) {
@@ -471,6 +506,49 @@ final class LegacyShaders extends RenderType {
 		//?}
 	}
 
+	// As tileReady, for the radar's icon shader.
+	static boolean iconsReady() {
+		//? if >=1.21.2 {
+		ShaderManager shaders = Minecraft.getInstance().getShaderManager();
+		Object reload = shaders.getProgram(CoreShaders.POSITION_TEX_COLOR);
+		if (reload != iconsReload) {
+			iconsReload = reload;
+			iconsFailed = false;
+		}
+		iconsProgram = null;
+		if (iconsFailed) {
+			return false;
+		}
+		try {
+			iconsProgram = shaders.getProgramForLoading(ICONS_PROGRAM);
+			return true;
+		} catch (Exception e) {
+			iconsFailed = true;
+			LOGGER.error("Diorama's icon shader didn't compile; the radar draws a crowd in more draws", e);
+			return false;
+		}
+		//?} else {
+		ShaderInstance reload = GameRenderer.getPositionTexColorShader();
+		if (reload != iconsReload) {
+			iconsReload = reload;
+			iconsFailed = false;
+			if (iconsShader != null) {
+				iconsShader.close();
+				iconsShader = null;
+			}
+		}
+		if (iconsShader == null && !iconsFailed) {
+			try {
+				iconsShader = new ShaderInstance(Minecraft.getInstance().getResourceManager(), "diorama_icons", DefaultVertexFormat.POSITION_TEX_COLOR);
+			} catch (Exception e) {
+				iconsFailed = true;
+				LOGGER.error("Diorama's icon shader didn't compile; the radar draws a crowd in more draws", e);
+			}
+		}
+		return iconsShader != null;
+		//?}
+	}
+
 	// The depth test shard for "always" leaves depth testing as it found it, and before 1.21.2 the
 	// GUI's flush turns it on, so earlier GUI shapes could hide parts of the map. Off for the draw,
 	// then back as it was.
@@ -535,6 +613,23 @@ final class LegacyShaders extends RenderType {
 		}
 		//?} else {
 		draw(TILE_NIGHT, mesh);
+		//?}
+	}
+
+	// Asked after iconsReady, with the texture bound in slot 0.
+	static void drawIcons(MeshData mesh) {
+		//? if >=1.21.2 {
+		boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+		ICONS.setupRenderState();
+		RenderSystem.disableDepthTest();
+		RenderSystem.setShader(iconsProgram);
+		BufferUploader.drawWithShader(mesh);
+		ICONS.clearRenderState();
+		if (depth) {
+			RenderSystem.enableDepthTest();
+		}
+		//?} else {
+		draw(ICONS, mesh);
 		//?}
 	}
 	//?}

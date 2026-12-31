@@ -87,13 +87,13 @@ tasks.withType<ProcessResources>().configureEach {
 	exclude("fabric.mod.json", "META-INF/mods.toml")
 }
 
-// The fog and tile shaders' program files, which only the versions that load shaders from json read: from
+// The fog, tile and icon shaders' program files, which only the versions that load shaders from json read: from
 // the mod's namespace on 1.21.2-1.21.4, from the minecraft namespace (by name) before.
 tasks.named<ProcessResources>("processResources") {
 	if (sc.current.parsed >= "1.21.2") {
-		exclude("assets/minecraft/shaders/core/diorama_fog.json", "assets/minecraft/shaders/core/diorama_fog_layer.json", "assets/minecraft/shaders/core/diorama_tile.json")
+		exclude("assets/minecraft/shaders/core/diorama_fog.json", "assets/minecraft/shaders/core/diorama_fog_layer.json", "assets/minecraft/shaders/core/diorama_tile.json", "assets/minecraft/shaders/core/diorama_icons.json")
 	}
 	if (sc.current.parsed < "1.21.2" || sc.current.parsed >= "1.21.5") {
-		exclude("assets/diorama/shaders/core/fog.json", "assets/diorama/shaders/core/tile.json")
+		exclude("assets/diorama/shaders/core/fog.json", "assets/diorama/shaders/core/tile.json", "assets/diorama/shaders/core/icons.json")
 	}
 }

@@ -53,4 +53,5 @@ tasks.withType<ProcessResources>().configureEach {
 tasks.named<ProcessResources>("processResources") {
 	exclude("assets/minecraft/shaders/core/diorama_fog.json", "assets/minecraft/shaders/core/diorama_fog_layer.json", "assets/diorama/shaders/core/fog.json")
 	exclude("assets/minecraft/shaders/core/diorama_tile.json", "assets/diorama/shaders/core/tile.json")
+	exclude("assets/minecraft/shaders/core/diorama_icons.json", "assets/diorama/shaders/core/icons.json")
 }
