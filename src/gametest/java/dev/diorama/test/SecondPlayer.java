@@ -53,6 +53,18 @@ final class SecondPlayer implements AutoCloseable {
 	 * ticks. {@link #waitUntil} waits for them.
 	 */
 	static SecondPlayer start(String name, int port) {
+		return launch(name, null, List.of("--quickPlayMultiplayer", "127.0.0.1:" + port));
+	}
+
+	/**
+	 * Starts the game as {@code name} in a copy of the world saved at {@code save}, opened as
+	 * singleplayer, and returns at once. {@link #openToLan} opens it to LAN.
+	 */
+	static SecondPlayer host(String name, Path save) {
+		return launch(name, save, List.of("--quickPlaySingleplayer", save.getFileName().toString()));
+	}
+
+	private static SecondPlayer launch(String name, @org.jspecify.annotations.Nullable Path save, List<String> join) {
 		String program = ProcessHandle.current().info().command().orElseThrow(() -> new AssertionError("Can't tell how this game was started"));
 		String[] started;
 		try {
@@ -81,6 +93,10 @@ final class SecondPlayer implements AutoCloseable {
 					}
 				}
 			}
+			if (save != null) {
+				// Without the lock: the game that saved it may still be holding it.
+				org.apache.commons.io.FileUtils.copyDirectory(save.toFile(), folder.resolve("saves").resolve(save.getFileName()).toFile(), file -> !file.getName().equals("session.lock"));
+			}
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
@@ -104,7 +120,8 @@ final class SecondPlayer implements AutoCloseable {
 			}
 			command.add(argument);
 		}
-		command.addAll(List.of("--username", name, "--gameDir", folder.toAbsolutePath().toString(), "--quickPlayMultiplayer", "127.0.0.1:" + port));
+		command.addAll(List.of("--username", name, "--gameDir", folder.toAbsolutePath().toString()));
+		command.addAll(join);
 		Process process;
 		try {
 			process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(folder.resolve("game.log").toFile()).start();
@@ -141,6 +158,11 @@ final class SecondPlayer implements AutoCloseable {
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
+	}
+
+	/** A player hosting ({@link #host}) opens their world to LAN on this port, as Open to LAN does. */
+	void openToLan(int port) {
+		this.command(Puppet.LAN + port);
 	}
 
 	/** The player says a line in chat. */
