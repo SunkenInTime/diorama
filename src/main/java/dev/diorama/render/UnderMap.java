@@ -394,6 +394,8 @@ public final class UnderMap {
 				int[] fresh = patch.mips()[0];
 				int x0 = patch.blockX() * TileImage.BLOCK;
 				int y0 = patch.blockY() * TileImage.BLOCK;
+				// The light cells with ground drawn afresh: only those take the bake's light.
+				long lit = 0;
 				for (int y = 0; y < TileImage.BLOCK; y++) {
 					int row = y0 + y;
 					for (int x = 0; x < TileImage.BLOCK; x++) {
@@ -403,7 +405,9 @@ public final class UnderMap {
 						if (pixel >>> 24 != 0xFF) {
 							// Not all of it known: a chunk its rays need isn't there.
 							pixel = old;
-						} else if (!FloatingLand.Cast.get(cast.floating, i)) {
+						} else if (FloatingLand.Cast.get(cast.floating, i)) {
+							lit |= 1L << y / BlockLight.SCALE * (TileImage.BLOCK / BlockLight.SCALE) + x / BlockLight.SCALE;
+						} else {
 							// Nothing floats here now. A picture from before stays while the land it was
 							// made for may only be out of sight, in a chunk the map has no data for.
 							boolean gone = old != 0 && !FloatingLand.Cast.get(cast.undecided, i)
@@ -424,15 +428,18 @@ public final class UnderMap {
 						under[sample] = !shown ? 0 : cast.under[sample] != 0 ? cast.under[sample] : before == null ? 0 : before.under[sample];
 					}
 				}
-				// The ground's own lamps, for the night: as the tracer shrank them for the block.
+				// The ground's own lamps, for the night: as the tracer shrank them for the block. Ground
+				// kept from before keeps its light: a bake that couldn't see past the land lit the land.
 				byte[] patchLight = patch.blockLight();
-				if (patchLight != null) {
+				if (patchLight != null && lit != 0) {
 					if (light == null) {
 						light = new byte[BlockLight.EDGE * BlockLight.EDGE];
 					}
 					int edge = TileImage.BLOCK / BlockLight.SCALE;
-					for (int y = 0; y < edge; y++) {
-						System.arraycopy(patchLight, y * edge, light, (patch.blockY() * edge + y) * BlockLight.EDGE + patch.blockX() * edge, edge);
+					for (int cell = 0; cell < edge * edge; cell++) {
+						if ((lit >>> cell & 1) != 0) {
+							light[(patch.blockY() * edge + cell / edge) * BlockLight.EDGE + patch.blockX() * edge + cell % edge] = patchLight[cell];
+						}
 					}
 				}
 			}

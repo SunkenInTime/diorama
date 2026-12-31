@@ -316,15 +316,17 @@ public final class FloatingLand {
 					// (its outline), and that line would stay behind once the land is gone.
 					int first = Math.max(0, column * perUnit - 1);
 					int last = Math.min(size - 1, column * perUnit + perUnit);
+					int word = OVER | Math.min(255, columns.top[i] - bottom) << 16 | bottom & 0xFFFF;
 					for (int row = Math.max(0, row0 - 1); row <= Math.min(size - 1, row1 + 1); row++) {
 						for (int pixel = row * size + first; pixel <= row * size + last; pixel++) {
 							bits[pixel >> 6] |= 1L << pixel;
 						}
-						if (state == FLOATING && row >= row0 && row <= row1 && column >= 0 && column < Projection.TILE_UNITS) {
-							int sample = row * TileSpots.COLUMNS + column;
+						// The samples the extra pixel falls in say whose it is too, where no land of their own does.
+						for (int beside = Math.max(0, column - 1); state == FLOATING && beside <= Math.min(Projection.TILE_UNITS - 1, column + 1); beside++) {
+							int sample = row * TileSpots.COLUMNS + beside;
 							int before = cast.under[sample];
-							if (before == 0 || (short) before > bottom) {
-								cast.under[sample] = OVER | Math.min(255, columns.top[i] - bottom) << 16 | bottom & 0xFFFF;
+							if (before == 0 || beside == column && row >= row0 && row <= row1 && (short) before > bottom) {
+								cast.under[sample] = word;
 							}
 						}
 					}
