@@ -50,6 +50,9 @@ public final class FloatingLand {
 	 */
 	public static final int OVER = 1 << 30;
 
+	/** In an {@link #OVER} word: only the extra pixel round a neighbouring sample's land falls in this one. */
+	private static final int EDGE = 1 << 24;
+
 	/** How many blocks tall the land of an {@link #OVER} word stands, 255 for that or more. */
 	public static int tall(int over) {
 		return over >> 16 & 0xFF;
@@ -325,8 +328,10 @@ public final class FloatingLand {
 						for (int beside = Math.max(0, column - 1); state == FLOATING && beside <= Math.min(Projection.TILE_UNITS - 1, column + 1); beside++) {
 							int sample = row * TileSpots.COLUMNS + beside;
 							int before = cast.under[sample];
-							if (before == 0 || beside == column && row >= row0 && row <= row1 && (short) before > bottom) {
-								cast.under[sample] = word;
+							boolean own = beside == column && row >= row0 && row <= row1;
+							// Land of the sample's own goes before a neighbour's edge, and the lowest of its own counts.
+							if (before == 0 || own && ((before & EDGE) != 0 || (short) before > bottom)) {
+								cast.under[sample] = own ? word : word | EDGE;
 							}
 						}
 					}
