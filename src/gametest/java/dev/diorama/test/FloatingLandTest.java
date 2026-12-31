@@ -38,6 +38,7 @@ final class FloatingLandTest {
 		double zoom = context.computeOnClient(mc -> Settings.get().minimapPixelsPerBlock);
 		boolean radar = context.computeOnClient(mc -> Settings.get().radarOnMinimap);
 		Settings.Shape shape = context.computeOnClient(mc -> Settings.get().minimapShape);
+		Settings.DayNight dayNight = context.computeOnClient(mc -> Settings.get().dayNight);
 		// The island is built south of the player, which is where a map facing north needs it.
 		Facing facing = Projection.facing();
 		FacingTest.turnTo(context, Facing.NORTH);
@@ -47,6 +48,8 @@ final class FloatingLandTest {
 			// A mob's icon by the arrow would be read as the ground.
 			s.radarOnMinimap = false;
 			s.groundUnderFloating = false;
+			// The colours are read off the screen, and a slow machine gets here after dark.
+			s.dayNight = Settings.DayNight.DAY;
 		});
 		// As far as many servers send chunks: the island's own are in reach, the land beyond it isn't.
 		int distance = context.computeOnClient(mc -> mc.options.renderDistance().get());
@@ -176,6 +179,7 @@ final class FloatingLandTest {
 			Settings s = Settings.get();
 			s.minimapPixelsPerBlock = zoom;
 			s.radarOnMinimap = radar;
+			s.dayNight = dayNight;
 		});
 	}
 
