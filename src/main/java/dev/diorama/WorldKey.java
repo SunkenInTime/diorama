@@ -158,6 +158,14 @@ public final class WorldKey {
 				REALMS.remove(data);
 				key = oldKey;
 			}
+		} else if (data.isLan()) {
+			// Before the port was left out, the map was kept by the address with it. A host who
+			// opens on the same port each time has it there: it moves to the address without one.
+			String old = key("server", data.ip);
+			String oldKey = id != null ? idKey(old, id) : seedKey(old, level);
+			if (!old.equals(serverAddress(data)) && !adoptAddressFolder(key, oldKey)) {
+				key = oldKey;
+			}
 		}
 		last = new Last(new WeakReference<>(data), new WeakReference<>(level), data.ip, realm, id, key);
 		return key;
@@ -276,7 +284,18 @@ public final class WorldKey {
 		if (realm != null) {
 			return key("realm", Long.toString(realm));
 		}
-		return isRealm(data) ? key("realms", data.ip) : ServerAddresses.mapOf(key("server", data.ip));
+		return isRealm(data) ? key("realms", data.ip) : ServerAddresses.mapOf(serverAddress(data));
+	}
+
+	/**
+	 * A server's address as its world folders begin, before any it was pointed at. A world opened
+	 * to LAN and joined from the LAN list is left without its port: Open to LAN picks another port
+	 * each time unless the host types one, and with it each visit opened a blank map. Xaero's
+	 * maps leave the port out of every server's address; Diorama keeps it for the rest, where one
+	 * host can run several servers, one per port.
+	 */
+	static String serverAddress(ServerData data) {
+		return key("server", data.isLan() ? data.ip.replaceFirst(":\\d{1,5}$", "") : data.ip);
 	}
 
 	/**
@@ -298,7 +317,8 @@ public final class WorldKey {
 	 * Before Diorama read a realm's ID, its folder was named by the address it ran at. The folder
 	 * for the realm's address now holds what the player saw last time, so it becomes the realm's
 	 * folder the first time the realm's own is asked for. The ones from earlier addresses stay.
-	 * False if the move failed: then the realm's own folder mustn't be made empty in its place.
+	 * The same goes for a LAN world's folder from before its port was left out.
+	 * False if the move failed: then the new folder mustn't be made empty in its place.
 	 */
 	private static boolean adoptAddressFolder(String key, String old) {
 		Path target = folder(key);
@@ -308,10 +328,10 @@ public final class WorldKey {
 		}
 		try {
 			AtomicFiles.moveNew(source, target);
-			Diorama.LOGGER.info("This realm's map moved from {} to {}, named by the realm instead of its address", old, key);
+			Diorama.LOGGER.info("This map moved from {} to {}, named as Diorama names it now", old, key);
 			return true;
 		} catch (IOException e) {
-			Diorama.LOGGER.warn("Couldn't move this realm's map from {} to {}; using it where it is", old, key, e);
+			Diorama.LOGGER.warn("Couldn't move this map from {} to {}; using it where it is", old, key, e);
 			return false;
 		}
 	}

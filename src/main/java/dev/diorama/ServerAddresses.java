@@ -93,7 +93,7 @@ public final class ServerAddresses {
 		if (mc.getSingleplayerServer() != null || data == null || WorldKey.isRealm(data)) {
 			return null;
 		}
-		return WorldKey.key("server", data.ip);
+		return WorldKey.serverAddress(data);
 	}
 
 	/**
