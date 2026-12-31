@@ -30,10 +30,12 @@ final class StateCanvas implements MapCanvas {
 	private static final GuiPipeline TILE = GuiPipeline.of(() -> DioramaPipelines.TILE);
 	private static final GuiPipeline TILE_NIGHT = GuiPipeline.of(() -> DioramaPipelines.TILE_NIGHT);
 	private static final GuiPipeline FOG = GuiPipeline.of(() -> DioramaPipelines.FOG);
+	private static final GuiPipeline ICONS = GuiPipeline.of(() -> DioramaPipelines.ICONS);
 	//?} else {
 	/*private static final GuiPipeline TILE = DioramaPipelines.TILE;
 	private static final GuiPipeline TILE_NIGHT = DioramaPipelines.TILE_NIGHT;
 	private static final GuiPipeline FOG = DioramaPipelines.FOG;
+	private static final GuiPipeline ICONS = DioramaPipelines.ICONS;
 	*///?}
 
 	private final GuiGraphicsExtractor graphics;
@@ -95,19 +97,41 @@ final class StateCanvas implements MapCanvas {
 
 	@Override
 	public void blits(Identifier texture, float[] xyz, float[] uvs, int[] colors, int quads) {
-		// Set up the way the GUI's own blit sets up a game texture.
+		this.graphics.guiRenderState.addGuiElement(QuadsElement.of(
+			GuiPipeline.TEXTURED, gameTexture(texture), xyz, uvs, colors, quads, this.graphics.scissorStack.peek()
+		));
+	}
+
+	// Set up the way the GUI's own blit sets up a game texture.
+	private static TextureSetup gameTexture(Identifier texture) {
 		//? if >=26.4 {
 		TextureHandle gameTexture = Minecraft.getInstance().getTextureManager().getTexture(texture);
-		TextureSetup textures = TextureSetup.singleTexture(gameTexture.textureView(), gameTexture.sampler());
+		return TextureSetup.singleTexture(gameTexture.textureView(), gameTexture.sampler());
 		//?} else if >=1.21.11 {
 		/*AbstractTexture gameTexture = Minecraft.getInstance().getTextureManager().getTexture(texture);
-		TextureSetup textures = TextureSetup.singleTexture(gameTexture.getTextureView(), gameTexture.getSampler());
+		return TextureSetup.singleTexture(gameTexture.getTextureView(), gameTexture.getSampler());
 		*///?} else {
 		/*AbstractTexture gameTexture = Minecraft.getInstance().getTextureManager().getTexture(texture);
-		TextureSetup textures = TextureSetup.singleTexture(gameTexture.getTextureView());
+		return TextureSetup.singleTexture(gameTexture.getTextureView());
 		*///?}
+	}
+
+	@Override
+	public boolean drawsIcons() {
+		return true;
+	}
+
+	@Override
+	public void iconBlits(Identifier texture, float[] xyz, float[] uvs, int[] colors, int quads) {
 		this.graphics.guiRenderState.addGuiElement(QuadsElement.of(
-			GuiPipeline.TEXTURED, textures, xyz, uvs, colors, quads, this.graphics.scissorStack.peek()
+			ICONS, gameTexture(texture), xyz, uvs, colors, quads, this.graphics.scissorStack.peek()
+		));
+	}
+
+	@Override
+	public void iconRects(MapTexture texture, Sampling sampling, float[] xyz, float[] uvs, int[] colors, int quads) {
+		this.graphics.guiRenderState.addGuiElement(QuadsElement.of(
+			ICONS, ((StateTexture) texture).single(sampling), xyz, uvs, colors, quads, this.graphics.scissorStack.peek()
 		));
 	}
 

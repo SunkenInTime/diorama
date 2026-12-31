@@ -13,6 +13,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
 //? if >=1.21.6 {
 import org.joml.Vector2f;
 //?} else {
@@ -34,6 +35,11 @@ import org.joml.Vector3f;
  * don't overlap. Items, which only the game's item renderer draws, are a run of their own: they
  * draw after the runs before them in their layer and before the runs after.
  *
+ * <p>Where the canvas can draw solid pieces and a texture's in one draw ({@link MapCanvas#drawsIcons}),
+ * an icon of one texture and solid pieces (a head: its frame and its face) is all one run, and it
+ * goes in the same layer as the earlier icons of that texture it overlaps, since one draw keeps
+ * their order: a pen of animals stacked on a few spots draws in one draw rather than a few a head.
+ *
  * <p>A measuring batch draws nothing: it only records where an icon's pieces would go, so the
  * round minimap can leave off icons that would cross its rim.
  *
@@ -48,8 +54,14 @@ public final class IconBatch {
 	 */
 	private static final float CELL = 2;
 	private static final int MAX_CELLS = 1 << 16;
-	/** The grid's storage, kept between frames. Render thread only. */
+	/** The grid's storage, kept between frames, and the texture of the icons on top in each cell. Render thread only. */
 	private static int[] grid = new int[0];
+	private static int[] gridTextures = new int[0];
+	/** For tests: off, solid pieces and pictures never draw together. */
+	public static volatile boolean drawTogether = true;
+	/** For tests: how many draws the batches have made, and how many batches drew. Render thread. */
+	public static long draws;
+	public static long batches;
 	/**
 	 * Recording batches handed back by {@link #draw()}, to be used again, apart from measuring ones,
 	 * whose arrays only ever hold one icon. Render thread only.
@@ -90,6 +102,8 @@ public final class IconBatch {
 	private long[] order = new long[0];
 	private float[] bounds = new float[0];
 	private int[] layers = new int[0];
+	/** Each icon's one texture, 0 if it has none, or -1 for more than one or an item. */
+	private int[] iconTextures = new int[0];
 	private float[] groupXyz = new float[0];
 	private float[] groupUvs = new float[0];
 	private int[] groupColors = new int[0];
@@ -375,7 +389,10 @@ public final class IconBatch {
 			this.items.clear();
 			return;
 		}
-		int[] layers = this.layers(icons);
+		batches++;
+		MapCanvas canvas = MapCanvas.of(this.graphics);
+		int[] kinds = drawTogether && canvas.drawsIcons() ? this.iconTextures(icons) : null;
+		int[] layers = this.layers(icons, kinds);
 		int maxLayer = Arrays.stream(layers, 0, icons).max().orElse(0);
 		int maxRun = Arrays.stream(this.runs, 0, this.quads).max().orElse(0);
 		// Sort the quads by layer, run and texture, keeping their order otherwise, as one long each:
@@ -388,8 +405,12 @@ public final class IconBatch {
 		}
 		long[] order = this.order;
 		for (int icon = 0; icon < icons; icon++) {
+			// An icon of one texture is one run of it, its solid pieces among its picture's.
+			boolean together = kinds != null && kinds[icon] >= 0;
 			for (int q = this.iconStarts.get(icon); q < this.iconStarts.get(icon + 1); q++) {
-				order[q] = sorted ? (long) layers[icon] << 48 | (long) this.runs[q] << 40 | (long) this.textureIds[q] << 24 | q : q;
+				long run = together ? 0 : this.runs[q];
+				long texture = together ? kinds[icon] : this.textureIds[q];
+				order[q] = sorted ? (long) layers[icon] << 48 | run << 40 | texture << 24 | q : q;
 			}
 		}
 		if (sorted) {
@@ -405,7 +426,6 @@ public final class IconBatch {
 		}
 		Arrays.sort(itemOrder, (a, b) -> Long.compare(itemKeys[a], itemKeys[b]));
 		int nextItem = 0;
-		MapCanvas canvas = MapCanvas.of(this.graphics);
 		if (this.groupColors.length < quads) {
 			this.groupXyz = new float[this.colors.length * 12];
 			this.groupUvs = new float[this.colors.length * 8];
@@ -422,25 +442,42 @@ public final class IconBatch {
 				ItemDraw item = this.items.get(itemOrder[nextItem++]);
 				this.drawItem(item.stack(), item.x(), item.y(), item.scale());
 			}
-			// Unsorted, a group of quads stops where the next item goes.
-			long stop = !sorted && nextItem < itemOrder.length ? itemKeys[itemOrder[nextItem]] : Long.MAX_VALUE;
-			int texture0 = this.textureIds[quad(order[start], sorted)];
+			// A group of quads stops where the next item goes. Sorted, it goes on past its layer and run
+			// while the texture is the same: in the order sorted, so still drawn in theirs.
+			long stop = nextItem < itemOrder.length ? itemKeys[itemOrder[nextItem]] : Long.MAX_VALUE;
+			int texture0 = sorted ? texture(order[start]) : this.textureIds[(int) order[start]];
 			int count = 0;
-			for (int i = start; i < quads && (sorted ? order[i] >>> 24 == order[start] >>> 24 : this.textureIds[(int) order[i]] == texture0 && order[i] < stop); i++) {
+			boolean solids = false;
+			for (int i = start; i < quads && (sorted ? texture(order[i]) == texture0 && order[i] >>> 40 <= stop : this.textureIds[(int) order[i]] == texture0 && order[i] < stop); i++) {
 				int q = quad(order[i], sorted);
 				System.arraycopy(this.xyz, q * 12, groupXyz, count * 12, 12);
-				System.arraycopy(this.uvs, q * 8, groupUvs, count * 8, 8);
+				if (this.textureIds[q] == texture0) {
+					System.arraycopy(this.uvs, q * 8, groupUvs, count * 8, 8);
+				} else {
+					// A solid piece among a picture's: off the texture, which the icon shader draws as its colour.
+					Arrays.fill(groupUvs, count * 8, count * 8 + 8, -1);
+					solids = true;
+				}
 				groupColors[count++] = this.colors[q];
 			}
 			Object texture = this.textures.get(texture0);
 			if (texture == null) {
 				canvas.solids(groupXyz, groupColors, count);
 			} else if (texture instanceof Identifier id) {
-				canvas.blits(id, groupXyz, groupUvs, groupColors, count);
+				if (solids) {
+					canvas.iconBlits(id, groupXyz, groupUvs, groupColors, count);
+				} else {
+					canvas.blits(id, groupXyz, groupUvs, groupColors, count);
+				}
 			} else {
 				SampledTexture sampled = (SampledTexture) texture;
-				canvas.rects(sampled.texture(), sampled.sampling(), groupXyz, groupUvs, groupColors, count);
+				if (solids) {
+					canvas.iconRects(sampled.texture(), sampled.sampling(), groupXyz, groupUvs, groupColors, count);
+				} else {
+					canvas.rects(sampled.texture(), sampled.sampling(), groupXyz, groupUvs, groupColors, count);
+				}
 			}
+			draws++;
 			start += count;
 		}
 		while (nextItem < itemOrder.length) {
@@ -454,8 +491,43 @@ public final class IconBatch {
 		return sorted ? (int) (key & 0xFFFFFF) : (int) key;
 	}
 
-	/** Each icon's layer: one above the highest earlier icon it overlaps, found on a grid over the icons' bounds. */
-	private int[] layers(int icons) {
+	private static int texture(long sortedKey) {
+		return (int) (sortedKey >>> 24 & 0xFFFF);
+	}
+
+	/** {@link #iconTextures}, worked out for each icon. */
+	private int[] iconTextures(int icons) {
+		if (this.iconTextures.length < icons) {
+			this.iconTextures = new int[icons * 2];
+		}
+		int[] kinds = this.iconTextures;
+		for (int icon = 0; icon < icons; icon++) {
+			int kind = 0;
+			for (int q = this.iconStarts.get(icon); q < this.iconStarts.get(icon + 1); q++) {
+				int texture = this.textureIds[q];
+				if (texture != 0 && texture != kind) {
+					if (kind != 0) {
+						kind = -1;
+						break;
+					}
+					kind = texture;
+				}
+			}
+			kinds[icon] = kind;
+		}
+		for (ItemDraw item : this.items) {
+			kinds[item.icon()] = -1;
+		}
+		return kinds;
+	}
+
+	/**
+	 * Each icon's layer: one above the highest earlier icon it overlaps, found on a grid over the
+	 * icons' bounds. With {@code kinds} (see {@link #iconTextures}), an icon of one texture goes in
+	 * the same layer as the highest it overlaps if that is of the same texture; no two of different
+	 * textures overlap in a layer still.
+	 */
+	private int[] layers(int icons, int @Nullable [] kinds) {
 		if (this.layers.length < icons) {
 			this.bounds = new float[icons * 8];
 			this.layers = new int[icons * 2];
@@ -490,26 +562,33 @@ public final class IconBatch {
 		int rows = (int) ((maxY - minY) / cell) + 1;
 		if (grid.length < columns * rows) {
 			grid = new int[columns * rows];
+			gridTextures = new int[columns * rows];
 		} else {
 			Arrays.fill(grid, 0, columns * rows, 0);
 		}
-		// The layer above the highest icon touching each cell so far, so 0 where none has.
+		// The layer above the highest icon touching each cell so far, so 0 where none has, and that
+		// icon's texture: all the icons in that layer touching a cell have the same one.
 		int[] above = grid;
+		int[] aboveTextures = gridTextures;
 		int[] layers = this.layers;
 		for (int icon = 0; icon < icons; icon++) {
 			int c0 = (int) ((bounds[icon * 4] - minX) / cell);
 			int r0 = (int) ((bounds[icon * 4 + 1] - minY) / cell);
 			int c1 = (int) ((bounds[icon * 4 + 2] - minX) / cell);
 			int r1 = (int) ((bounds[icon * 4 + 3] - minY) / cell);
+			int kind = kinds == null ? -1 : kinds[icon];
 			int layer = 0;
 			for (int r = r0; r <= r1; r++) {
 				for (int c = c0; c <= c1; c++) {
-					layer = Math.max(layer, above[r * columns + c]);
+					int top = above[r * columns + c];
+					// Over one of its own texture, in its layer; over any other, above it.
+					layer = Math.max(layer, kind >= 0 && top > 0 && aboveTextures[r * columns + c] == kind ? top - 1 : top);
 				}
 			}
 			layers[icon] = layer;
 			for (int r = r0; r <= r1; r++) {
 				Arrays.fill(above, r * columns + c0, r * columns + c1 + 1, layer + 1);
+				Arrays.fill(aboveTextures, r * columns + c0, r * columns + c1 + 1, kind);
 			}
 		}
 		return layers;

@@ -109,6 +109,7 @@ public final class DioramaNeoForge {
 			event.registerPipeline(DioramaPipelines.FOG_LAYER);
 			event.registerPipeline(DioramaPipelines.TILE);
 			event.registerPipeline(DioramaPipelines.TILE_NIGHT);
+			event.registerPipeline(DioramaPipelines.ICONS);
 		});
 		//?}
 		// As on Fabric: waypoints in the world under the whole vanilla HUD and every screen, as part
