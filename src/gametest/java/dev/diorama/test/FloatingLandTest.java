@@ -1,6 +1,7 @@
 package dev.diorama.test;
 
 import dev.diorama.Diorama;
+import dev.diorama.Facing;
 import dev.diorama.MapSession;
 import dev.diorama.MinimapHud;
 import dev.diorama.Projection;
@@ -37,6 +38,9 @@ final class FloatingLandTest {
 		double zoom = context.computeOnClient(mc -> Settings.get().minimapPixelsPerBlock);
 		boolean radar = context.computeOnClient(mc -> Settings.get().radarOnMinimap);
 		Settings.Shape shape = context.computeOnClient(mc -> Settings.get().minimapShape);
+		// The island is built south of the player, which is where a map facing north needs it.
+		Facing facing = Projection.facing();
+		FacingTest.turnTo(context, Facing.NORTH);
 		context.runOnClient(mc -> {
 			Settings s = Settings.get();
 			s.minimapPixelsPerBlock = 2;
@@ -141,9 +145,11 @@ final class FloatingLandTest {
 			throw new AssertionError("Standing on the island, the minimap should show the island by the arrow, got " + hex(standing));
 		}
 
-		// A tower as tall in its place, standing on the ground: nothing floats, and the minimap shows the tower.
 		world.getServer().runCommand("tp @a " + x0 + ".5 " + g + " " + z0 + ".5 180 30");
 		context.waitFor(mc -> mc.player.onGround() && mc.player.blockPosition().getY() == g, 400);
+		turned(context, world, x0, g, z0);
+
+		// A tower as tall in the island's place, standing on the ground: nothing floats, and the minimap shows the tower.
 		world.getServer().runCommand("fill " + (x0 - 20) + " " + bottom + " " + (zc - 20) + " " + (x0 + 20) + " " + top + " " + (zc + 20) + " air");
 		for (int y = g - 8; y <= top; y += 30) {
 			world.getServer().runCommand("fill " + (x0 - 10) + " " + y + " " + (zc - 10) + " " + (x0 + 10) + " " + Math.min(top, y + 29) + " " + (zc + 10) + " stone");
@@ -161,6 +167,7 @@ final class FloatingLandTest {
 		}
 
 		world.getServer().runCommand("forceload remove all");
+		FacingTest.turnTo(context, facing);
 		context.runOnClient(mc -> {
 			Settings s = Settings.get();
 			s.minimapPixelsPerBlock = zoom;
@@ -211,6 +218,66 @@ final class FloatingLandTest {
 		} catch (ReflectiveOperationException e) {
 			throw new AssertionError("MinimapHud has no field openMs", e);
 		}
+	}
+
+	/**
+	 * The same with the map turned to face east: the island that lands on the player is then
+	 * another way off, and the chunks its land is taken off are read turned.
+	 */
+	private static void turned(ClientGameTestContext context, TestSingleplayerContext world, int x0, int g, int z0) {
+		Facing east = Facing.EAST;
+		FacingTest.turnTo(context, east);
+		int tx = east.blockX(x0, z0);
+		int tz = east.blockZ(x0, z0);
+		int farX = east.worldBlockX(tx, tz + 176);
+		int farZ = east.worldBlockZ(tx, tz + 176);
+		world.getServer().runCommand("forceload add " + box(east, tx - 32, null, tz - 48, tx + 32, null, tz + 176));
+		for (int i = 0; i < 1200 && !world.getServer().computeOnServer(server -> server.overworld().hasChunk(farX >> 4, farZ >> 4)); i++) {
+			context.waitTick();
+		}
+		context.waitTicks(80);
+		int ground = world.getServer().computeOnServer(server -> {
+			int top = g;
+			for (int x = tx - 24; x <= tx + 24; x += 4) {
+				for (int z = tz + 40; z <= tz + 160; z += 4) {
+					top = Math.max(top, server.overworld().getHeight(Heightmap.Types.MOTION_BLOCKING, east.worldBlockX(x, z), east.worldBlockZ(x, z)));
+				}
+			}
+			return top;
+		});
+		int bottom = Math.max(ground + 30, g + 70);
+		int top = bottom + 5;
+		int middle = tz + (int) Math.round((top + 1 - g) * Projection.cos() / Projection.sin());
+		world.getServer().runCommand("fill " + box(east, tx - 12, g, tz + 13, tx + 12, g + 30, tz + 40) + " air");
+		world.getServer().runCommand("fill " + box(east, tx - 20, bottom, middle - 20, tx + 20, top, middle + 20) + " lime_concrete");
+		BlockPos edge = new BlockPos(east.worldBlockX(tx, middle + 20), top, east.worldBlockZ(tx, middle + 20));
+		context.waitFor(mc -> !mc.level.getBlockState(edge).isAir(), 400);
+		DioramaClientTest.settle(context, 100);
+		int over = Integer.MIN_VALUE;
+		for (int i = 0; i < 600 && over == Integer.MIN_VALUE; i++) {
+			context.waitTick();
+			over = landOver(context);
+		}
+		if (over != bottom) {
+			throw new AssertionError("With the map facing east, the island's lowest block over the player is at y " + bottom + ", the map says "
+				+ (over == Integer.MIN_VALUE ? "nothing floats there" : "y " + over));
+		}
+		context.waitTicks(30);
+		int on = sample(context, "floating-05-facing-east");
+		if (!red(on)) {
+			throw new AssertionError("With the map facing east, the minimap should show the red floor by the arrow, got " + hex(on));
+		}
+		world.getServer().runCommand("fill " + box(east, tx - 20, bottom, middle - 20, tx + 20, top, middle + 20) + " air");
+		FacingTest.turnTo(context, Facing.NORTH);
+	}
+
+	/** A box of the turned map's blocks as a command has it in the world: "x y z x y z", or "x z x z" without heights. */
+	private static String box(Facing facing, int tx0, Integer y0, int tz0, int tx1, Integer y1, int tz1) {
+		int ax = facing.worldBlockX(tx0, tz0);
+		int az = facing.worldBlockZ(tx0, tz0);
+		int bx = facing.worldBlockX(tx1, tz1);
+		int bz = facing.worldBlockZ(tx1, tz1);
+		return Math.min(ax, bx) + (y0 == null ? " " : " " + y0 + " ") + Math.min(az, bz) + " " + Math.max(ax, bx) + (y1 == null ? " " : " " + y1 + " ") + Math.max(az, bz);
 	}
 
 	/** The y of the lowest block of the floating land drawn over the player, as the minimap asks. */
