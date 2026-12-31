@@ -289,13 +289,15 @@ public final class WorldKey {
 
 	/**
 	 * A server's address as its world folders begin, before any it was pointed at. A world opened
-	 * to LAN and joined from the LAN list is left without its port: Open to LAN picks another port
-	 * each time unless the host types one, and with it each visit opened a blank map. Xaero's
-	 * maps leave the port out of every server's address; Diorama keeps it for the rest, where one
-	 * host can run several servers, one per port.
+	 * to LAN and joined from the LAN list is named by the host's address and the name the list
+	 * shows for it ("Host - World"), without the port: Open to LAN picks another port each time
+	 * unless the host types one, and with it each visit opened a blank map. Xaero's maps leave
+	 * the port out of every server's address; Diorama keeps it for the rest, where one host can
+	 * run several servers, one per port. The world's name keeps apart the worlds one PC hosts,
+	 * which from 26.4 nothing else would: the server sends no seed.
 	 */
 	static String serverAddress(ServerData data) {
-		return key("server", data.isLan() ? data.ip.replaceFirst(":\\d{1,5}$", "") : data.ip);
+		return key("server", data.isLan() ? data.ip.replaceFirst(":\\d{1,5}$", "") + " " + data.name : data.ip);
 	}
 
 	/**
@@ -317,21 +319,31 @@ public final class WorldKey {
 	 * Before Diorama read a realm's ID, its folder was named by the address it ran at. The folder
 	 * for the realm's address now holds what the player saw last time, so it becomes the realm's
 	 * folder the first time the realm's own is asked for. The ones from earlier addresses stay.
-	 * The same goes for a LAN world's folder from before its port was left out.
+	 * The same goes for a LAN world's folder from before its port was left out. An empty folder in
+	 * the way is the one a level ID makes as it arrives ({@link #serverLevelId}), before any map.
 	 * False if the move failed: then the new folder mustn't be made empty in its place.
 	 */
 	private static boolean adoptAddressFolder(String key, String old) {
 		Path target = folder(key);
 		Path source = folder(old);
-		if (Files.exists(target) || !Files.isDirectory(source)) {
+		if (!Files.isDirectory(source) || Files.exists(target) && !empty(target)) {
 			return true;
 		}
 		try {
+			Files.deleteIfExists(target);
 			AtomicFiles.moveNew(source, target);
 			Diorama.LOGGER.info("This map moved from {} to {}, named as Diorama names it now", old, key);
 			return true;
 		} catch (IOException e) {
 			Diorama.LOGGER.warn("Couldn't move this map from {} to {}; using it where it is", old, key, e);
+			return false;
+		}
+	}
+
+	private static boolean empty(Path folder) {
+		try (Stream<Path> files = Files.list(folder)) {
+			return files.findAny().isEmpty();
+		} catch (IOException e) {
 			return false;
 		}
 	}

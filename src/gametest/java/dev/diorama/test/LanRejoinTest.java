@@ -3,6 +3,7 @@ package dev.diorama.test;
 import dev.diorama.MapScreen;
 import dev.diorama.MapSession;
 import dev.diorama.Projection;
+import dev.diorama.ServerAddresses;
 import dev.diorama.WorldKey;
 import dev.diorama.bake.TileKey;
 import java.io.IOException;
@@ -73,6 +74,7 @@ final class LanRejoinTest {
 					joinFromLanList(context, host, ports[visit]);
 					keys[visit] = context.computeOnClient(mc -> WorldKey.current());
 					String address = context.computeOnClient(mc -> mc.getCurrentServer().ip);
+					String joined = context.computeOnClient(mc -> ServerAddresses.joined());
 					dev.diorama.Diorama.LOGGER.info("lan-rejoin visit {}: joined {} from the LAN list, map {}", visit, address, keys[visit]);
 					asPlayer(context, "gamemode creative");
 					context.waitTicks(10);
@@ -89,7 +91,7 @@ final class LanRejoinTest {
 					}
 					RealServer.leave(context);
 					if (visit == 2) {
-						keptPort(context, keys[visit], address);
+						keptPort(context, keys[visit], joined, address);
 					}
 				}
 			}
@@ -103,9 +105,9 @@ final class LanRejoinTest {
 	 * Moves the map to the folder a Diorama that kept the port named, as a host who opens on the
 	 * same port each time has it from before the update.
 	 */
-	private static void keptPort(ClientGameTestContext context, String key, String address) {
-		String portless = WorldKey.key("server", address.replaceFirst(":\\d+$", ""));
-		if (!key.startsWith(portless + "-")) {
+	private static void keptPort(ClientGameTestContext context, String key, String joined, String address) {
+		String portless = joined;
+		if (!key.startsWith(portless + "-") || joined.equals(WorldKey.key("server", address))) {
 			// This Diorama keeps the port: the map is in that folder already.
 			return;
 		}
