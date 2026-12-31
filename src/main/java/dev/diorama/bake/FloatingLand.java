@@ -19,7 +19,8 @@ import org.jspecify.annotations.Nullable;
  * air. Columns whose land touches make one piece, and a piece floats when next to none of its
  * edges stands on ground that reaches up to it: a tower, a cliff's overhang, a bridge and the roof
  * of a cavern all stand on something along a good part of their edge, while an island's edge is
- * open all round. A pillar or a staircase up to an island is too little of its edge to count.
+ * open all round. A pillar or a staircase up to an island is too little of its edge to count, and
+ * so is a pillar under a small platform.
  *
  * <p>Tall things that stand on the ground are left alone on purpose. They hide what's behind them
  * too, but a player there sees them standing in front, as on any map drawn at an angle.
@@ -34,8 +35,10 @@ public final class FloatingLand {
 	private static final int DEPTH = 128;
 	/** A piece followed over more columns than this is the ground itself, as the rock over a cave system. */
 	private static final int MOST_COLUMNS = 1 << 17;
-	/** A piece floats while fewer than one in this many of its edges stand on the ground. */
+	/** A piece floats while fewer than one in this many of its edges stand on the ground... */
 	private static final int EDGE_SHARE = 20;
+	/** ...or fewer than this many do: a pillar two blocks square under a small platform stands on eight. */
+	private static final int FEWEST_STANDING = 12;
 
 	private static final byte FLOATING = 1;
 	/** Off the ground in its own column, but joined to ground beside it. */
@@ -205,7 +208,7 @@ public final class FloatingLand {
 			}
 		}
 		if (result == 0) {
-			result = unknown ? UNDECIDED : standing > 0 && standing * EDGE_SHARE >= edges ? ATTACHED : FLOATING;
+			result = unknown ? UNDECIDED : standing >= FEWEST_STANDING && standing * EDGE_SHARE >= edges ? ATTACHED : FLOATING;
 		}
 		for (int i = 0; i < piece.size(); i++) {
 			this.decided.put(piece.getLong(i), result);

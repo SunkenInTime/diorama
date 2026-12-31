@@ -719,7 +719,8 @@ public final class TileStore {
 			}
 			synchronized (this) {
 				for (TileKey key : this.unwritten.keySet()) {
-					if (key.lod() < TileKey.MAX_LOD) {
+					// Only the sky view has overviews: another layer's parent would be written over one of its own tiles.
+					if (key.lod() < TileKey.MAX_LOD && key.layer() == TileKey.SURFACE) {
 						this.staleOverviews.add(key.parent());
 					}
 				}

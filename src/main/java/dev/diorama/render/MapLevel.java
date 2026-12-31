@@ -787,7 +787,10 @@ public final class MapLevel implements ChunkSource {
 		for (int layer : layers) {
 			// Under a roof the sky view is lit by block light like a cave, so light reaches it the same way.
 			boolean cave = layer != TileKey.SURFACE || this.roofless();
-			if (!cave && !visibleFromSky) {
+			// The sky view can't show a change with no sky light near it, but the ground behind floating
+			// land can: under a wide island it's dark, and it's what the minimap shows a player there.
+			boolean underOnly = !cave && !visibleFromSky;
+			if (underOnly && this.under() == null) {
 				continue;
 			}
 			// Under a roof light also falls from above, so shadows reach as far as on the surface.
@@ -822,6 +825,10 @@ public final class MapLevel implements ChunkSource {
 			double u1 = x1 + 2 + Math.max(reachX, cave ? 0 : TileBaker.SKY_REACH);
 			double v0 = Projection.v(top, z0 - 1 - Math.max(reachZ, cave ? 0 : TileBaker.SKY_REACH));
 			double v1 = Projection.v(bottom, z1 + 2 + around);
+			if (underOnly) {
+				this.under.dirty(u0, v0, u1, v1, now);
+				continue;
+			}
 			this.markDirty(layer, u0, v0, u1, v1, now, terrain);
 		}
 	}

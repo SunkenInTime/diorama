@@ -240,6 +240,8 @@ public final class ChunkSnapshot {
 		this.fallbackBiome = from.fallbackBiome;
 		this.maxY = from.maxY;
 		this.floorY = from.floorY;
+		// A mod's own colours go by place, which the ground keeps.
+		this.ownTints = from.ownTints;
 		Body body = from.body();
 		Blocks[] blocks = body.blocks().clone();
 		this.uniform = from.uniform.clone();

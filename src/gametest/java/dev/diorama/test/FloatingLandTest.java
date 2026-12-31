@@ -83,6 +83,8 @@ final class FloatingLandTest {
 		world.getServer().runCommand("tp @a " + x0 + ".5 " + g + " " + z0 + ".5 180 30");
 		context.waitFor(mc -> mc.player.onGround() && mc.player.blockPosition().getY() == g, 400);
 		world.getServer().runCommand("fill " + (x0 - 20) + " " + bottom + " " + (zc - 20) + " " + (x0 + 20) + " " + top + " " + (zc + 20) + " lime_concrete");
+		// A pillar up to it, as players build to reach one: too little to make it land that stands on the ground.
+		world.getServer().runCommand("fill " + x0 + " " + (g - 20) + " " + zc + " " + (x0 + 1) + " " + (bottom - 1) + " " + (zc + 1) + " stone");
 		context.waitFor(mc -> !mc.level.getBlockState(new BlockPos(x0, top, zc + 20)).isAir(), 400);
 		Diorama.LOGGER.info("floating-land: floor at y {}, island from y {} to {} around z {}, ground under it up to y {}", g - 1, bottom, top, zc, ground);
 		DioramaClientTest.settle(context, 100);

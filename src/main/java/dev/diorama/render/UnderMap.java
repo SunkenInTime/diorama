@@ -46,6 +46,8 @@ public final class UnderMap {
 	private static final long MAX_WAIT_MS = 2000;
 	/** Pictures made at once: they share the bake threads with the tiles. */
 	private static final int MOST_BAKES = 1;
+	/** A picture whose bake keeps failing is tried this many times more. */
+	private static final int MOST_FAILURES = 3;
 	/** A tile nothing has asked about for this many updates is forgotten. */
 	private static final int KEPT_UPDATES = 1200;
 	private static final int SIZE = Projection.TILE_PIXELS;
@@ -86,6 +88,8 @@ public final class UnderMap {
 		long dirtyFirst;
 		long dirtyLast;
 		long asked;
+		/** Bakes that failed in a row. */
+		int failures;
 	}
 
 	/**
@@ -238,10 +242,13 @@ public final class UnderMap {
 		}
 	}
 
-	/** A chunk the map had no data for arrived: land that waited on it to know whether it floats can be looked at again. */
+	/**
+	 * A chunk the map had no data for arrived: land that waited on it to know whether it floats can
+	 * be looked at again. So can a tile whose bake is running, which may have found the chunk missing.
+	 */
 	void chunkArrived(long now) {
 		for (Entry entry : this.entries.values()) {
-			if (entry.undecided) {
+			if (entry.undecided || entry.baking) {
 				if (!entry.dirtyAll && !entry.recast && entry.dirty.isEmpty()) {
 					entry.dirtyFirst = now;
 				}
@@ -319,12 +326,17 @@ public final class UnderMap {
 			return;
 		}
 		entry.baking = false;
+		entry.baked = true;
 		if (baked.failed) {
-			// Once more, when something next changes or asks: a bake that failed for good would fail every time.
-			entry.baked = true;
+			// A few more tries, as block states being numbered again stop a bake for a moment; one that
+			// fails for good would fail every time.
+			if (++entry.failures <= MOST_FAILURES) {
+				entry.dirtyAll = true;
+				entry.dirtyFirst = entry.dirtyLast = System.currentTimeMillis();
+			}
 			return;
 		}
-		entry.baked = true;
+		entry.failures = 0;
 		entry.undecided = baked.undecided;
 		entry.floating = baked.floating;
 		if (baked.same) {
