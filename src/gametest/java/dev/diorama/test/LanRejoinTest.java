@@ -65,6 +65,9 @@ final class LanRejoinTest {
 			Path world = save.getSaveDirectory();
 			int first = freePort();
 			int second = freePort();
+			while (second == first) {
+				second = freePort();
+			}
 			int[] ports = {first, second, second, second};
 			String[] keys = new String[ports.length];
 			String[] when = {null, "joining on another port", "joining on the same port again", "joining after a Diorama that kept the port"};
