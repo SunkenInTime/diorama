@@ -217,10 +217,13 @@ public final class ChunkSnapshot {
 		if (last == null || !java.util.Arrays.equals(last.from, own)) {
 			// Two bakes may both make one; either will do.
 			last = new Lifted(own.clone(), new ChunkSnapshot(chunk, own));
-			if (packed) {
-				chunk.liftedPacked = new java.lang.ref.WeakReference<>(last);
-			} else {
+			chunk.liftedPacked = new java.lang.ref.WeakReference<>(last);
+			if (!packed) {
 				chunk.lifted = last;
+				// Packed meanwhile: what pack() let go mustn't be held on to here.
+				if (chunk.body == null) {
+					chunk.lifted = null;
+				}
 			}
 		}
 		return last.chunk.turned(this.facing);
@@ -762,6 +765,8 @@ public final class ChunkSnapshot {
 		this.unpacked = new java.lang.ref.WeakReference<>(new Body(body.blocks(), body.blockLight(), body.skyLight(), tints));
 		// Last: a reader that finds no body finds the pack.
 		this.body = null;
+		// Again, for a bake that lifted the chunk while this ran.
+		this.lifted = null;
 		// Only tints that are in the pack go. With none in it, a bake may be setting its own right
 		// now, and those have to stay. With some in it, a bake that set its own meanwhile blended
 		// the same biomes, and loses nothing to the ones in the pack.

@@ -489,8 +489,11 @@ public final class UnderMap {
 		int top = bottom + FloatingLand.tall(under);
 		int last = (int) Math.floor(Projection.zAt(v, top)) + 1 >> 4;
 		for (int chunkZ = (int) Math.floor(Projection.zAt(v, bottom)) - 1 >> 4; chunkZ <= last; chunkZ++) {
-			if (source.chunk(x >> 4, chunkZ) == null) {
-				return false;
+			// The column to each side too: the land may be a neighbour's, whose extra pixel fell here.
+			for (int chunkX = x - 1 >> 4; chunkX <= x + 1 >> 4; chunkX++) {
+				if (source.chunk(chunkX, chunkZ) == null) {
+					return false;
+				}
 			}
 		}
 		return true;
