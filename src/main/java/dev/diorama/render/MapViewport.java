@@ -445,6 +445,7 @@ public final class MapViewport {
 		if (this.drawsNear(view, lod)) {
 			drawNear(level, view, canvas, tiles, circle, tint, night);
 		}
+		this.drawOpening(level, view, canvas, tiles, circle, tint, night);
 		if (lit != null) {
 			lit.run();
 		}
@@ -454,6 +455,119 @@ public final class MapViewport {
 			}
 			above.clear();
 		}
+	}
+
+	private double openU;
+	private double openV;
+	private double openRadius;
+	private int openFromY;
+
+	/**
+	 * Has the sky view drawn with the ground behind floating land ({@link UnderMap}) in place of
+	 * that land, within {@code radius} map units of map point {@code (u, v)}: 0 for nowhere, which is
+	 * how a map starts, infinite for everywhere. Only land that starts at {@code fromY} or higher
+	 * goes, so what the player stands on stays. The edge runs along whole blocks, as the map's
+	 * pixels do.
+	 */
+	public void opening(double u, double v, double radius, int fromY) {
+		this.openU = u;
+		this.openV = v;
+		this.openRadius = radius;
+		this.openFromY = fromY;
+	}
+
+	/** At most this many tiles get their ground drawn: a view showing more is zoomed too far out to tell. */
+	private static final int MOST_OPEN_TILES = 36;
+
+	/** Draws {@link #opening} over the tiles. */
+	private void drawOpening(MapLevel level, View view, MapCanvas canvas, Sampling sampling, @Nullable Circle circle, int tint, float night) {
+		UnderMap under = this.openRadius > 0 && view.layer() == TileKey.SURFACE ? level.under() : null;
+		if (under == null) {
+			return;
+		}
+		int units = Projection.TILE_UNITS;
+		double radius = this.openRadius;
+		boolean everywhere = Double.isInfinite(radius);
+		double u0 = view.minU();
+		double v0 = view.minV();
+		double u1 = u0 + view.width() / view.zoom();
+		double v1 = v0 + view.height() / view.zoom();
+		if (!everywhere) {
+			u0 = Math.max(u0, this.openU - radius);
+			v0 = Math.max(v0, this.openV - radius);
+			u1 = Math.min(u1, this.openU + radius);
+			v1 = Math.min(v1, this.openV + radius);
+		}
+		if (u0 >= u1 || v0 >= v1) {
+			return;
+		}
+		int tu0 = (int) Math.floor(u0 / units);
+		int tv0 = (int) Math.floor(v0 / units);
+		int tu1 = (int) Math.floor(u1 / units);
+		int tv1 = (int) Math.floor(v1 / units);
+		if ((long) (tu1 - tu0 + 1) * (tv1 - tv0 + 1) > MOST_OPEN_TILES) {
+			return;
+		}
+		float zoom = (float) view.zoom();
+		float size = units * zoom;
+		for (int tu = tu0; tu <= tu1; tu++) {
+			for (int tv = tv0; tv <= tv1; tv++) {
+				UnderMap.Picture picture = under.want(tu, tv);
+				if (picture == null) {
+					continue;
+				}
+				float sx = view.screenX((double) tu * units);
+				float sy = view.screenY((double) tv * units);
+				boolean all = picture.lowest() >= this.openFromY;
+				if (everywhere && all) {
+					drawPart(canvas, picture.tile(), sampling, circle, sx, sy, size, 0, 0, 1, 1, tint, night);
+					continue;
+				}
+				int row0 = Math.max(0, (int) Math.floor(v0 - (double) tv * units));
+				int row1 = Math.min(units - 1, (int) Math.floor(v1 - (double) tv * units));
+				int first = Math.max(0, (int) Math.floor(u0 - (double) tu * units));
+				int last = Math.min(units - 1, (int) Math.floor(u1 - (double) tu * units));
+				for (int row = row0; row <= row1; row++) {
+					int c0 = first;
+					int c1 = last;
+					if (!everywhere) {
+						// A block is inside when its middle is.
+						double dv = (double) tv * units + row + 0.5 - this.openV;
+						double half = radius * radius - dv * dv;
+						if (half <= 0) {
+							continue;
+						}
+						half = Math.sqrt(half);
+						c0 = Math.max(c0, (int) Math.ceil(this.openU - half - 0.5 - (double) tu * units));
+						c1 = Math.min(c1, (int) Math.floor(this.openU + half - 0.5 - (double) tu * units));
+					}
+					for (int c = c0; c <= c1; c++) {
+						if (!all && !picture.shows(c, row, this.openFromY)) {
+							continue;
+						}
+						int end = c;
+						while (end < c1 && (all || picture.shows(end + 1, row, this.openFromY))) {
+							end++;
+						}
+						drawRect(canvas, picture.tile(), sampling, circle, sx + c * zoom, sy + row * zoom, sx + (end + 1) * zoom, sy + (row + 1) * zoom,
+							c / (float) units, row / (float) units, (end + 1) / (float) units, (row + 1) / (float) units, tint, night);
+						c = end;
+					}
+				}
+			}
+		}
+	}
+
+	/** Draws the part of a tile's texture from (u0, v0) to (u1, v1) in a rectangle, inside the circle if the view is round. */
+	private static void drawRect(MapCanvas canvas, MapTile tile, Sampling sampling, @Nullable Circle circle, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, int tint, float night) {
+		if (circle != null) {
+			Circle.Quads inside = circle.clip(x0, y0, x1, y1, u0, v0, u1, v1);
+			if (inside != null) {
+				drawTile(canvas, tile, sampling, inside.corners(), inside.uvs(), tint, night);
+			}
+			return;
+		}
+		drawTile(canvas, tile, sampling, new float[] {x0, y0, x0, y1, x1, y1, x1, y0}, new float[] {u0, v0, u0, v1, u1, v1, u1, v0}, tint, night);
 	}
 
 	/**

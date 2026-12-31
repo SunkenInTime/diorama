@@ -947,7 +947,27 @@ public final class TileBaker {
 		int @Nullable [] savedSpots,
 		@Nullable Overlays overlays
 	) {
+		return bake(key, source, looks, blocks, fogOfWar, saved, savedLight, savedSpots, overlays, null);
+	}
+
+	/**
+	 * The {@link TileImage#BLOCK}-pixel blocks set in {@code blocks} of a sky view tile, for the
+	 * ground behind floating land ({@link TileKey#UNDER}): drawn through a {@link LiftedSource} and
+	 * merged with nothing saved. {@code ground} gets the z of the ground each of those pixels shows,
+	 * as {@link #reference(TileKey, ChunkSource, Looks, int[])} gives it for a whole tile.
+	 */
+	public static TileImage bakeLifted(TileKey key, ChunkSource source, Looks looks, BitSet blocks, int[] ground) {
+		java.util.Arrays.fill(ground, Integer.MIN_VALUE);
+		return bake(key, source, looks, blocks, false, null, null, null, null, ground);
+	}
+
+	private static TileImage bake(
+		TileKey key, ChunkSource source, Looks looks, @Nullable BitSet blocks, boolean fogOfWar, int @Nullable [] saved, byte @Nullable [] savedLight,
+		int @Nullable [] savedSpots,
+		@Nullable Overlays overlays, int @Nullable [] ground
+	) {
 		TileBaker baker = new TileBaker(key, source, looks, fogOfWar, overlays);
+		baker.groundOut = ground;
 		baker.useSavedSpots(savedSpots);
 		int size = Projection.TILE_PIXELS;
 		if (blocks == null) {

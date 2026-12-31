@@ -73,7 +73,7 @@ public final class MapLevel implements ChunkSource {
 
 	private static final AtomicInteger THREAD_ID = new AtomicInteger();
 	static final int BAKER_COUNT = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 3));
-	private static final ExecutorService BAKERS = Executors.newFixedThreadPool(
+	static final ExecutorService BAKERS = Executors.newFixedThreadPool(
 		BAKER_COUNT,
 		task -> {
 			Thread thread = new Thread(task, "diorama-baker-" + THREAD_ID.incrementAndGet());
@@ -323,6 +323,18 @@ public final class MapLevel implements ChunkSource {
 
 	/** See {@link ChunkSource#roof()}. */
 	private final int roof;
+	/** The ground behind floating land, for the sky view; see {@link UnderMap}. */
+	private final UnderMap under = new UnderMap(this);
+
+	/** The ground behind floating land, or null where the sky view has none to show: under a roof, and in a map that's only its saved tiles. */
+	public @Nullable UnderMap under() {
+		return this.savedOnly || this.roofless() || this.closed ? null : this.under;
+	}
+
+	/** Where {@link UnderMap} saves its pictures: with the sky view's tiles. */
+	@Nullable TileStore underStore() {
+		return this.savedOnly ? null : this.store;
+	}
 
 	public MapLevel(int minY, int maxY, int roof, @Nullable Path folder) {
 		this(minY, maxY, roof, folder, false);
@@ -577,6 +589,7 @@ public final class MapLevel implements ChunkSource {
 		}
 		MapMemory.noteLeft(this.folder.resolve(this.storeName));
 		this.store = this.openStore();
+		this.under.clear();
 		this.unsaved.clear();
 		this.emptyTiles.clear();
 		// Chunks count as seen live per kind of view: what's saved for the old one isn't for this one.
@@ -601,6 +614,7 @@ public final class MapLevel implements ChunkSource {
 		this.surfaceGeneration++;
 		this.caveGeneration++;
 		this.dropTiles(false);
+		this.under.clear();
 		this.switchStoreIfNeeded();
 	}
 
@@ -711,6 +725,9 @@ public final class MapLevel implements ChunkSource {
 			this.topY = Math.min(this.maxY, snapshot.maxY + 1);
 		}
 		if (changed == null) {
+			if (before == null) {
+				this.under.chunkArrived(System.currentTimeMillis());
+			}
 			int x0 = snapshot.chunkX << 4;
 			int z0 = snapshot.chunkZ << 4;
 			// Rays from any height could have stopped at this chunk while it was unknown. The sky
@@ -762,7 +779,8 @@ public final class MapLevel implements ChunkSource {
 		for (TileKey key : this.inFlight) {
 			layers.add(key.layer());
 		}
-		if (this.store != null) {
+		if (this.store != null || this.under() != null) {
+			// The ground behind floating land is the sky view's, and changes where it does.
 			layers.add(TileKey.SURFACE);
 		}
 		long now = System.currentTimeMillis();
@@ -809,6 +827,9 @@ public final class MapLevel implements ChunkSource {
 	}
 
 	private void markDirty(int layer, double u0, double v0, double u1, double v1, long now, boolean terrain) {
+		if (layer == TileKey.SURFACE && terrain && this.under() != null) {
+			this.under.dirty(u0, v0, u1, v1, now);
+		}
 		double units = Projection.TILE_UNITS;
 		double blockUnits = (double) TileImage.BLOCK / Projection.PIXELS_PER_UNIT;
 		int perRow = Projection.TILE_PIXELS / TileImage.BLOCK;
@@ -1200,6 +1221,9 @@ public final class MapLevel implements ChunkSource {
 				}
 			}
 			this.bakeUnsaved(looks, now);
+			if (looks != null && this.under() != null) {
+				this.under.update(looks, now);
+			}
 		}
 		this.wanted.clear();
 		this.evict();
@@ -1973,6 +1997,7 @@ public final class MapLevel implements ChunkSource {
 		}
 		Facing facing = Projection.facing();
 		this.closedFacing = facing;
+		this.under.clear();
 		MapStyle style = MapStyle.get();
 		BlockLooks looks = BlockLooks.get();
 		boolean fog = this.fogOfWar;

@@ -950,6 +950,10 @@ public final class TileStore {
 
 	/** A saved cave slice's tiles are in a folder named by its cut height, as Xaero's World Map keeps a folder per cave layer. */
 	private Path file(TileKey key) {
+		if (key.layer() == TileKey.UNDER) {
+			// The ground behind floating land, beside the sky view tiles it goes with.
+			return this.folder.resolve("under").resolve(key.tileU() + "_" + key.tileV() + ".omt");
+		}
 		if (key.isCave()) {
 			return this.folder.resolve(Integer.toString(key.layer())).resolve(key.tileU() + "_" + key.tileV() + ".omt");
 		}

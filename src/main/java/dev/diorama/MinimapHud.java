@@ -15,6 +15,7 @@ import dev.diorama.render.Markers;
 import dev.diorama.render.Radar;
 import dev.diorama.render.ShownText;
 import dev.diorama.render.TextSize;
+import dev.diorama.render.UnderMap;
 import dev.diorama.render.gpu.MapCanvas;
 import dev.diorama.waypoint.Waypoint;
 import dev.diorama.waypoint.WaypointOverlay;
@@ -233,6 +234,58 @@ public final class MinimapHud implements HudElement {
 		}
 	}
 
+	/**
+	 * How long the ground behind floating land takes to open around the player, and to close again.
+	 * Not final: the game test stretches it to its own pace, to take frames of it.
+	 */
+	private static long openMs = 300;
+	/** The furthest from the player the ground opens before it's open everywhere, in blocks. */
+	private static final double MOST_OPEN = 192;
+	/** How far the ground behind floating land is open, 0 for not at all to 1 for everywhere; see {@link #openGround}. */
+	private float open;
+	private long openAt = -1;
+	/** How far from the player the floating land over them was last drawn. */
+	private double openReach;
+
+	/**
+	 * Shows the ground the player is on while land floating far above is drawn over them
+	 * ({@link UnderMap}). The map is drawn at an angle, so an island high up lands on ground far
+	 * north of it, and the minimap of a player there would show the island and nothing of where
+	 * they are. Xaero's switches to the player's own level when something is over their head; this
+	 * is the same for a map where "over" is where the land is drawn. The ground opens from the
+	 * arrow outwards until all of that land is gone, and closes again once it's no longer over them
+	 * or they've climbed up to it.
+	 */
+	private void openGround(MapLevel level, Settings settings, MapViewport.View view, double feet) {
+		long now = System.currentTimeMillis();
+		float step = this.openAt < 0 ? 0 : (now - this.openAt) / (float) openMs;
+		this.openAt = now;
+		UnderMap under = settings.groundUnderFloating && view.layer() == TileKey.SURFACE ? level.under() : null;
+		if (under == null) {
+			this.open = 0;
+			this.viewport.opening(0, 0, 0, 0);
+			return;
+		}
+		double u = view.centerU();
+		double v = view.centerV();
+		int fromY = (int) Math.floor(feet) + UnderMap.ABOVE;
+		double most = Math.min(MOST_OPEN, Math.hypot(view.width(), view.height()) / 2 / view.zoom() + 1);
+		under.wantAround(u, v, most);
+		boolean covered = under.landOver(u, v) >= fromY;
+		this.open = covered ? Math.min(1, this.open + step) : Math.max(0, this.open - step);
+		if (this.open <= 0) {
+			this.viewport.opening(0, 0, 0, 0);
+			return;
+		}
+		double reach = under.reach(u, v, most, fromY);
+		if (reach > 0) {
+			this.openReach = reach + 1;
+		}
+		// Quick at first, then settling, either way.
+		float eased = 1 - (1 - this.open) * (1 - this.open);
+		this.viewport.opening(u, v, this.open >= 1 ? Double.POSITIVE_INFINITY : eased * this.openReach, fromY);
+	}
+
 	/** Frees the GPU texture the minimap's fog uses. For a copy that's done drawing, like the settings preview. */
 	public void close() {
 		this.viewport.close();
@@ -299,6 +352,7 @@ public final class MinimapHud implements HudElement {
 		MapViewport.View view = new MapViewport.View(x, y, size, size, centerU, centerV, zoom(session.map(), layer), layer, round, true, turn);
 		// What lies on the ground is drawn over all the ground a turned minimap can show, and cut to the minimap.
 		MapViewport.View ground = view.ground();
+		this.openGround(session.map(), settings, ground, pos.y);
 		this.viewport.draw(graphics, session.map(), view, 0, Settings.get().claims == Settings.ClaimsShown.ALWAYS, true,
 			() -> session.lights().draw(graphics, ground, partialTick, shownOpacity, ServerRules.radarAllowed() && settings.radarOnMinimap));
 		graphics.enableScissor(x, y, x + size, y + size);
