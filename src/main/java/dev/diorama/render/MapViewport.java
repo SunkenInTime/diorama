@@ -476,8 +476,8 @@ public final class MapViewport {
 		this.openFromY = fromY;
 	}
 
-	/** At most this many tiles get their ground drawn: a view showing more is zoomed too far out to tell. */
-	private static final int MOST_OPEN_TILES = 36;
+	/** The furthest from its middle an opening reaches, in map units: a view zoomed far out keeps the land beyond. */
+	public static final double OPENING_REACH = 192;
 
 	/** Draws {@link #opening} over the tiles. */
 	private void drawOpening(MapLevel level, View view, MapCanvas canvas, Sampling sampling, @Nullable Circle circle, int tint, float night) {
@@ -492,12 +492,11 @@ public final class MapViewport {
 		double v0 = view.minV();
 		double u1 = u0 + view.width() / view.zoom();
 		double v1 = v0 + view.height() / view.zoom();
-		if (!everywhere) {
-			u0 = Math.max(u0, this.openU - radius);
-			v0 = Math.max(v0, this.openV - radius);
-			u1 = Math.min(u1, this.openU + radius);
-			v1 = Math.min(v1, this.openV + radius);
-		}
+		double reach = Math.min(radius, OPENING_REACH);
+		u0 = Math.max(u0, this.openU - reach);
+		v0 = Math.max(v0, this.openV - reach);
+		u1 = Math.min(u1, this.openU + reach);
+		v1 = Math.min(v1, this.openV + reach);
 		if (u0 >= u1 || v0 >= v1) {
 			return;
 		}
@@ -505,9 +504,6 @@ public final class MapViewport {
 		int tv0 = (int) Math.floor(v0 / units);
 		int tu1 = (int) Math.floor(u1 / units);
 		int tv1 = (int) Math.floor(v1 / units);
-		if ((long) (tu1 - tu0 + 1) * (tv1 - tv0 + 1) > MOST_OPEN_TILES) {
-			return;
-		}
 		float zoom = (float) view.zoom();
 		float size = units * zoom;
 		for (int tu = tu0; tu <= tu1; tu++) {

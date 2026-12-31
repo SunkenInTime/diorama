@@ -784,7 +784,8 @@ public final class TileStore {
 		}
 		synchronized (this) {
 			for (TileKey key : this.unwritten.keySet()) {
-				if (key.lod() == lod) {
+				// As the folder is listed: the sky view's own tiles only.
+				if (key.lod() == lod && key.layer() == TileKey.SURFACE) {
 					keys.add(key);
 				}
 			}
@@ -825,7 +826,7 @@ public final class TileStore {
 		long now = System.currentTimeMillis();
 		synchronized (this) {
 			for (TileKey key : this.unwritten.keySet()) {
-				if (key.lod() == lod) {
+				if (key.lod() == lod && key.layer() == TileKey.SURFACE) {
 					times.put(key, now);
 				}
 			}

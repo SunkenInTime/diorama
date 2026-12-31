@@ -48,6 +48,9 @@ final class FloatingLandTest {
 			s.radarOnMinimap = false;
 			s.groundUnderFloating = false;
 		});
+		// As far as many servers send chunks: the island's own are in reach, the land beyond it isn't.
+		int distance = context.computeOnClient(mc -> mc.options.renderDistance().get());
+		context.runOnClient(mc -> mc.options.renderDistance().set(8));
 		world.getServer().runCommand("tp @a " + x0 + " 250 " + z0);
 		context.waitFor(mc -> mc.player.blockPosition().getX() == x0, 200);
 		// The island goes up to ten chunks south, further than the world is made by the time the player lands.
@@ -168,6 +171,7 @@ final class FloatingLandTest {
 
 		world.getServer().runCommand("forceload remove all");
 		FacingTest.turnTo(context, facing);
+		context.runOnClient(mc -> mc.options.renderDistance().set(distance));
 		context.runOnClient(mc -> {
 			Settings s = Settings.get();
 			s.minimapPixelsPerBlock = zoom;

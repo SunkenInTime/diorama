@@ -37,17 +37,23 @@ public final class FloatingLand {
 	/** A piece floats while fewer than one in this many of its edges stand on the ground. */
 	private static final int EDGE_SHARE = 20;
 
-	/** The land on a column stands on the ground, or there's none. */
-	public static final byte GROUNDED = 0;
-	public static final byte FLOATING = 1;
+	private static final byte FLOATING = 1;
 	/** Off the ground in its own column, but joined to ground beside it. */
-	public static final byte ATTACHED = 2;
+	private static final byte ATTACHED = 2;
 	/** Off the ground in its own column, and its piece reaches into chunks the map has no data for. */
-	public static final byte UNDECIDED = 3;
+	private static final byte UNDECIDED = 3;
 	private static final byte PENDING = 4;
 
-	/** In a {@link Cast}'s {@code under}: land floats over the sample, and its lowest block's y is in the low 16 bits. */
+	/**
+	 * In a {@link Cast}'s {@code under}: land floats over the sample. Its lowest block's y is in the
+	 * low 16 bits, and how tall it stands there in the next 8 ({@link #tall}).
+	 */
 	public static final int OVER = 1 << 30;
+
+	/** How many blocks tall the land of an {@link #OVER} word stands, 255 for that or more. */
+	public static int tall(int over) {
+		return over >> 16 & 0xFF;
+	}
 
 	/**
 	 * A chunk's columns, indexed {@code (z << 4) | x}: one above the highest solid block
@@ -131,16 +137,6 @@ public final class FloatingLand {
 		Columns columns = new Columns(this.looks, top, bottom, any);
 		KNOWN.put(token, columns);
 		return columns;
-	}
-
-	/** How the land on top of column {@code (x, z)} stands; {@link #UNDECIDED} where the map has no data. */
-	public byte at(int x, int z) {
-		Columns columns = this.columns(x >> 4, z >> 4);
-		if (columns == null) {
-			return UNDECIDED;
-		}
-		int i = ((z & 15) << 4) | (x & 15);
-		return columns.bottom[i] == Short.MAX_VALUE ? GROUNDED : this.decide(x, z);
 	}
 
 	/** Follows the piece of land column {@code (x, z)} is part of, and says how all of it stands. */
@@ -328,7 +324,7 @@ public final class FloatingLand {
 							int sample = row * TileSpots.COLUMNS + column;
 							int before = cast.under[sample];
 							if (before == 0 || (short) before > bottom) {
-								cast.under[sample] = OVER | bottom & 0xFFFF;
+								cast.under[sample] = OVER | Math.min(255, columns.top[i] - bottom) << 16 | bottom & 0xFFFF;
 							}
 						}
 					}

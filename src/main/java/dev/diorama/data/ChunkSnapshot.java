@@ -191,6 +191,8 @@ public final class ChunkSnapshot {
 	}
 
 	private volatile @Nullable Lifted lifted;
+	/** The same once the chunk is packed: a lifted chunk holds unpacked blocks and light, which mustn't outlive what reads them. */
+	private volatile java.lang.ref.@Nullable WeakReference<Lifted> liftedPacked;
 
 	/**
 	 * This chunk with the top of some columns taken off: every block from {@code liftFrom}'s height
@@ -209,11 +211,17 @@ public final class ChunkSnapshot {
 				own[columns[i]] = liftFrom[i];
 			}
 		}
-		Lifted last = chunk.lifted;
+		boolean packed = chunk.body == null;
+		java.lang.ref.WeakReference<Lifted> weak = chunk.liftedPacked;
+		Lifted last = packed ? weak == null ? null : weak.get() : chunk.lifted;
 		if (last == null || !java.util.Arrays.equals(last.from, own)) {
 			// Two bakes may both make one; either will do.
 			last = new Lifted(own.clone(), new ChunkSnapshot(chunk, own));
-			chunk.lifted = last;
+			if (packed) {
+				chunk.liftedPacked = new java.lang.ref.WeakReference<>(last);
+			} else {
+				chunk.lifted = last;
+			}
 		}
 		return last.chunk.turned(this.facing);
 	}
@@ -746,6 +754,8 @@ public final class ChunkSnapshot {
 		this.replaced = null;
 		// Views are cheap to make again, and hold tints of their own.
 		java.util.Arrays.fill(this.views, null);
+		// A lifted chunk holds the blocks and light this is about to let go.
+		this.lifted = null;
 		this.pack = pack;
 		this.unpacked = new java.lang.ref.WeakReference<>(new Body(body.blocks(), body.blockLight(), body.skyLight(), tints));
 		// Last: a reader that finds no body finds the pack.
