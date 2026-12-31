@@ -69,6 +69,27 @@ public interface MapCanvas {
 	void rects(MapTexture texture, Sampling sampling, float[] xyz, float[] uvs, int[] colors, int quads);
 
 	/**
+	 * Whether {@link #iconBlits} and {@link #iconRects} can draw: their shader compiled. Where it
+	 * didn't, the radar draws its solid pieces and its pictures apart.
+	 */
+	default boolean drawsIcons() {
+		return false;
+	}
+
+	/**
+	 * {@link #blits} with solid quads among them, all in one draw in their order: a quad whose u is
+	 * -1 at every corner is its colour alone, as {@link #solids} draws it. Only where {@link #drawsIcons}.
+	 */
+	default void iconBlits(Identifier texture, float[] xyz, float[] uvs, int[] colors, int quads) {
+		throw new UnsupportedOperationException();
+	}
+
+	/** {@link #rects} with solid quads among them, like {@link #iconBlits}. */
+	default void iconRects(MapTexture texture, Sampling sampling, float[] xyz, float[] uvs, int[] colors, int quads) {
+		throw new UnsupportedOperationException();
+	}
+
+	/**
 	 * {@link #solids}, for arrays the caller leaves alone until the frame has been drawn: from
 	 * 1.21.6, where the GUI keeps what it is given until the end of the frame, they are kept rather
 	 * than copied. Before, everything draws straight away, so it is {@link #solids}.

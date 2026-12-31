@@ -121,6 +121,31 @@ final class ImmediateCanvas implements MapCanvas {
 		unbind(0);
 	}
 
+	@Override
+	public boolean drawsIcons() {
+		return LegacyShaders.iconsReady();
+	}
+
+	@Override
+	public void iconBlits(ResourceLocation texture, float[] xyz, float[] uvs, int[] colors, int quads) {
+		BufferBuilder mesh = this.mesh(xyz, uvs, colors, quads);
+		//? if >=1.21.5 {
+		RenderSystem.setShaderTexture(0, Minecraft.getInstance().getTextureManager().getTexture(texture).getTexture());
+		//?} else {
+		RenderSystem.setShaderTexture(0, texture);
+		//?}
+		LegacyShaders.drawIcons(mesh.buildOrThrow());
+		unbind(0);
+	}
+
+	@Override
+	public void iconRects(MapTexture texture, Sampling sampling, float[] xyz, float[] uvs, int[] colors, int quads) {
+		BufferBuilder mesh = this.mesh(xyz, uvs, colors, quads);
+		((LegacyTexture) texture).bind(0, sampling);
+		LegacyShaders.drawIcons(mesh.buildOrThrow());
+		unbind(0);
+	}
+
 	// Textured quads whose corners are already in GUI coordinates.
 	private BufferBuilder mesh(float[] xyz, float[] uvs, int[] colors, int quads) {
 		BufferBuilder mesh = this.begin(DefaultVertexFormat.POSITION_TEX_COLOR);
