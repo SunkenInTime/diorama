@@ -61,6 +61,16 @@ public final class UnderMap {
 	/** Goes up when every picture stops being right; a bake started under another is dropped. */
 	private int epoch;
 	private long updates;
+	private int changes;
+
+	/**
+	 * A number that moves whenever the ground behind floating land may look different: blocks
+	 * changed, a chunk arrived, or every picture was dropped. For what keeps its own copy of where
+	 * the land floats.
+	 */
+	public int changes() {
+		return this.changes;
+	}
 
 	private static final class Entry {
 		final TileKey sky;
@@ -219,6 +229,7 @@ public final class UnderMap {
 
 	/** Blocks changed under map area (u0, v0) to (u1, v1) of the sky view: the pictures there are made again. */
 	void dirty(double u0, double v0, double u1, double v1, long now) {
+		this.changes++;
 		if (this.entries.isEmpty()) {
 			return;
 		}
@@ -250,6 +261,7 @@ public final class UnderMap {
 	 * be looked at again. So can a tile whose bake is running, which may have found the chunk missing.
 	 */
 	void chunkArrived(long now) {
+		this.changes++;
 		for (Entry entry : this.entries.values()) {
 			if (entry.undecided || entry.baking) {
 				if (!entry.dirtyAll && !entry.recast && entry.dirty.isEmpty()) {
@@ -263,6 +275,7 @@ public final class UnderMap {
 
 	/** Every picture is wrong: the colours, the camera or the folder they're saved in changed. */
 	void clear() {
+		this.changes++;
 		this.epoch++;
 		for (Entry entry : this.entries.values()) {
 			entry.tile.close();
