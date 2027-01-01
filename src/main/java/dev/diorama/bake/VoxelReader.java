@@ -665,6 +665,21 @@ public final class VoxelReader {
 		return c != null ? c : chunk.colSolidTop(this.kinds, this.shapes, this.unpacked);
 	}
 
+	/**
+	 * One above the highest solid block of each column of a chunk, indexed {@code (z << 4) | x},
+	 * {@link Short#MIN_VALUE} where a column has none; null when the chunk is missing. Don't write to it.
+	 */
+	short @Nullable [] columnTops(int chunkX, int chunkZ) {
+		Decoded chunk = this.chunk(chunkX, chunkZ);
+		return chunk == null ? null : this.colSolidTop(chunk);
+	}
+
+	/** The token of a chunk's blocks ({@link ChunkSnapshot#blocksToken}), or null when the chunk is missing. */
+	@Nullable Object blocksTokenOf(int chunkX, int chunkZ) {
+		Decoded chunk = this.chunk(chunkX, chunkZ);
+		return chunk == null ? null : chunk.snapshot.blocksToken();
+	}
+
 	static final class Decoded {
 		final ChunkSnapshot snapshot;
 		final int minSectionY;

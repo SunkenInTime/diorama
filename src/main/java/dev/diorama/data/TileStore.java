@@ -719,7 +719,8 @@ public final class TileStore {
 			}
 			synchronized (this) {
 				for (TileKey key : this.unwritten.keySet()) {
-					if (key.lod() < TileKey.MAX_LOD) {
+					// Only the sky view has overviews: another layer's parent would be written over one of its own tiles.
+					if (key.lod() < TileKey.MAX_LOD && key.layer() == TileKey.SURFACE) {
 						this.staleOverviews.add(key.parent());
 					}
 				}
@@ -784,7 +785,8 @@ public final class TileStore {
 		}
 		synchronized (this) {
 			for (TileKey key : this.unwritten.keySet()) {
-				if (key.lod() == lod) {
+				// As the folder is listed: the sky view's own tiles only.
+				if (key.lod() == lod && key.layer() == TileKey.SURFACE) {
 					keys.add(key);
 				}
 			}
@@ -825,7 +827,7 @@ public final class TileStore {
 		long now = System.currentTimeMillis();
 		synchronized (this) {
 			for (TileKey key : this.unwritten.keySet()) {
-				if (key.lod() == lod) {
+				if (key.lod() == lod && key.layer() == TileKey.SURFACE) {
 					times.put(key, now);
 				}
 			}
@@ -950,6 +952,10 @@ public final class TileStore {
 
 	/** A saved cave slice's tiles are in a folder named by its cut height, as Xaero's World Map keeps a folder per cave layer. */
 	private Path file(TileKey key) {
+		if (key.layer() == TileKey.UNDER) {
+			// The ground behind floating land, beside the sky view tiles it goes with.
+			return this.folder.resolve("under").resolve(key.tileU() + "_" + key.tileV() + ".omt");
+		}
 		if (key.isCave()) {
 			return this.folder.resolve(Integer.toString(key.layer())).resolve(key.tileU() + "_" + key.tileV() + ".omt");
 		}

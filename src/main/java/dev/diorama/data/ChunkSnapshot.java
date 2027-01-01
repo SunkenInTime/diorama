@@ -159,6 +159,176 @@ public final class ChunkSnapshot {
 		}
 	}
 
+	/** A section's blocks held one by one, for a chunk with land lifted off; see {@link #lifted}. */
+	private record Listed(BlockState[] states) implements Blocks {
+		@Override
+		public BlockState get(int x, int y, int z) {
+			return this.states[(y << 8) | (z << 4) | x];
+		}
+
+		@Override
+		public boolean maybeHas(java.util.function.Predicate<BlockState> predicate) {
+			BlockState last = null;
+			for (BlockState state : this.states) {
+				if (state != last) {
+					if (predicate.test(state)) {
+						return true;
+					}
+					last = state;
+				}
+			}
+			return false;
+		}
+
+		@Override
+		public @Nullable Packed packed() {
+			return null;
+		}
+	}
+
+	/** The chunk as last lifted, and from where; see {@link #lifted}. */
+	private record Lifted(short[] from, ChunkSnapshot chunk) {
+	}
+
+	private volatile @Nullable Lifted lifted;
+	/** The same once the chunk is packed: a lifted chunk holds unpacked blocks and light, which mustn't outlive what reads them. */
+	private volatile java.lang.ref.@Nullable WeakReference<Lifted> liftedPacked;
+
+	/**
+	 * This chunk with the top of some columns taken off: every block from {@code liftFrom}'s height
+	 * up, per column of this view indexed {@code (z << 4) | x}, {@link Short#MAX_VALUE} for a column
+	 * left as it is. What the sky view would show if the floating land
+	 * ({@code dev.diorama.bake.FloatingLand}) weren't there. Light and biomes are the chunk's own.
+	 * The last one made is kept, as every tile under the same land asks for the same. Any thread.
+	 */
+	public ChunkSnapshot lifted(short[] liftFrom) {
+		ChunkSnapshot chunk = this.chunk();
+		short[] own = liftFrom;
+		int[] columns = this.columns();
+		if (columns != null) {
+			own = new short[256];
+			for (int i = 0; i < 256; i++) {
+				own[columns[i]] = liftFrom[i];
+			}
+		}
+		boolean packed = chunk.body == null;
+		java.lang.ref.WeakReference<Lifted> weak = chunk.liftedPacked;
+		Lifted last = packed ? weak == null ? null : weak.get() : chunk.lifted;
+		if (last == null || !java.util.Arrays.equals(last.from, own)) {
+			// Two bakes may both make one; either will do.
+			last = new Lifted(own.clone(), new ChunkSnapshot(chunk, own));
+			chunk.liftedPacked = new java.lang.ref.WeakReference<>(last);
+			if (!packed) {
+				chunk.lifted = last;
+				// Packed meanwhile: what pack() let go mustn't be held on to here.
+				if (chunk.body == null) {
+					chunk.lifted = null;
+				}
+			}
+		}
+		return last.chunk.turned(this.facing);
+	}
+
+	private ChunkSnapshot(ChunkSnapshot from, short[] liftFrom) {
+		this.facing = Facing.NORTH;
+		this.base = null;
+		this.views = new ChunkSnapshot[4];
+		this.chunkX = from.chunkX;
+		this.chunkZ = from.chunkZ;
+		this.minSectionY = from.minSectionY;
+		this.hasSkyLight = from.hasSkyLight;
+		this.biomes = from.biomes;
+		this.biomeZoomSeed = from.biomeZoomSeed;
+		this.blendRadius = from.blendRadius;
+		this.fallbackBiome = from.fallbackBiome;
+		this.maxY = from.maxY;
+		this.floorY = from.floorY;
+		// A mod's own colours go by place, which the ground keeps.
+		this.ownTints = from.ownTints;
+		Body body = from.body();
+		Blocks[] blocks = body.blocks().clone();
+		this.uniform = from.uniform.clone();
+		this.mixed = from.mixed.clone();
+		int lowest = Short.MAX_VALUE;
+		for (short y : liftFrom) {
+			lowest = Math.min(lowest, y);
+		}
+		BlockState air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+		for (int i = Math.max(0, (lowest >> 4) - this.minSectionY); i < this.mixed.length; i++) {
+			if (!this.mixed[i] && this.uniform[i] == null) {
+				continue;
+			}
+			int y0 = (this.minSectionY + i) << 4;
+			BlockState[] states = new BlockState[4096];
+			if (this.uniform[i] != null) {
+				java.util.Arrays.fill(states, this.uniform[i]);
+			} else {
+				Blocks section = blocks[i];
+				for (int y = 0; y < 16; y++) {
+					for (int z = 0; z < 16; z++) {
+						for (int x = 0; x < 16; x++) {
+							states[(y << 8) | (z << 4) | x] = section.get(x, y, z);
+						}
+					}
+				}
+			}
+			for (int column = 0; column < 256; column++) {
+				for (int y = Math.max(liftFrom[column] - y0, 0); y < 16; y++) {
+					states[(y << 8) | column] = air;
+				}
+			}
+			boolean same = true;
+			for (int k = 1; k < 4096 && same; k++) {
+				same = states[k] == states[0];
+			}
+			if (same) {
+				this.mixed[i] = false;
+				blocks[i] = null;
+				this.uniform[i] = states[0].isAir() ? null : states[0];
+			} else {
+				this.mixed[i] = true;
+				this.uniform[i] = null;
+				blocks[i] = new Listed(states);
+			}
+		}
+		this.body = new Body(blocks, body.blockLight(), body.skyLight(), null);
+		int minY = this.minSectionY << 4;
+		for (int column = 0; column < 256; column++) {
+			int top = from.surface[column];
+			if (liftFrom[column] <= top) {
+				top = minY - 1;
+				for (int y = Math.min(liftFrom[column], minY + (this.mixed.length << 4)) - 1; y >= minY; y--) {
+					int i = (y >> 4) - this.minSectionY;
+					BlockState state = this.uniform[i] != null ? this.uniform[i] : this.mixed[i] ? blocks[i].get(column & 15, y & 15, column >> 4) : air;
+					if (!state.isAir()) {
+						top = y;
+						break;
+					}
+				}
+			}
+			this.surface[column] = top;
+		}
+		SectionCopycats[] copycats = from.copycats == null ? null : from.copycats.clone();
+		for (int i = 0; copycats != null && i < copycats.length; i++) {
+			SectionCopycats section = copycats[i];
+			if (section == null) {
+				continue;
+			}
+			int y0 = (this.minSectionY + i) << 4;
+			int kept = 0;
+			int[] at = new int[section.at().length];
+			BlockState[] material = new BlockState[at.length];
+			for (int k = 0; k < at.length; k++) {
+				if (y0 + (section.at()[k] >> 8) < liftFrom[section.at()[k] & 0xFF]) {
+					at[kept] = section.at()[k];
+					material[kept++] = section.material()[k];
+				}
+			}
+			copycats[i] = kept == 0 ? null : new SectionCopycats(java.util.Arrays.copyOf(at, kept), java.util.Arrays.copyOf(material, kept));
+		}
+		this.copycats = copycats;
+	}
+
 	/** The world's column in this chunk for a column of this view. */
 	private int localX(int x, int z) {
 		return this.facing.worldBlockX(x, z) & 15;
@@ -589,10 +759,14 @@ public final class ChunkSnapshot {
 		this.replaced = null;
 		// Views are cheap to make again, and hold tints of their own.
 		java.util.Arrays.fill(this.views, null);
+		// A lifted chunk holds the blocks and light this is about to let go.
+		this.lifted = null;
 		this.pack = pack;
 		this.unpacked = new java.lang.ref.WeakReference<>(new Body(body.blocks(), body.blockLight(), body.skyLight(), tints));
 		// Last: a reader that finds no body finds the pack.
 		this.body = null;
+		// Again, for a bake that lifted the chunk while this ran.
+		this.lifted = null;
 		// Only tints that are in the pack go. With none in it, a bake may be setting its own right
 		// now, and those have to stay. With some in it, a bake that set its own meanwhile blended
 		// the same biomes, and loses nothing to the ones in the pack.
