@@ -1,0 +1,171 @@
+namespace diorama
+
+// What the client can see besides blocks: which world this is, the time, and everything alive nearby. The
+// host sends it once a tick as text (`client.scene`); this reads it.
+
+pub struct Living {
+    pub id: i64
+    pub kind_of: str
+    /// 0 hostile, 1 neutral, 2 passive, 3 player, 4 item, 5 other.
+    pub kind: u8
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub last_x: f64
+    pub last_y: f64
+    pub last_z: f64
+    pub yaw: f32
+    pub health: f32
+    pub name: str
+    pub me: bool
+    pub hidden: bool
+}
+
+pub struct Here {
+    /// The folders the world's and the dimension's maps are kept in, as the Java mod names them.
+    pub world: str
+    pub dim: str
+    pub dim_folder: str
+    pub time: i64
+    pub biome: str
+    pub mode: str
+    pub permission: i64
+    pub seed: Option<i64>
+    pub roof: bool
+    pub scale: f64
+    pub name: str
+    /// Where the player last slept: dimension, x, y, z, or nothing.
+    pub bed: str
+    pub health: f64
+    pub fov: f64
+    pub living: Vec<Living>
+    /// When this arrived, to move things smoothly between ticks.
+    pub at_ns: u64
+    said: u64
+}
+
+pub fn Here.none() -> Here {
+    Here { world: "", dim: "", dim_folder: "", time: 6000i64, biome: "", mode: "", permission: 0i64, seed: .None, roof: false, scale: 1.0f64, name: "", bed: "", health: 20.0f64, fov: 70.0f64, living: [], at_ns: 0u64, said: 0u64 }
+}
+
+/// The fields of one line, split at tabs.
+struct Fields { text: str, at: u64 }
+
+fn Fields.next(mut f: Fields) -> str {
+    let from: u64 = f.at
+    while f.at < f.text.len() && f.text.byte(f.at) != 9u8 {
+        f.at += 1u64
+    }
+    let out: str = f.text[from..f.at].clone()
+    f.at += 1u64
+    out
+}
+
+pub fn number_of(s: str) -> f64 {
+    let v: f64 = 0.0f64
+    let part: f64 = 0.0f64
+    let minus: bool = false
+    for i in 0u64..s.len() {
+        let c: u8 = s.byte(i)
+        if c == 45u8 {
+            minus = true
+        } else if c == 46u8 {
+            part = 1.0f64
+        } else if c == 69u8 || c == 101u8 {
+            break
+        } else if c >= 48u8 && c <= 57u8 {
+            if part > 0.0f64 {
+                part = part * 0.1f64
+                v += (c - 48u8).to_f64() * part
+            } else {
+                v = v * 10.0f64 + (c - 48u8).to_f64()
+            }
+        }
+    }
+    if minus { -v } else { v }
+}
+
+pub fn whole_of(s: str) -> Option<i64> { (try std.num.parse_i64(s)).ok() }
+
+/// Reads what the host last said, if it's new. Whether it was.
+pub fn Here.read(mut h: Here, now: u64) -> bool needs { marrow.Core } {
+    let said: u64 = std.hash.xxh64(marrow.Core.cfg_get_str("client.tick", ""), 1u64)
+    if said == h.said {
+        return false
+    }
+    let text: str = marrow.Core.cfg_get_str("client.scene", "")
+    h.said = said
+    h.at_ns = now
+    h.living = []
+    if text.len() == 0u64 {
+        h.world = ""
+        return true
+    }
+    let at: u64 = 0u64
+    while at < text.len() {
+        let end: u64 = at
+        while end < text.len() && text.byte(end) != 10u8 {
+            end += 1u64
+        }
+        let f: Fields = Fields { text: text[at..end].clone(), at: 0u64 }
+        at = end + 1u64
+        let what: str = f.next()
+        if what == "w" {
+            h.world = f.next()
+            h.dim = f.next()
+            h.dim_folder = f.next()
+            h.time = whole_of(f.next()) ?? 0i64
+            h.biome = f.next()
+            h.mode = f.next()
+            h.permission = whole_of(f.next()) ?? 0i64
+            h.seed = whole_of(f.next())
+            h.roof = f.next() == "1"
+            h.scale = number_of(f.next())
+            h.name = f.next()
+            h.bed = f.next()
+            h.health = number_of(f.next())
+            let fov: f64 = number_of(f.next())
+            if fov > 1.0f64 {
+                h.fov = fov
+            }
+        } else if what == "e" {
+            let id: i64 = whole_of(f.next()) ?? 0i64
+            let kind_of: str = f.next()
+            let kind: u8 = (whole_of(f.next()) ?? 5i64).to_u8()
+            let n: [f64; 8] = [0.0f64; 8]
+            for i in 0u64..8u64 {
+                n[i] = number_of(f.next())
+            }
+            let name: str = f.next()
+            let flags: i64 = whole_of(f.next()) ?? 0i64
+            h.living.push(Living {
+                id, kind_of, kind, x: n[0u64], y: n[1u64], z: n[2u64], last_x: n[3u64], last_y: n[4u64], last_z: n[5u64], yaw: n[6u64].to_f32(), health: n[7u64].to_f32()
+                name, me: (flags & 1i64) != 0i64, hidden: (flags & 6i64) != 0i64
+            })
+        }
+    }
+    true
+}
+
+/// "old_growth_birch_forest" as people write it.
+pub fn title(id: str) -> str {
+    let from: u64 = 0u64
+    for i in 0u64..id.len() {
+        if id.byte(i) == 58u8 {
+            from = i + 1u64
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let up: bool = true
+    for i in from..id.len() {
+        let c: u8 = id.byte(i)
+        if c == 95u8 {
+            out.push_byte(32u8)
+            up = true
+            continue
+        }
+        out.push_byte(if up && c >= 97u8 && c <= 122u8 { c - 32u8 } else { c })
+        up = false
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

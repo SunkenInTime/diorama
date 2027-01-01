@@ -1,0 +1,178 @@
+namespace diorama
+
+// The map's own buttons, panels and text, in one look: dark glass with a thin light edge.
+
+pub const INK: u32 = 0xF2F4F8FFu32
+pub const FAINT: u32 = 0xAEB6C4FFu32
+pub const GLASS: u32 = 0x12161EE0u32
+pub const GLASS_UP: u32 = 0x2B3344F0u32
+pub const ACCENT: u32 = 0x4C9FFFFFu32
+pub const EDGE: u32 = 0xFFFFFF2Eu32
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> marrow.Rect { marrow.Rect { x, y, w, h } }
+
+pub fn inside(r: marrow.Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+pub fn fill(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } { rounded(r, rgba, 0u8) }
+
+pub fn rounded(r: marrow.Rect, rgba: u32, radius: u8) needs { marrow.UiV2 } {
+    marrow.UiV2.surface(r, marrow.SurfaceStyle { mode: marrow.SURF_SOLID_RECT, rgba0: rgba, rgba1: 0u32, radius_px: radius, border_half_px: 0u8, uv: (0u16, 0u16, 0u16, 0u16), aux: (0u8, 0u8, 0u8, 0u8), flags: 0u8 })
+}
+
+/// The four edges of a rectangle, `w` thick, inside it.
+pub fn outline(r: marrow.Rect, rgba: u32, w: f32) needs { marrow.UiV2 } {
+    fill(rect(r.x, r.y, r.w, w), rgba)
+    fill(rect(r.x, r.y + r.h - w, r.w, w), rgba)
+    fill(rect(r.x, r.y + w, w, r.h - w * 2.0f32), rgba)
+    fill(rect(r.x + r.w - w, r.y + w, w, r.h - w * 2.0f32), rgba)
+}
+
+pub fn panel(r: marrow.Rect) needs { marrow.UiV2 } {
+    rounded(r, GLASS, 4u8)
+    outline(rect(r.x + 1.0f32, r.y, r.w - 2.0f32, r.h), 0xFFFFFF14u32, 1.0f32)
+}
+
+pub fn width_of(s: str, scale: f32) -> f32 needs { marrow.UiV2 } { marrow.UiV2.measure_text(s, 0u8, scale, marrow.GLYPH_FLAG_SHADOW) }
+
+pub fn text(s: str, x: f32, y: f32, scale: f32, rgba: u32) needs { marrow.UiV2 } {
+    marrow.UiV2.glyph_run("", s, x, y, 0u8, scale, rgba, marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_NO_NODE)
+}
+
+pub fn centred(s: str, x: f32, y: f32, scale: f32, rgba: u32) needs { marrow.UiV2 } {
+    text(s, std.f32.round(x - width_of(s, scale) * 0.5f32), y, scale, rgba)
+}
+
+/// As much of `s` as fits in `w`.
+pub fn fitted(s: str, w: f32) -> str needs { marrow.UiV2 } {
+    if width_of(s, 1.0f32) <= w {
+        return s.clone()
+    }
+    let end: u64 = s.len()
+    while end > 0u64 {
+        end -= 1u64
+        while end > 0u64 && (s.byte(end) & 0xC0u8) == 0x80u8 {
+            end -= 1u64
+        }
+        let t: str = "${s[0u64..end]}..."
+        if width_of(t, 1.0f32) <= w {
+            return t
+        }
+    }
+    ""
+}
+
+/// The pointer, and what of it a control has taken this frame.
+pub struct Hand {
+    pub x: f32
+    pub y: f32
+    pub down: bool
+    pub pressed: bool
+    pub released: bool
+    pub right: bool
+    pub wheel: f32
+    /// Something over the map has the pointer.
+    pub taken: bool
+    /// What the pointer rests on says this.
+    pub tip: str
+    /// The control being held: a slider keeps the pointer until it's let go.
+    pub held: str
+    was: u32
+}
+
+pub fn Hand.new() -> Hand { Hand { x: 0.0f32, y: 0.0f32, down: false, pressed: false, released: false, right: false, wheel: 0.0f32, taken: false, tip: "", held: "", was: 0u32 } }
+
+pub fn Hand.read(mut h: Hand) needs { marrow.Input } {
+    let (x, y): (f32, f32) = marrow.Input.mouse_pos()
+    let b: u32 = marrow.Input.mouse_buttons()
+    h.x = x
+    h.y = y
+    h.down = (b & 1u32) != 0u32
+    h.pressed = h.down && (h.was & 1u32) == 0u32
+    h.released = !h.down && (h.was & 1u32) != 0u32
+    h.right = (b & 2u32) != 0u32 && (h.was & 2u32) == 0u32
+    h.was = b
+    h.taken = false
+    h.tip = ""
+    if !h.down && !h.released {
+        h.held = ""
+    }
+}
+
+/// Whether the pointer is on `r` and nothing over it had it first.
+pub fn Hand.on(mut h: Hand, r: marrow.Rect) -> bool {
+    if h.taken || h.held.len() > 0u64 || !inside(r, h.x, h.y) {
+        return false
+    }
+    h.taken = true
+    true
+}
+
+/// A button with a word on it. True when it's clicked.
+pub fn button(mut h: Hand, r: marrow.Rect, label: str, chosen: bool, tip: str) -> bool needs { marrow.UiV2 } {
+    let over: bool = h.on(r)
+    rounded(r, if chosen { 0x2F6FD0F0u32 } else if over { GLASS_UP } else { GLASS }, 3u8)
+    outline(r, if over { 0xFFFFFF60u32 } else { EDGE }, 1.0f32)
+    centred(label, r.x + r.w * 0.5f32, r.y + std.f32.floor((r.h - 8.0f32) * 0.5f32), 1.0f32, if over || chosen { 0xFFFFFFFFu32 } else { INK })
+    if over && tip.len() > 0u64 {
+        h.tip = tip.clone()
+    }
+    over && h.pressed
+}
+
+/// A switch. True when it's flipped.
+pub fn switch_at(mut h: Hand, x: f32, y: f32, on: bool) -> bool needs { marrow.UiV2 } {
+    let r: marrow.Rect = rect(x, y, 26.0f32, 14.0f32)
+    let over: bool = h.on(r)
+    rounded(r, if on { 0x2F7FE6FFu32 } else { 0x3A4252FFu32 }, 7u8)
+    rounded(rect(if on { x + 14.0f32 } else { x + 2.0f32 }, y + 2.0f32, 10.0f32, 10.0f32), if over { 0xFFFFFFFFu32 } else { 0xE6EAF2FFu32 }, 5u8)
+    over && h.pressed
+}
+
+/// A slider from `lo` to `hi`. What it's at now.
+pub fn slider(mut h: Hand, id: str, r: marrow.Rect, v: i32, lo: i32, hi: i32, step: i32) -> i32 needs { marrow.UiV2 } {
+    let over: bool = h.on(r)
+    if over && h.pressed {
+        h.held = id.clone()
+    }
+    let out: i32 = v
+    if h.held == id {
+        h.taken = true
+        let at: f32 = std.f32.clamp((h.x - r.x - 4.0f32) / (r.w - 8.0f32), 0.0f32, 1.0f32)
+        out = lo + std.f32.round(at * (hi - lo).to_f32() / step.to_f32()).to_i32() * step
+    }
+    let share: f32 = (out - lo).to_f32() / (hi - lo).to_f32()
+    let y: f32 = r.y + std.f32.floor(r.h * 0.5f32) - 1.0f32
+    rounded(rect(r.x, y, r.w, 3.0f32), 0x3A4252FFu32, 1u8)
+    rounded(rect(r.x, y, 4.0f32 + (r.w - 8.0f32) * share, 3.0f32), 0x2F7FE6FFu32, 1u8)
+    rounded(rect(r.x + (r.w - 8.0f32) * share, y - 3.0f32, 8.0f32, 9.0f32), if over || h.held == id { 0xFFFFFFFFu32 } else { 0xDDE3EEFFu32 }, 3u8)
+    out
+}
+
+/// Shows what the pointer rests on, beside it, over everything.
+pub fn Hand.show_tip(h: Hand, w: f32, hgt: f32) needs { marrow.UiV2 } {
+    if h.tip.len() == 0u64 {
+        return
+    }
+    let lines: Vec<str> = []
+    let from: u64 = 0u64
+    let widest: f32 = 0.0f32
+    for i in 0u64..h.tip.len() + 1u64 {
+        if i == h.tip.len() || h.tip.byte(i) == 10u8 {
+            let l: str = h.tip[from..i].clone()
+            widest = std.f32.max(widest, width_of(l, 1.0f32))
+            lines.push(move l)
+            from = i + 1u64
+        }
+    }
+    let tall: f32 = lines.len().to_f32() * 10.0f32 + 6.0f32
+    let x: f32 = std.f32.round(std.f32.min(h.x + 10.0f32, w - widest - 12.0f32))
+    let y: f32 = std.f32.round(if h.y + 14.0f32 + tall > hgt { h.y - tall - 6.0f32 } else { h.y + 14.0f32 })
+    marrow.UiV2.push_layer(.Tooltip)
+    let r: marrow.Rect = rect(x, y, widest + 10.0f32, tall)
+    rounded(r, 0x0C0F15F2u32, 3u8)
+    outline(r, 0xFFFFFF30u32, 1.0f32)
+    for i in 0u64..lines.len() {
+        text(lines[i], x + 5.0f32, y + 4.0f32 + i.to_f32() * 10.0f32, 1.0f32, if i == 0u64 { INK } else { FAINT })
+    }
+    marrow.UiV2.pop_layer()
+}

@@ -1,0 +1,20 @@
+// A tile seen from further out: draws one of the four tiles under it, shrunk, into its quarter of the picture.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rgba8, binding = 0) uniform image2DArray pictures;
+layout(std140, binding = 28) uniform View { ivec4 target; }; // its layer, the smaller tile's, which quarter, 1 to start it empty
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy), corner = ivec2(target.z & 1, target.z >> 1) * 256, at = px - corner;
+	if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, ivec2(256)))) {
+		if (target.w != 0) imageStore(pictures, ivec3(px, target.x), vec4(0.0));
+		return;
+	}
+	vec4 sum = vec4(0.0);
+	for (int i = 0; i < 4; i++) {
+		vec4 c = imageLoad(pictures, ivec3(at * 2 + ivec2(i & 1, i >> 1), target.y));
+		sum += vec4(c.xyz * c.w, c.w);
+	}
+	imageStore(pictures, ivec3(px, target.x), sum.w > 0.0 ? vec4(sum.xyz / sum.w, sum.w * 0.25) : vec4(0.0));
+}

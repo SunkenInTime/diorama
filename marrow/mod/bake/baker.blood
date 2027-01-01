@@ -1,0 +1,1576 @@
+namespace diorama.bake
+
+// Ray traces one sky-view map tile through a `Scene`: the native twin of Java's `TileBaker`.
+// Every formula keeps Java's order of operations and its float/double widths, so both draw the
+// same pixels; `bench` checks that against tiles the Java baker drew.
+
+pub const TILE_UNITS: i32 = 128i32
+pub const TILE_PIXELS: i32 = 512i32
+/// Edge of the working area: the tile and a pixel around it, which outlines compare with.
+pub const WORK: i32 = 514i32
+
+const SHADOW_DISTANCE: f64 = 40.0f64
+/// Layers of blocks a sun ray can cross, and one to spare.
+const CONE_LAYERS: i32 = 27i32
+const SKY_REACH: i32 = 12i32
+const SAMPLE_X: [f64; 4] = [0.375f64, 0.875f64, 0.125f64, 0.625f64]
+const SAMPLE_Y: [f64; 4] = [0.125f64, 0.375f64, 0.625f64, 0.875f64]
+/// Per sample, how far the sun is nudged, which softens shadow edges; the last is the sun itself, for water.
+const JITTER_X: [f64; 5] = [0.03f64, -0.02f64, 0.02f64, -0.03f64, 0.0f64]
+const JITTER_Z: [f64; 5] = [-0.02f64, 0.03f64, 0.02f64, -0.03f64, 0.0f64]
+const SUN: u64 = 4u64
+const AO: [f32; 4] = [0.6f32, 0.74f32, 0.87f32, 1.0f32]
+const MIXED: i32 = 0i32
+const ALL_LIT: i32 = 1i32
+const ALL_SHADOWED: i32 = 2i32
+const SIDE: f32 = 0.82f32
+const FAR: f64 = 1.7976931348623157e308f64
+
+/// The map style's numbers and the tables worked out from them, shared by every bake.
+pub struct Look {
+    pub sin: f64
+    pub cos: f64
+    pub inv_sin: f64
+    pub inv_cos: f64
+    pub tan: f64
+    pub csc: f64
+    pub sun_x: f64
+    pub sun_y: f64
+    pub sun_z: f64
+    pub sun_ey: f64
+    pub sun_ez: [f64; 5]
+    pub saturation: f32
+    pub exposure: f32
+    pub sun_tint: [f32; 3]
+    pub sky_tint: [f32; 3]
+    pub outline: f32
+    pub sky_occlusion: f32
+    pub ambient: f32
+    pub sun_strength: f32
+    pub height_shade: f32
+    pub corner: f32
+    pub reach_x: i32
+    pub reach_z: i32
+    pub linear: Vec<f32>
+    pub srgb: Vec<u32>
+    pub sky_dir: Vec<f64>
+    pub sky_weight: Vec<f64>
+    pub sky_total: f64
+    /// Cells ray `r` crosses, as offsets: `sky_cells[sky_at[r]..sky_at[r + 1]]`, three each.
+    pub sky_at: Vec<u32>
+    pub sky_cells: Vec<i32>
+    /// Share of the sky seen with `a` low, `b` high and `c` upright rays blocked, at `a * 14 + b * 2 + c`.
+    pub sky_share: Vec<f32>
+    /// The blocks that can stand between a face and the sun: per kind of face (level, upright) and layer
+    /// above it, `x0, x1, z0, z1` relative to its block, then the same through the layer's middle.
+    pub cone: Vec<i32>
+}
+
+@inline(always)
+fn fl(x: f64) -> i32 { std.f64.floor(x).to_i32() }
+@inline(always)
+fn cl(x: f64) -> i32 { std.f64.ceil(x).to_i32() }
+@inline(always)
+fn mini(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+@inline(always)
+fn maxi(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+@inline(always)
+fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline(always)
+fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline(always)
+fn mind(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline(always)
+fn maxd(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline(always)
+fn lum(r: f32, g: f32, b: f32) -> f32 { 0.2126f32 * r + 0.7152f32 * g + 0.0722f32 * b }
+
+/// Diorama's default style: camera 50 degrees down, sun 38 degrees up.
+pub fn Look.standard() -> Look {
+    let rad: f64 = 0.017453292519943295f64
+    let (sin, cos): (f64, f64) = (std.f64.sin(50.0f64 * rad), std.f64.cos(50.0f64 * rad))
+    let (up, flat): (f64, f64) = (std.f64.sin(38.0f64 * rad), std.f64.cos(38.0f64 * rad))
+    let low: f64 = std.f64.cos(25.0f64 * rad)
+    let linear: Vec<f32> = []
+    for i in 0u64..256u64 {
+        let v: f64 = i.to_f64() / 255.0f64
+        linear.push((if v <= 0.04045f64 { v / 12.92f64 } else { std.f64.pow((v + 0.055f64) / 1.055f64, 2.4f64) }).to_f32())
+    }
+    let srgb: Vec<u32> = []
+    for i in 0u64..4096u64 {
+        let v: f64 = i.to_f64() / 4095.0f64
+        let s: f64 = if v <= 0.0031308f64 { v * 12.92f64 } else { 1.055f64 * std.f64.pow(v, 1.0f64 / 2.4f64) - 0.055f64 }
+        srgb.push(std.f64.floor(maxd(0.0f64, mind(1.0f64, s)) * 255.0f64 + 0.5f64).to_u32())
+    }
+    let dir: Vec<f64> = []
+    let weight: Vec<f64> = []
+    let total: f64 = 0.0f64
+    for r in 0u64..2u64 {
+        let e: f64 = (if r == 0u64 { 25.0f64 } else { 55.0f64 }) * rad
+        for i in 0u64..6u64 {
+            let a: f64 = (i.to_f64() + r.to_f64() * 0.5f64) * 2.0f64 * std.f64.PI / 6.0f64
+            dir.push(std.f64.cos(e) * std.f64.cos(a))
+            dir.push(std.f64.sin(e))
+            dir.push(std.f64.cos(e) * std.f64.sin(a))
+            weight.push(std.f64.sin(e))
+            total += std.f64.sin(e)
+        }
+    }
+    weight.push(1.5f64)
+    total += 1.5f64
+    let at: Vec<u32> = [0u32]
+    let cells: Vec<i32> = []
+    for i in 0u64..12u64 {
+        sky_cells_of(dir[i * 3u64], dir[i * 3u64 + 1u64], dir[i * 3u64 + 2u64], mut cells)
+        at.push(cells.len().to_u32())
+    }
+    let share: Vec<f32> = []
+    for a in 0u64..7u64 {
+        for b in 0u64..7u64 {
+            for c in 0u64..2u64 {
+                let open: f64 = 0.0f64
+                for i in a..6u64 {
+                    open += weight[0u64]
+                }
+                for i in b..6u64 {
+                    open += weight[6u64]
+                }
+                if c == 0u64 {
+                    open += weight[12u64]
+                }
+                share.push((open / total).to_f32())
+            }
+        }
+    }
+    Look {
+        sin, cos
+        inv_sin: 1.0f64 / sin, inv_cos: 1.0f64 / cos, tan: sin / cos, csc: 1.0f64 / sin
+        sun_x: flat * -0.878f64, sun_y: up, sun_z: flat * 0.479f64, sun_ey: 1.0f64 / up
+        sun_ez: [1.0f64 / (flat * 0.479f64 - 0.02f64), 1.0f64 / (flat * 0.479f64 + 0.03f64), 1.0f64 / (flat * 0.479f64 + 0.02f64), 1.0f64 / (flat * 0.479f64 - 0.03f64), 1.0f64 / (flat * 0.479f64)]
+        saturation: 1.35f32, exposure: 1.16f32
+        sun_tint: [1.14f32, 1.0f32, 0.8f32], sky_tint: [0.74f32, 0.86f32, 1.18f32]
+        outline: 0.38f32, sky_occlusion: 0.85f32, ambient: 0.34f32, sun_strength: 0.62f32
+        height_shade: 0.22f32, corner: 1.5f32
+        reach_x: cl(SHADOW_DISTANCE * low * 0.878f64) + 1i32
+        reach_z: cl(SHADOW_DISTANCE * low * 0.479f64) + 1i32
+        linear: move linear, srgb: move srgb
+        sky_dir: move dir, sky_weight: move weight, sky_total: total
+        sky_at: move at, sky_cells: move cells, sky_share: move share
+        cone: cone_of(flat * -0.878f64, up, flat * 0.479f64)
+    }
+}
+
+fn cone_of(dx: f64, dy: f64, dz: f64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for upright in 0i32..2i32 {
+        let y0: f64 = if upright == 0i32 { 1e-4f64 } else { 0.0f64 }
+        let y1: f64 = if upright == 0i32 { 1e-4f64 } else { 1.0f64 }
+        let z0: f64 = if upright == 0i32 { 0.0f64 } else { 1.0f64 + 1e-4f64 }
+        let z1: f64 = 1.0f64 + 1e-4f64 * upright.to_f64()
+        for j in 0i32..CONE_LAYERS {
+            let t0: f64 = maxd(0.0f64, (j.to_f64() - y1) / dy)
+            let t1: f64 = mind(SHADOW_DISTANCE + 1.5f64, ((j + 1i32).to_f64() - y0) / dy)
+            let mid: f64 = (j.to_f64() + 0.5f64 - y0) / dy
+            out.push(fl((dx - 0.03f64) * t1 - 1e-5f64))
+            out.push(fl(1.0f64 + (dx + 0.03f64) * t0 + 1e-5f64))
+            out.push(fl(z0 + (dz - 0.03f64) * t0 - 1e-5f64))
+            out.push(fl(z1 + (dz + 0.03f64) * t1 + 1e-5f64))
+            out.push(fl((dx - 0.03f64) * mid - 1e-5f64))
+            out.push(fl(1.0f64 + (dx + 0.03f64) * mid + 1e-5f64))
+            out.push(fl(z0 + (dz - 0.03f64) * mid - 1e-5f64))
+            out.push(fl(z1 + (dz + 0.03f64) * mid + 1e-5f64))
+        }
+    }
+    out
+}
+
+fn sky_cells_of(dx: f64, dy: f64, dz: f64, mut out: Vec<i32>) {
+    let ox: f64 = 1024.0f64 + dx * 1e-3f64
+    let oy: f64 = 1024.0f64 + dy * 1e-3f64
+    let oz: f64 = 1024.0f64 + dz * 1e-3f64
+    let (cx, cy, cz): (i32, i32, i32) = (fl(ox), fl(oy), fl(oz))
+    let ex: f64 = if dx == 0.0f64 { FAR } else { std.f64.abs(1.0f64 / dx) }
+    let ey: f64 = std.f64.abs(1.0f64 / dy)
+    let ez: f64 = if dz == 0.0f64 { FAR } else { std.f64.abs(1.0f64 / dz) }
+    let tx: f64 = if dx == 0.0f64 { FAR } else { (if dx > 0.0f64 { (cx + 1i32).to_f64() - ox } else { ox - cx.to_f64() }) * ex }
+    let ty: f64 = ((cy + 1i32).to_f64() - oy) * ey
+    let tz: f64 = if dz == 0.0f64 { FAR } else { (if dz > 0.0f64 { (cz + 1i32).to_f64() - oz } else { oz - cz.to_f64() }) * ez }
+    out.push(cx - 1024i32)
+    out.push(cy - 1024i32)
+    out.push(cz - 1024i32)
+    for s in 0i32..(SKY_REACH * 3i32) {
+        if mind(tx, mind(ty, tz)) > SKY_REACH.to_f64() {
+            break
+        }
+        if tx < ty && tx < tz {
+            cx += if dx > 0.0f64 { 1i32 } else { -1i32 }
+            tx += ex
+        } else if ty < tz {
+            cy += 1i32
+            ty += ey
+        } else {
+            cz += if dz > 0.0f64 { 1i32 } else { -1i32 }
+            tz += ez
+        }
+        out.push(cx - 1024i32)
+        out.push(cy - 1024i32)
+        out.push(cz - 1024i32)
+    }
+}
+
+/// The colour, corner shade, sky and shadow of the block face hit last; a ray's neighbours mostly hit it too.
+@derive(Copy)
+struct Face {
+    x: i32
+    y: i32
+    z: i32
+    id: i32
+    top: bool
+    r: f32
+    g: f32
+    b: f32
+    ao: [f32; 4]
+    sky: [f32; 4]
+    shadow: i32
+    lo: i32
+    hi: i32
+    flat: bool
+    fr: f32
+    fg: f32
+    fb: f32
+    /// A whole block, all in the sun or all in shadow: a pixel wholly on it is lit once, at its middle.
+    even: bool
+}
+
+/// The same for the top of the water block looked through last.
+@derive(Copy)
+struct Pool {
+    x: i32
+    y: i32
+    z: i32
+    id: i32
+    r: f32
+    g: f32
+    b: f32
+    sky: [f32; 4]
+    shadow: i32
+    lo: i32
+    hi: i32
+}
+
+/// The rows of blocks that can stand between a face and the sun, nearest first: 64 blocks each, a bit
+/// each, from 40 west of the face. More than fit, and rays walk instead.
+struct Casters {
+    n: u64
+    y: [i32; 24]
+    z: [i32; 24]
+    row: [u64; 24]
+}
+
+fn no_casters() -> Casters { Casters { n: 0u64, y: [0i32; 24], z: [0i32; 24], row: [0u64; 24] } }
+
+/// Where a ray has got to, and what it picked up on the way.
+@derive(Copy)
+struct Ray {
+    y0: f64
+    z0: f64
+    by: i32
+    bz: i32
+    ty: f64
+    tz: f64
+    t: f64
+    top: bool
+    over_r: f32
+    over_g: f32
+    over_b: f32
+    through: f32
+    water: i32
+    water_t: f64
+    water_y: i32
+    water_z: i32
+}
+
+/// One thread's working state for one tile.
+pub struct Work {
+    pub min_u: f64
+    pub min_v: f64
+    pub start_y: i32
+    pub ray_top: i32
+    pub depth_origin: f64
+    pub miss_reach: i32
+    face: Face
+    pool: Pool
+    /// What can shade `face`, and `pool`.
+    face_casters: Casters
+    pool_casters: Casters
+    casters: Casters
+    eval_lo: i32
+    eval_hi: i32
+    // The solid blocks around the tile, a bit each: `rows[((y - vy) * vd + z - vz) * vw + (x - vx) / 64]`.
+    rows: Vec<u64>
+    vx: i32
+    vy: i32
+    vz: i32
+    vw: i32
+    vh: i32
+    vd: i32
+    /// Per block column under the tile, then z: rays at or above this height meet only air there.
+    open: Vec<f64>
+    /// For the column being drawn, the lowest map row whose rays run into column z or one south of it.
+    seen: Vec<f64>
+    /// Per row of `rows` word: where its corners' sky rays are in `sky_rays`, 0 for not worked out.
+    sky_slot: Vec<u32>
+    /// Per worked out word, one word a sky ray: which of its 64 corners' rays are blocked.
+    sky_rays: Vec<u64>
+    al_r: f32
+    al_g: f32
+    al_b: f32
+    // The four pixels side by side that share a ray: their colours for this sample, then their sums.
+    out_r: [f32; 4]
+    out_g: [f32; 4]
+    out_b: [f32; 4]
+    out_depth: f32
+    out_water: f32
+    shape_t: f64
+    shape_top: bool
+    lr: [f32; 4]
+    lg: [f32; 4]
+    lb: [f32; 4]
+    ld: [f32; 4]
+    lw: [f32; 4]
+    lk: [i32; 4]
+}
+
+const NOWHERE: i32 = -2147483648i32
+
+/// Working state for the tile at `(tu, tv)`.
+@overflow(wrap)
+pub fn Work.new(sc: Scene, lo: Look, tu: i32, tv: i32) -> Work {
+    let w: Work = Work {
+        min_u: 0.0f64, min_v: 0.0f64, start_y: 0i32, ray_top: 0i32, depth_origin: 0.0f64, miss_reach: 0i32
+        face: Face { x: NOWHERE, y: 0i32, z: 0i32, id: 0i32, top: false, r: 0.0f32, g: 0.0f32, b: 0.0f32, ao: [0.0f32; 4], sky: [0.0f32; 4], shadow: 0i32, lo: 0i32, hi: 0i32, flat: false, fr: 0.0f32, fg: 0.0f32, fb: 0.0f32, even: false }
+        pool: Pool { x: NOWHERE, y: 0i32, z: 0i32, id: 0i32, r: 0.0f32, g: 0.0f32, b: 0.0f32, sky: [0.0f32; 4], shadow: 0i32, lo: 0i32, hi: 0i32 }
+        face_casters: no_casters(), pool_casters: no_casters(), casters: no_casters()
+        eval_lo: 0i32, eval_hi: 0i32
+        rows: [], vx: 0i32, vy: 0i32, vz: 0i32, vw: 0i32, vh: 0i32, vd: 0i32, open: [], seen: [], sky_slot: [], sky_rays: []
+        al_r: 0.0f32, al_g: 0.0f32, al_b: 0.0f32, out_r: [0.0f32; 4], out_g: [0.0f32; 4], out_b: [0.0f32; 4], out_depth: 0.0f32, out_water: 0.0f32
+        shape_t: 0.0f64, shape_top: false
+        lr: [0.0f32; 4], lg: [0.0f32; 4], lb: [0.0f32; 4], ld: [0.0f32; 4], lw: [0.0f32; 4], lk: [0i32; 4]
+    }
+    w.aim(sc, lo, tu, tv)
+    w
+}
+
+/// Points the state at another tile, keeping its buffers.
+@overflow(wrap)
+pub fn Work.aim(mut w: Work, sc: Scene, lo: Look, tu: i32, tv: i32) {
+    w.min_u = (tu * TILE_UNITS).to_f64()
+    w.min_v = (tv * TILE_UNITS).to_f64()
+    w.start_y = local_top(sc, lo, w.min_u, w.min_v, 0i32)
+    w.ray_top = local_top(sc, lo, w.min_u, w.min_v, SKY_REACH)
+    let z: f64 = (w.min_v + w.start_y.to_f64() * lo.cos) / lo.sin
+    w.depth_origin = -(lo.sin * w.start_y.to_f64() + lo.cos * z)
+    w.miss_reach = cl((sc.max_y - sc.min_y).to_f64() * lo.cos / lo.sin / 16.0f64) + 1i32
+    w.face.x = NOWHERE
+    w.pool.x = NOWHERE
+    w.gather(sc, lo)
+}
+
+/// Lays the solid blocks and open heights around the tile out flat, reaching as far as shadow and sky rays do.
+@overflow(wrap)
+fn Work.gather(mut w: Work, sc: Scene, lo: Look) {
+    let u: i32 = fl(w.min_u)
+    // The tile starts past the first word, so a run of 64 corners can look west of itself.
+    w.vx = (u - 80i32) >> 4 << 4
+    w.vw = 5i32
+    w.vy = sc.min_y
+    w.vh = maxi(1i32, w.ray_top - sc.min_y)
+    w.vz = (fl((w.min_v - 1.0f64 + sc.min_y.to_f64() * lo.cos) / lo.sin) - 14i32) >> 4 << 4
+    let end: i32 = cl((w.min_v + 129.0f64 + w.start_y.to_f64() * lo.cos) / lo.sin) + 36i32
+    w.vd = ((end - w.vz) >> 4) * 16i32 + 16i32
+    let n: u64 = (w.vh * w.vd * w.vw).to_u64()
+    refill<u64>(mut w.rows, n, 0u64)
+    refill<u32>(mut w.sky_slot, n, 0u32)
+    w.sky_rays.clear()
+    for i in 0u64..13u64 {
+        w.sky_rays.push(0u64)
+    }
+    let cx: i32 = w.vx >> 4
+    while cx < (w.vx >> 4) + w.vw * 4i32 {
+        let shift: u64 = ((cx * 16i32 - w.vx) & 63).to_u64()
+        let word: i32 = (cx * 16i32 - w.vx) >> 6
+        let cz: i32 = w.vz >> 4
+        while cz < (w.vz + w.vd) >> 4 {
+            let c: i32 = sc.chunk(cx, cz)
+            if c >= 0i32 && sc.solid_top[c.to_u64()] > sc.min_y {
+                let s: i32 = 0i32
+                while s < sc.secs {
+                    let si: u64 = (c * sc.secs + s).to_u64()
+                    let y: i32 = 0i32
+                    while y <= sc.max_ly[si] && s * 16i32 + y < w.vh {
+                        let q: i32 = 0i32
+                        while q < 4i32 {
+                            let m: u64 = sc.masks[(sc.solid_at[si] + (y * 4i32 + q).to_u32()).to_u64()]
+                            if m != 0u64 {
+                                let at: u64 = (((s * 16i32 + y) * w.vd + cz * 16i32 + q * 4i32 - w.vz) * w.vw + word).to_u64()
+                                let step: u64 = w.vw.to_u64()
+                                w.rows[at] = w.rows[at] | ((m & 0xFFFFu64) << shift)
+                                w.rows[at + step] = w.rows[at + step] | (((m >> 16u64) & 0xFFFFu64) << shift)
+                                w.rows[at + step * 2u64] = w.rows[at + step * 2u64] | (((m >> 32u64) & 0xFFFFu64) << shift)
+                                w.rows[at + step * 3u64] = w.rows[at + step * 3u64] | ((m >> 48u64) << shift)
+                            }
+                            q += 1i32
+                        }
+                        y += 1i32
+                    }
+                    s += 1i32
+                }
+            }
+            cz += 1i32
+        }
+        cx += 1i32
+    }
+    refill<f64>(mut w.open, (130i32 * w.vd).to_u64(), 0.0f64)
+    let x: i32 = u - 1i32
+    while x < u + 129i32 {
+        let cz: i32 = w.vz >> 4
+        while cz < (w.vz + w.vd) >> 4 {
+            let c: i32 = sc.chunk(x >> 4, cz)
+            let at: u64 = ((x - u + 1i32) * w.vd + cz * 16i32 - w.vz).to_u64()
+            let missing: f64 = if c < 0i32 { missing_top(w, sc, x, cz) } else { 0.0f64 }
+            for z in 0u64..16u64 {
+                w.open[at + z] = if c < 0i32 { missing } else { sc.open[((c << 8) + (x & 15)).to_u64() + z * 16u64].to_f64() }
+            }
+            cz += 1i32
+        }
+        x += 1i32
+    }
+}
+
+fn refill<T: std.Copy>(mut v: Vec<T>, n: u64, x: T) {
+    if v.len() > n {
+        v.truncate(n)
+    }
+    for i in 0u64..v.len() {
+        v[i] = x.clone()
+    }
+    while v.len() < n {
+        v.push(x.clone())
+    }
+}
+
+/// 64 blocks of a row from `x` east, a bit each, set where solid.
+@inline(always) @overflow(wrap)
+fn Work.run(w: Work, x: i32, y: i32, z: i32) -> u64 {
+    let b: i32 = x - w.vx
+    let yy: i32 = y - w.vy
+    let zz: i32 = z - w.vz
+    if yy.to_u32() >= w.vh.to_u32() || zz.to_u32() >= w.vd.to_u32() || b < 0i32 || b >= (w.vw - 1i32) * 64i32 {
+        return 0u64
+    }
+    let at: u64 = ((yy * w.vd + zz) * w.vw + (b >> 6)).to_u64()
+    let s: u64 = (b & 63).to_u64()
+    if s == 0u64 {
+        return w.rows[at]
+    }
+    (w.rows[at] >> s) | (w.rows[at + 1u64] << (64u64 - s))
+}
+
+/// Where rays start for the tile at `(min_u, min_v)`, and above what nothing can shade it.
+pub fn tops(sc: Scene, lo: Look, min_u: f64, min_v: f64) -> (i32, i32) {
+    (local_top(sc, lo, min_u, min_v, 0i32), local_top(sc, lo, min_u, min_v, SKY_REACH))
+}
+
+/// One above the tallest block a ray of the tile, or a shadow ray reaching `north` further, can touch.
+@overflow(wrap)
+fn local_top(sc: Scene, lo: Look, min_u: f64, min_v: f64, north: i32) -> i32 {
+    let ceiling: i32 = mini(sc.max_y, sc.top_y)
+    let x0: i32 = (fl(min_u) - 1i32) >> 4
+    let x1: i32 = (cl(min_u + 128.0f64) + lo.reach_x + 1i32) >> 4
+    let z0: i32 = (fl((min_v + sc.min_y.to_f64() * lo.cos) / lo.sin) - 1i32 - north) >> 4
+    let z1: i32 = (cl((min_v + 128.0f64 + ceiling.to_f64() * lo.cos) / lo.sin) + lo.reach_z + 1i32) >> 4
+    let top: i32 = LOWEST
+    let cx: i32 = x0 - 2i32
+    while cx <= x1 {
+        let cz: i32 = z0
+        while cz <= z1 + 1i32 {
+            let c: i32 = sc.chunk(cx, cz)
+            if c >= 0i32 {
+                top = maxi(top, sc.chunk_top[c.to_u64()])
+            }
+            cz += 1i32
+        }
+        cx += 1i32
+    }
+    if top == LOWEST { ceiling } else { mini(ceiling, top) }
+}
+
+/// How tall column `x` of chunk row `cz`, which the map has no data for, is taken to be: as the land a
+/// ray meets next, the south edge of the first known chunk north of it. Rays below that show nothing.
+@overflow(wrap)
+fn missing_top(w: Work, sc: Scene, x: i32, cz: i32) -> f64 {
+    let step: i32 = 1i32
+    while step <= w.miss_reach {
+        let c: i32 = sc.chunk(x >> 4, cz - step)
+        if c >= 0i32 {
+            return (if sc.chunk_top[c.to_u64()] == LOWEST { sc.min_y } else { sc.surface[((c << 8) + 240i32 + (x & 15)).to_u64()] + 1i32 }).to_f64()
+        }
+        step += 1i32
+    }
+    1.0e9f64
+}
+
+/// Traces work columns `bx0..bx1` (blocks across, the first a pixel west of the tile) into column-major
+/// `px` (packed ABGR), `depth` and `water`, `WORK` values to a pixel column. `px[0]` is the first
+/// pixel of column `bx0`.
+@overflow(wrap)
+pub fn Work.trace_columns(mut w: Work, sc: Scene, lk: Looks, lo: Look, bx0: i32, bx1: i32, mut px: [u32], mut depth: [f32], mut water: [f32]) {
+    if w.start_y <= sc.min_y {
+        return
+    }
+    let first: i32 = maxi(0i32, bx0 * 4i32 + 1i32)
+    let bx: i32 = bx0
+    while bx < bx1 {
+        let x0: i32 = maxi(0i32, bx * 4i32 + 1i32)
+        let x1: i32 = mini(WORK, bx * 4i32 + 5i32)
+        let lanes: i32 = x1 - x0
+        let world_x: i32 = fl(w.min_u) + bx
+        let column: i32 = (bx + 1i32) * w.vd
+        sweep(mut w, lo, column)
+        let z: i32 = 0i32
+        let y: i32 = 0i32
+        while y < WORK {
+            let v0: f64 = w.min_v + (y - 1i32).to_f64() * 0.25f64
+            while z + 1i32 < w.vd && w.seen[(z + 1i32).to_u64()] < v0 + 0.03125f64 {
+                z += 1i32
+            }
+            let whole: i32 = whole_pixel(mut w, sc, lk, lo, world_x, column, z, v0)
+            if whole == NOTHING {
+                let at: u64 = ((x0 - first) * WORK + y).to_u64()
+                for l in 0u64..lanes.to_u64() {
+                    px[at + l * 514u64] = 0u32
+                    depth[at + l * 514u64] = std.f32.NAN
+                    water[at + l * 514u64] = 0.0f32
+                }
+                y += 1i32
+                continue
+            }
+            if whole == EVEN {
+                let mid: f64 = v0 + 0.125f64
+                let f: Face = w.face
+                let hit_y: f64 = if f.top { (f.y + 1i32).to_f64() } else { ((f.z + 1i32).to_f64() * lo.sin - mid) * lo.inv_cos }
+                let hit_z: f64 = if f.top { (mid + hit_y * lo.cos) * lo.csc } else { (f.z + 1i32).to_f64() }
+                shade(mut w, sc, lk, lo, f.id, world_x, f.y, f.z, (x0 - 1i32 - bx * 4i32).to_f32() * 0.25f32 + 0.125f32, hit_y, hit_z, f.top, false, SUN.to_i32())
+                let far: f32 = (-(lo.sin * hit_y + lo.cos * hit_z) - w.depth_origin).to_f32()
+                let at: u64 = ((x0 - first) * WORK + y).to_u64()
+                for l in 0u64..lanes.to_u64() {
+                    px[at + l * 514u64] = lo.pack(w.out_r[l], w.out_g[l], w.out_b[l], 255u32)
+                    depth[at + l * 514u64] = far
+                    water[at + l * 514u64] = 0.0f32
+                }
+                y += 1i32
+                continue
+            }
+            for l in 0u64..4u64 {
+                w.lr[l] = 0.0f32
+                w.lg[l] = 0.0f32
+                w.lb[l] = 0.0f32
+                w.ld[l] = 0.0f32
+                w.lw[l] = 0.0f32
+                w.lk[l] = 0i32
+            }
+            let s: i32 = 0i32
+            while s < 4i32 {
+                let v: f64 = w.min_v + ((y - 1i32).to_f64() + SAMPLE_Y[s.to_u64()]) * 0.25f64
+                while z + 1i32 < w.vd && w.seen[(z + 1i32).to_u64()] < v {
+                    z += 1i32
+                }
+                trace_lanes(mut w, sc, lk, lo, world_x, column, z, x0 - 1i32, lanes, v, s)
+                s += 1i32
+            }
+            let l: i32 = 0i32
+            while l < lanes {
+                let li: u64 = l.to_u64()
+                let at: u64 = ((x0 + l - first) * WORK + y).to_u64()
+                let known: i32 = w.lk[li]
+                if known > 0i32 {
+                    let k: f32 = known.to_f32()
+                    px[at] = lo.pack(w.lr[li] / k, w.lg[li] / k, w.lb[li] / k, (known * 255i32 / 4i32).to_u32())
+                    depth[at] = w.ld[li] / k
+                    water[at] = w.lw[li] / k
+                } else {
+                    px[at] = 0u32
+                    depth[at] = std.f32.NAN
+                    water[at] = 0.0f32
+                }
+                l += 1i32
+            }
+            y += 1i32
+        }
+        bx += 1i32
+    }
+}
+
+const UNEVEN: i32 = 0i32
+const EVEN: i32 = 1i32
+const NOTHING: i32 = 2i32
+
+/// Whether every sample of the pixel at map row `v0` lands on one face of a whole block that is all in the
+/// sun or all in shadow, which it loads (`EVEN`), or runs into ground the map has no data for (`NOTHING`). The first sample runs into column `z` first.
+@inline @overflow(wrap)
+fn whole_pixel(mut w: Work, sc: Scene, lk: Looks, lo: Look, x: i32, column: i32, z: i32, v0: f64) -> i32 {
+    let first: f64 = v0 + 0.03125f64
+    let last: f64 = v0 + 0.21875f64
+    if z + 1i32 < w.vd && w.seen[(z + 1i32).to_u64()] < last {
+        return UNEVEN
+    }
+    let bz: i32 = z + w.vz
+    let open: f64 = w.open[(column + z).to_u64()]
+    let edge: f64 = (bz + 1i32).to_f64() * lo.sin
+    let top: bool = last <= edge - open * lo.cos
+    let y: i32 = open.to_i32() - 1i32
+    if !top {
+        if first <= edge - open * lo.cos {
+            return UNEVEN
+        }
+        // Down the column's south side: the same block for both.
+        y = cl((edge - first) * lo.inv_cos) - 1i32
+        if last >= edge - y.to_f64() * lo.cos {
+            return UNEVEN
+        }
+    }
+    if y < sc.min_y {
+        return UNEVEN
+    }
+    if !(w.face.x == x && w.face.y == y && w.face.z == bz && w.face.top == top) {
+        let id: i32 = sc.state(x, y, bz)
+        if id < 0i32 {
+            return NOTHING
+        }
+        if lk.shape[id.to_u64()] != 0u32 || (lk.kind[id.to_u64()] != SOLID && lk.kind[id.to_u64()] != LAVA) {
+            return UNEVEN
+        }
+        load_face(mut w, sc, lk, lo, id, x, y, bz, top)
+    }
+    if w.face.even { EVEN } else { UNEVEN }
+}
+
+/// For every z of a block column, the lowest map row whose rays meet something there or further south.
+/// A ray at row `v` clears a column's blocks when `v` is at most the row of their top north edge, so
+/// the first column it runs into is the southmost with a lower one, which only moves south as `v` grows.
+@overflow(wrap)
+fn sweep(mut w: Work, lo: Look, column: i32) {
+    if w.seen.len() != w.vd.to_u64() {
+        refill<f64>(mut w.seen, w.vd.to_u64(), 0.0f64)
+    }
+    let low: f64 = 1.0e18f64
+    let z: i32 = w.vd - 1i32
+    while z >= 0i32 {
+        low = mind(low, (z + w.vz).to_f64() * lo.sin - w.open[(column + z).to_u64()] * lo.cos)
+        w.seen[z.to_u64()] = low
+        z -= 1i32
+    }
+}
+
+@inline(always)
+fn Ray.step(mut r: Ray, lo: Look) {
+    if r.ty < r.tz {
+        r.by -= 1i32
+        r.t = r.ty
+        r.ty += lo.inv_sin
+        r.top = true
+    } else {
+        r.bz -= 1i32
+        r.t = r.tz
+        r.tz += lo.inv_cos
+        r.top = false
+    }
+}
+
+/// Moves a ray over the columns it crosses above their blocks, to the first cell with something in it
+/// or below. A ray that leaves a column no lower than its open height met only air there.
+@inline(always) @overflow(wrap)
+fn Ray.skip(mut r: Ray, w: Work, lo: Look, column: i32) {
+    let z: i32 = r.bz - w.vz
+    let exit: f64 = r.y0 - (r.z0 - r.bz.to_f64()) * lo.inv_cos * lo.sin
+    let first: i32 = z
+    while z > 0i32 && exit >= w.open[(column + z).to_u64()] {
+        z -= 1i32
+        exit -= lo.tan
+    }
+    if z != first {
+        r.bz = z + w.vz
+        r.t = (r.z0 - (r.bz + 1i32).to_f64()) * lo.inv_cos
+        r.tz = (r.z0 - r.bz.to_f64()) * lo.inv_cos
+        r.top = false
+        r.by = cl(r.y0 - r.t * lo.sin) - 1i32
+        r.ty = (r.y0 - r.by.to_f64()) * lo.inv_sin
+    }
+    let open: i32 = w.open[(column + z).to_u64()].to_i32()
+    if r.by >= open {
+        r.by = open - 1i32
+        r.t = (r.y0 - open.to_f64()) * lo.inv_sin
+        r.ty = (r.y0 - r.by.to_f64()) * lo.inv_sin
+        r.top = true
+    }
+}
+
+/// Up to four pixels side by side in one block column share a ray until it meets a smaller block. `z`
+/// is the first column in its way.
+@overflow(wrap)
+fn trace_lanes(mut w: Work, sc: Scene, lk: Looks, lo: Look, x: i32, column: i32, z: i32, gx0: i32, lanes: i32, v: f64, s: i32) {
+    let y0: f64 = w.start_y.to_f64()
+    let z0: f64 = (v + y0 * lo.cos) * lo.csc
+    let bz: i32 = z + w.vz
+    let open: f64 = w.open[(column + z).to_u64()]
+    // Into the column over its blocks and down onto them, or into their south side.
+    let t: f64 = maxd(0.0f64, (z0 - (bz + 1i32).to_f64()) * lo.inv_cos)
+    let y_in: f64 = y0 - t * lo.sin
+    let top: bool = y_in >= open
+    let by: i32 = if top { open.to_i32() - 1i32 } else { cl(y_in) - 1i32 }
+    if top {
+        t = (y0 - open) * lo.inv_sin
+    }
+    let r: Ray = Ray {
+        y0, z0, by, bz
+        ty: (y0 - by.to_f64()) * lo.inv_sin, tz: (z0 - bz.to_f64()) * lo.inv_cos, t, top
+        over_r: 0.0f32, over_g: 0.0f32, over_b: 0.0f32, through: 1.0f32
+        water: -1i32, water_t: 0.0f64, water_y: 0i32, water_z: 0i32
+    }
+    if w.face.flat && by == w.face.y && bz == w.face.z && x == w.face.x && top == w.face.top {
+        w.out_depth = lo.far(w, r)
+        w.add_flat()
+        return
+    }
+    let fx0: f32 = (w.min_u + (gx0.to_f64() + SAMPLE_X[s.to_u64()]) * 0.25f64 - x.to_f64()).to_f32()
+    while r.by >= sc.min_y {
+        let id: i32 = sc.state(x, r.by, r.bz)
+        if id < 0i32 {
+            return
+        }
+        let kind: u8 = lk.kind[id.to_u64()]
+        if kind == AIR || (r.water >= 0i32 && kind == WATER) {
+            r.step(lo)
+            r.skip(w, lo, column)
+            continue
+        }
+        if (kind == SOLID || kind == GLASS) && lk.shape[id.to_u64()] != 0u32 {
+            let l: i32 = 0i32
+            while l < lanes {
+                let own: Ray = r
+                if finish(mut w, sc, lk, lo, x, fx0 + l.to_f32() * 0.25f32, column, mut own, s) {
+                    w.add_one(l)
+                }
+                l += 1i32
+            }
+            return
+        }
+        if kind == SOLID || kind == LAVA {
+            w.out_depth = lo.far(w, r)
+            w.out_water = 0.0f32
+            if !w.face.is_at(id, x, r.by, r.bz, r.top) {
+                load_face(mut w, sc, lk, lo, id, x, r.by, r.bz, r.top)
+            }
+            if w.face.flat && r.through == 1.0f32 && r.water < 0i32 {
+                w.add_flat()
+                return
+            }
+            land(mut w, sc, lk, lo, r, id, x, fx0, false, s)
+            w.add_four()
+            return
+        }
+        pass_through(mut w, sc, lk, lo, mut r, id, kind, x)
+        r.step(lo)
+        r.skip(w, lo, column)
+    }
+    bottom(mut w, sc, lk, lo, r, x, fx0, s)
+    w.add_four()
+}
+
+/// How far from the camera a ray has got, from the tile's own zero.
+@inline(always)
+fn Look.far(lo: Look, w: Work, r: Ray) -> f32 {
+    (-(lo.sin * (r.y0 - r.t * lo.sin) + lo.cos * (r.z0 - r.t * lo.cos)) - w.depth_origin).to_f32()
+}
+
+// Lanes past the edge of the work area are summed too and never read, which saves asking.
+@inline(always) @overflow(wrap)
+fn Work.add_flat(mut w: Work) {
+    for l in 0u64..4u64 {
+        w.lr[l] += w.face.fr
+        w.lg[l] += w.face.fg
+        w.lb[l] += w.face.fb
+        w.ld[l] += w.out_depth
+        w.lk[l] += 1i32
+    }
+}
+
+@inline(always) @overflow(wrap)
+fn Work.add_four(mut w: Work) {
+    for l in 0u64..4u64 {
+        w.lr[l] += w.out_r[l]
+        w.lg[l] += w.out_g[l]
+        w.lb[l] += w.out_b[l]
+        w.ld[l] += w.out_depth
+        w.lw[l] += w.out_water
+        w.lk[l] += 1i32
+    }
+}
+
+/// Adds the first pixel's result, traced on its own, to pixel `l`.
+@inline
+fn Work.add_one(mut w: Work, l: i32) {
+    let i: u64 = l.to_u64()
+    w.lr[i] += w.out_r[0u64]
+    w.lg[i] += w.out_g[0u64]
+    w.lb[i] += w.out_b[0u64]
+    w.ld[i] += w.out_depth
+    w.lw[i] += w.out_water
+    w.lk[i] += 1i32
+}
+
+@inline
+fn pass_through(mut w: Work, sc: Scene, lk: Looks, lo: Look, mut r: Ray, id: i32, kind: u8, x: i32) {
+    if kind == WATER {
+        if r.water < 0i32 {
+            r.water = id
+            r.water_t = r.t
+            r.water_y = r.by
+            r.water_z = r.bz
+        }
+    } else if kind == PLANT || kind == GLASS {
+        let p: f32 = if kind == PLANT { 0.4f32 } else { 0.25f32 }
+        albedo(mut w, sc, lk, lo, id, x, r.bz, true)
+        r.over_r += r.through * p * w.al_r
+        r.over_g += r.through * p * w.al_g
+        r.over_b += r.through * p * w.al_b
+        r.through *= 1.0f32 - p
+    }
+}
+
+/// Lights the block a ray stopped on, under the plants, glass and water it came through.
+fn land(mut w: Work, sc: Scene, lk: Looks, lo: Look, r: Ray, id: i32, x: i32, fx0: f32, partial: bool, s: i32) {
+    shade(mut w, sc, lk, lo, id, x, r.by, r.bz, fx0, r.y0 - r.t * lo.sin, r.z0 - r.t * lo.cos, r.top, partial, s)
+    if r.through < 1.0f32 {
+        let own: f32 = maxf(0.05f32, lum(w.al_r, w.al_g, w.al_b))
+        for l in 0u64..4u64 {
+            let light: f32 = lum(w.out_r[l], w.out_g[l], w.out_b[l]) / own
+            w.out_r[l] = w.out_r[l] * r.through + r.over_r * light
+            w.out_g[l] = w.out_g[l] * r.through + r.over_g * light
+            w.out_b[l] = w.out_b[l] * r.through + r.over_b * light
+        }
+    }
+    if r.water >= 0i32 {
+        mix_water(mut w, sc, lk, lo, r, x, fx0, r.t, s)
+    }
+}
+
+/// A ray that ran out of world.
+@cold
+fn bottom(mut w: Work, sc: Scene, lk: Looks, lo: Look, r: Ray, x: i32, fx0: f32, s: i32) {
+    w.out_depth = lo.far(w, r)
+    w.out_water = 0.0f32
+    let dark: f32 = if r.water >= 0i32 { 0.0f32 } else { 0.01f32 }
+    for l in 0u64..4u64 {
+        w.out_r[l] = dark
+        w.out_g[l] = dark
+        w.out_b[l] = dark * 1.5f32
+    }
+    if r.water >= 0i32 {
+        mix_water(mut w, sc, lk, lo, r, x, fx0, r.water_t + 64.0f64, s)
+    }
+}
+
+/// Follows one pixel's ray from a smaller block's cell on. False when it ran into a chunk the map has
+/// no data for.
+@overflow(wrap)
+fn finish(mut w: Work, sc: Scene, lk: Looks, lo: Look, x: i32, fx: f32, column: i32, mut r: Ray, s: i32) -> bool {
+    w.out_water = 0.0f32
+    while r.by >= sc.min_y {
+        let id: i32 = sc.state(x, r.by, r.bz)
+        if id < 0i32 {
+            return false
+        }
+        let i: u64 = id.to_u64()
+        let kind: u8 = lk.kind[i]
+        let partial: bool = (kind == SOLID || kind == GLASS) && lk.shape[i] != 0u32
+        if partial {
+            // Waterlogged: the ray is in water from where it came into the cell, unless it met the block right there.
+            let t_in: f64 = r.t
+            let hit: bool = enter_shape(mut w, lk, lo, lk.shape[i], fx.to_f64(), r, mind(r.ty, r.tz))
+            if lk.wet[i] >= 0i32 && r.water < 0i32 && (!hit || w.shape_t > t_in) {
+                r.water = lk.wet[i]
+                r.water_t = t_in
+                r.water_y = r.by
+                r.water_z = r.bz
+            }
+            if hit {
+                r.t = w.shape_t
+                r.top = w.shape_top
+            } else {
+                kind = AIR
+            }
+        }
+        if kind == SOLID || kind == LAVA {
+            w.out_depth = lo.far(w, r)
+            land(mut w, sc, lk, lo, r, id, x, fx, partial, s)
+            return true
+        }
+        pass_through(mut w, sc, lk, lo, mut r, id, kind, x)
+        r.step(lo)
+        r.skip(w, lo, column)
+    }
+    bottom(mut w, sc, lk, lo, r, x, fx, s)
+    true
+}
+
+/// Whether the ray meets one of a smaller block's boxes in its cell, and where first.
+@overflow(wrap)
+fn enter_shape(mut w: Work, lk: Looks, lo: Look, shape: u32, fx: f64, r: Ray, t_out: f64) -> bool {
+    let best: f64 = FAR
+    let py: f64 = r.y0 - r.by.to_f64()
+    let pz: f64 = r.z0 - r.bz.to_f64()
+    let i: u64 = lk.shape_at[shape.to_u64()].to_u64()
+    let end: u64 = lk.shape_at[shape.to_u64() + 1u64].to_u64()
+    while i < end {
+        if fx >= lk.boxes[i].to_f64() && fx < lk.boxes[i + 3u64].to_f64() {
+            let t_top: f64 = (py - lk.boxes[i + 4u64].to_f64()) / lo.sin
+            let t_south: f64 = (pz - lk.boxes[i + 5u64].to_f64()) / lo.cos
+            let enter: f64 = maxd(r.t, maxd(t_top, t_south))
+            let exit: f64 = mind(t_out, mind((py - lk.boxes[i + 1u64].to_f64()) / lo.sin, (pz - lk.boxes[i + 2u64].to_f64()) / lo.cos))
+            if enter < exit && enter < best {
+                best = enter
+                w.shape_top = if enter == r.t { r.top } else { t_top >= t_south }
+            }
+        }
+        i += 6u64
+    }
+    w.shape_t = best
+    best != FAR
+}
+
+/// Sets `al_*` to the block's linear colour for its top or front face at this column.
+@overflow(wrap)
+fn albedo(mut w: Work, sc: Scene, lk: Looks, lo: Look, id: i32, x: i32, z: i32, top: bool) {
+    let i: u64 = id.to_u64()
+    let base: u32 = if top { lk.top[i] } else { lk.side[i] }
+    let tinted: u32 = if top { lk.top_tinted[i] } else { lk.side_tinted[i] }
+    let p: f32 = if top { lk.top_weight[i] } else { lk.side_weight[i] }
+    let kind: u8 = lk.tint[i]
+    let tint: u32 = 0xFFFFFFu32
+    if kind == TINT_NONE || kind == TINT_OWN {
+        if lk.constant_tint[i] >= 0i32 {
+            tint = lk.constant_tint[i].to_u32()
+        }
+    } else {
+        let c: i32 = sc.chunk(x >> 4, z >> 4)
+        if c >= 0i32 {
+            tint = sc.tints[((c << 10) + ((kind.to_i32() - 1i32) << 8) + ((z & 15) << 4) + (x & 15)).to_u64()]
+        }
+    }
+    let q: f32 = 1.0f32 - p
+    w.al_r = lo.lin(base >> 16) * q + lo.lin(tinted >> 16) * lo.lin(tint >> 16) * p
+    w.al_g = lo.lin(base >> 8) * q + lo.lin(tinted >> 8) * lo.lin(tint >> 8) * p
+    w.al_b = lo.lin(base) * q + lo.lin(tinted) * lo.lin(tint) * p
+}
+
+@inline(always)
+fn Look.lin(lo: Look, c: u32) -> f32 { lo.linear[(c & 0xFFu32).to_u64()] }
+
+@inline(always)
+fn Face.is_at(f: Face, id: i32, x: i32, y: i32, z: i32, top: bool) -> bool {
+    f.x == x && f.y == y && f.z == z && f.top == top && f.id == id
+}
+
+/// Shade at a face's four corners from the three rows of three blocks in front of it, their lowest bits.
+@inline(always)
+fn corners(a: u64, b: u64, c: u64) -> [f32; 4] {
+    let west: u64 = b & 1u64
+    let east: u64 = (b >> 2u64) & 1u64
+    let north: u64 = (a >> 1u64) & 1u64
+    let south: u64 = (c >> 1u64) & 1u64
+    [corner(west, north, a & 1u64), corner(east, north, (a >> 2u64) & 1u64), corner(west, south, c & 1u64), corner(east, south, (c >> 2u64) & 1u64)]
+}
+
+@inline(always)
+fn corner(a: u64, b: u64, c: u64) -> f32 {
+    if (a & b) != 0u64 { AO[0u64] } else { AO[3u64 - a - b - c] }
+}
+
+@overflow(wrap)
+fn load_face(mut w: Work, sc: Scene, lk: Looks, lo: Look, id: i32, x: i32, y: i32, z: i32, top: bool) {
+    albedo(mut w, sc, lk, lo, id, x, z, top)
+    if lk.kind[id.to_u64()] == LAVA {
+        let crust: f32 = 1.0f32 + 0.3f32 * block_noise(x, y, z)
+        w.al_r *= crust
+        w.al_g *= crust * crust
+        w.al_b *= crust
+    }
+    let f: Face = w.face
+    f.x = x
+    f.y = y
+    f.z = z
+    f.id = id
+    f.top = top
+    f.r = w.al_r
+    f.g = w.al_g
+    f.b = w.al_b
+    if top {
+        let a: i32 = y + 1i32
+        f.ao = corners(w.run(x - 1i32, a, z - 1i32), w.run(x - 1i32, a, z), w.run(x - 1i32, a, z + 1i32))
+        f.sky[0u64] = sky_at(mut w, lo, x, a, z)
+        f.sky[1u64] = sky_at(mut w, lo, x + 1i32, a, z)
+        f.sky[2u64] = sky_at(mut w, lo, x, a, z + 1i32)
+        f.sky[3u64] = sky_at(mut w, lo, x + 1i32, a, z + 1i32)
+    } else {
+        let a: i32 = z + 1i32
+        f.ao = corners(w.run(x - 1i32, y + 1i32, a), w.run(x - 1i32, y, a), w.run(x - 1i32, y - 1i32, a))
+        f.sky[0u64] = sky_at(mut w, lo, x, y + 1i32, a)
+        f.sky[1u64] = sky_at(mut w, lo, x + 1i32, y + 1i32, a)
+        f.sky[2u64] = sky_at(mut w, lo, x, y, a)
+        f.sky[3u64] = sky_at(mut w, lo, x + 1i32, y, a)
+    }
+    f.shadow = if top { face_shadow(mut w, sc, lo, 0i32, x, y + 1i32, z) } else { face_shadow(mut w, sc, lo, 1i32, x, y, z) }
+    f.lo = w.eval_lo
+    f.hi = w.eval_hi
+    if f.shadow == MIXED {
+        std.mem.swap<Casters>(mut w.face_casters, mut w.casters)
+    }
+    f.even = f.shadow != MIXED && lk.shape[id.to_u64()] == 0u32
+    f.flat = top && f.even && f.ao[0u64] == f.ao[1u64] && f.ao[0u64] == f.ao[2u64] && f.ao[0u64] == f.ao[3u64]
+        && f.sky[0u64] == f.sky[1u64] && f.sky[0u64] == f.sky[2u64] && f.sky[0u64] == f.sky[3u64]
+    if f.flat {
+        let (r, g, b): (f32, f32, f32) = lo.surface(1.0f64, f.shadow == ALL_SHADOWED, f.ao[0u64], f.sky[0u64], lk.emission[id.to_u64()].to_f32() / 15.0f32, 1.0f32, (y + 1i32).to_f64())
+        f.fr = f.r * r
+        f.fg = f.g * g
+        f.fb = f.b * b
+    }
+    w.face = f
+}
+
+/// The light falling on a surface in the open; see Java's `Lighting.surface`.
+@inline
+fn Look.surface(lo: Look, lambert: f64, shadowed: bool, ao: f32, sky: f32, emission: f32, facing: f32, y: f64) -> (f32, f32, f32) {
+    let ao_sun: f32 = maxf(0.0f32, 1.0f32 - lo.corner * (1.0f32 - ao))
+    let ao_sky: f32 = minf(ao, ao_sun)
+    let direct: f32 = if lambert > 0.0f64 && !shadowed { (lo.sun_strength.to_f64() * lambert).to_f32() * ao_sun } else { 0.0f32 }
+    let ambient: f32 = lo.ambient * ao_sky * (1.0f32 - lo.sky_occlusion * (1.0f32 - (0.15f32 + 0.85f32 * sky)))
+    let above: f32 = maxd(-1.0f64, mind(1.0f64, (y - 64.0f64) / 64.0f64)).to_f32()
+    let h: f32 = 1.0f32 + lo.height_shade * above
+    let r: f32 = (ambient * lo.sky_tint[0u64] + direct * lo.sun_tint[0u64]) * h
+    let g: f32 = (ambient * lo.sky_tint[1u64] + direct * lo.sun_tint[1u64]) * h
+    let b: f32 = (ambient * lo.sky_tint[2u64] + direct * lo.sun_tint[2u64]) * h
+    if emission > 0.0f32 {
+        let glow: f32 = 0.35f32 + emission * 0.85f32
+        r = maxf(r, glow)
+        g = maxf(g, glow)
+        b = maxf(b, glow)
+    }
+    (r * facing, g * facing, b * facing)
+}
+
+/// Lights the four pixels of a face from `fx0` east, a quarter block apart, for sample `s`, into `out_*`.
+@overflow(wrap)
+fn shade(mut w: Work, sc: Scene, lk: Looks, lo: Look, id: i32, x: i32, y: i32, z: i32, fx0: f32, hit_y: f64, hit_z: f64, top: bool, partial: bool, s: i32) {
+    if !w.face.is_at(id, x, y, z, top) {
+        load_face(mut w, sc, lk, lo, id, x, y, z, top)
+    }
+    let f: Face = w.face
+    w.al_r = f.r
+    w.al_g = f.g
+    w.al_b = f.b
+    let su: u64 = s.to_u64()
+    let lambert: f64 = if top { 1.0f64 } else { maxd(0.0f64, lo.sun_z + JITTER_Z[su]) / lo.sun_y }
+    let shadowed: u32 = 0u32
+    if lambert > 0.0f64 {
+        if !partial && f.shadow != MIXED {
+            shadowed = if f.shadow == ALL_SHADOWED { 15u32 } else { 0u32 }
+        } else {
+            let oy: f64 = if !top { hit_y } else if partial { hit_y + 1e-4f64 } else { (y + 1i32).to_f64() + 1e-4f64 }
+            let oz: f64 = if top { hit_z } else if partial { hit_z + 1e-4f64 } else { (z + 1i32).to_f64() + 1e-4f64 }
+            shadowed = if !partial && w.face_casters.n <= 24u64 {
+                meets(w.face_casters, sc, lk, lo, x, fx0, oy, oz, su)
+            } else {
+                in_shadow(w, sc, lk, lo, x, fx0, oy, oz, su, if partial { LOWEST } else { f.lo }, if partial { w.ray_top } else { f.hi })
+            }
+        }
+    }
+    let fy: f32 = (if top { hit_z - z.to_f64() } else { 1.0f64 - (hit_y - y.to_f64()) }).to_f32()
+    let ao_w: f32 = f.ao[0u64] + (f.ao[2u64] - f.ao[0u64]) * fy
+    let ao_e: f32 = f.ao[1u64] + (f.ao[3u64] - f.ao[1u64]) * fy
+    let sky_w: f32 = f.sky[0u64] + (f.sky[2u64] - f.sky[0u64]) * fy
+    let sky_e: f32 = f.sky[1u64] + (f.sky[3u64] - f.sky[1u64]) * fy
+    let side: f32 = if top { 1.0f32 } else { SIDE }
+    let h: f32 = (1.0f32 + lo.height_shade * maxd(-1.0f64, mind(1.0f64, (hit_y - 64.0f64) / 64.0f64)).to_f32()) * side
+    let sun: f32 = (lo.sun_strength.to_f64() * lambert).to_f32()
+    let glow: f32 = if lk.emission[id.to_u64()] > 0u8 { (0.35f32 + lk.emission[id.to_u64()].to_f32() / 15.0f32 * 0.85f32) * side } else { 0.0f32 }
+    for l in 0u64..4u64 {
+        let fx: f32 = fx0 + l.to_f32() * 0.25f32
+        let ao: f32 = ao_w + (ao_e - ao_w) * fx
+        let sky: f32 = sky_w + (sky_e - sky_w) * fx
+        let ao_sun: f32 = maxf(0.0f32, 1.0f32 - lo.corner * (1.0f32 - ao))
+        let direct: f32 = if ((shadowed >> l.to_u32()) & 1u32) != 0u32 { 0.0f32 } else { sun * ao_sun }
+        let ambient: f32 = lo.ambient * minf(ao, ao_sun) * (1.0f32 - lo.sky_occlusion * (0.85f32 - 0.85f32 * sky))
+        w.out_r[l] = f.r * maxf(glow, (ambient * lo.sky_tint[0u64] + direct * lo.sun_tint[0u64]) * h)
+        w.out_g[l] = f.g * maxf(glow, (ambient * lo.sky_tint[1u64] + direct * lo.sun_tint[1u64]) * h)
+        w.out_b[l] = f.b * maxf(glow, (ambient * lo.sky_tint[2u64] + direct * lo.sun_tint[2u64]) * h)
+    }
+}
+
+/// Lays the water a ray came through over `out_*`, what it met below.
+@overflow(wrap)
+fn mix_water(mut w: Work, sc: Scene, lk: Looks, lo: Look, ray: Ray, x: i32, fx0: f32, t_hit: f64, s: i32) {
+    let y: i32 = ray.water_y
+    let z: i32 = ray.water_z
+    if x != w.pool.x || y != w.pool.y || z != w.pool.z || ray.water != w.pool.id {
+        albedo(mut w, sc, lk, lo, ray.water, x, z, true)
+        let p: Pool = w.pool
+        p.x = x
+        p.y = y
+        p.z = z
+        p.id = ray.water
+        p.r = w.al_r
+        p.g = w.al_g
+        p.b = w.al_b
+        p.sky[0u64] = sky_at(mut w, lo, x, y + 1i32, z)
+        p.sky[1u64] = sky_at(mut w, lo, x + 1i32, y + 1i32, z)
+        p.sky[2u64] = sky_at(mut w, lo, x, y + 1i32, z + 1i32)
+        p.sky[3u64] = sky_at(mut w, lo, x + 1i32, y + 1i32, z + 1i32)
+        p.shadow = face_shadow(mut w, sc, lo, 0i32, x, y + 1i32, z)
+        p.lo = w.eval_lo
+        p.hi = w.eval_hi
+        if p.shadow == MIXED {
+            std.mem.swap<Casters>(mut w.pool_casters, mut w.casters)
+        }
+        w.pool = p
+    }
+    let p: Pool = w.pool
+    let oy: f64 = ray.y0 - ray.water_t * lo.sin + 1e-4f64
+    let oz: f64 = ray.z0 - ray.water_t * lo.cos
+    let above: bool = oy >= (y + 1i32).to_f64()
+    let shadowed: u32 = if above && p.shadow != MIXED {
+        if p.shadow == ALL_SHADOWED { 15u32 } else { 0u32 }
+    } else if above && w.pool_casters.n <= 24u64 {
+        meets(w.pool_casters, sc, lk, lo, x, fx0, oy, oz, SUN)
+    } else {
+        in_shadow(w, sc, lk, lo, x, fx0, oy, oz, SUN, if above { p.lo } else { LOWEST }, if above { p.hi } else { w.ray_top })
+    }
+    let depth: f64 = maxd(0.0f64, t_hit - ray.water_t)
+    w.out_water = depth.to_f32()
+    let peak: f32 = maxf(1e-4f32, maxf(p.r, maxf(p.g, p.b)))
+    let tr: f32 = std.f64.exp(-depth * (0.45f64 * (1.0f32 - p.r / peak).to_f64() + 0.16f64)).to_f32()
+    let tg: f32 = std.f64.exp(-depth * (0.45f64 * (1.0f32 - p.g / peak).to_f64() + 0.16f64)).to_f32()
+    let tb: f32 = std.f64.exp(-depth * (0.45f64 * (1.0f32 - p.b / peak).to_f64() + 0.16f64)).to_f32()
+    let deep: f32 = (0.3f64 + 0.7f64 * std.f64.exp(-depth / 18.0f64)).to_f32()
+        * (1.0f32 + lo.height_shade * maxd(-1.0f64, mind(1.0f64, (y + 1i32 - 64i32).to_f64() / 64.0f64)).to_f32())
+    let g: f32 = lum(p.r, p.g, p.b)
+    let dr: f32 = maxf(0.0f32, g + (p.r - g) * 1.2f32) * (1.0f32 - tr) * deep
+    let dg: f32 = maxf(0.0f32, g + (p.g - g) * 1.2f32) * (1.0f32 - tg) * deep
+    let db: f32 = maxf(0.0f32, g + (p.b - g) * 1.2f32) * (1.0f32 - tb) * deep
+    let fy: f32 = (oz - z.to_f64()).to_f32()
+    let sky_w: f32 = p.sky[0u64] + (p.sky[2u64] - p.sky[0u64]) * fy
+    let sky_e: f32 = p.sky[1u64] + (p.sky[3u64] - p.sky[1u64]) * fy
+    for l in 0u64..4u64 {
+        let sky: f32 = sky_w + (sky_e - sky_w) * (fx0 + l.to_f32() * 0.25f32)
+        let light: f32 = lo.ambient * (1.0f32 - lo.sky_occlusion * (0.85f32 - 0.85f32 * sky))
+            + (if ((shadowed >> l.to_u32()) & 1u32) != 0u32 { 0.0f32 } else { lo.sun_strength })
+        w.out_r[l] = w.out_r[l] * tr + dr * light
+        w.out_g[l] = w.out_g[l] * tg + dg * light
+        w.out_b[l] = w.out_b[l] * tb + db * light
+    }
+}
+
+/// Whether anything solid stands in the cone of sun rays leaving a face, whose block (the one above it,
+/// for a level face) is `(x, y, z)`: none of it (`ALL_LIT`), a full layer across it (`ALL_SHADOWED`), or
+/// something to trace for, between `eval_lo` and `eval_hi`.
+@overflow(wrap)
+fn face_shadow(mut w: Work, sc: Scene, lo: Look, upright: i32, x: i32, y: i32, z: i32) -> i32 {
+    let first: i32 = HIGHEST
+    let last: i32 = LOWEST
+    w.casters.n = 0u64
+    let at: u64 = (upright * CONE_LAYERS * 8i32).to_u64()
+    let end: i32 = mini(w.ray_top, y + CONE_LAYERS - (if upright == 0i32 { 1i32 } else { 0i32 }))
+    let yy: i32 = y
+    while yy < end {
+        let x0: i32 = lo.cone[at]
+        let bits: u64 = (1u64 << (lo.cone[at + 1u64] - x0 + 1i32).to_u64()) - 1u64
+        let zz: i32 = z + lo.cone[at + 2u64]
+        let z1: i32 = z + lo.cone[at + 3u64]
+        let hit: u64 = 0u64
+        while zz <= z1 {
+            let row: u64 = w.run(x + x0, yy, zz) & bits
+            if row != 0u64 {
+                hit = hit | row
+                if w.casters.n < 24u64 {
+                    w.casters.y[w.casters.n] = yy
+                    w.casters.z[w.casters.n] = zz
+                    w.casters.row[w.casters.n] = row << (40i32 + x0).to_u64()
+                }
+                w.casters.n += 1u64
+            }
+            zz += 1i32
+        }
+        if hit != 0u64 {
+            if first == HIGHEST {
+                first = yy
+            }
+            last = yy
+            if yy < y + 23i32 && (yy > y || upright != 0i32) || upright == 0i32 && yy == y {
+                let mx: i32 = lo.cone[at + 4u64]
+                let want: u64 = (1u64 << (lo.cone[at + 5u64] - mx + 1i32).to_u64()) - 1u64
+                let full: u64 = want
+                let mz: i32 = z + lo.cone[at + 6u64]
+                while mz <= z + lo.cone[at + 7u64] {
+                    full = full & w.run(x + mx, yy, mz)
+                    mz += 1i32
+                }
+                if full == want && layer_full(sc, yy, x + mx, x + lo.cone[at + 5u64], z + lo.cone[at + 6u64], z + lo.cone[at + 7u64], x >> 4, (x + 1i32) >> 4, z >> 4, (z + 1i32) >> 4) {
+                    return ALL_SHADOWED
+                }
+            }
+        }
+        yy += 1i32
+        at += 8u64
+    }
+    if first == HIGHEST {
+        return ALL_LIT
+    }
+    w.eval_lo = first
+    w.eval_hi = last + 1i32
+    MIXED
+}
+
+/// `in_shadow` from the rows known to matter: when each is crossed is worked out, not walked to.
+@overflow(wrap)
+fn meets(c: Casters, sc: Scene, lk: Looks, lo: Look, x: i32, fx0: f32, oy: f64, oz: f64, d: u64) -> u32 {
+    let dx: f64 = lo.sun_x + JITTER_X[d]
+    let ey: f64 = lo.sun_ey
+    let ez: f64 = lo.sun_ez[d]
+    let f: f64 = fx0.to_f64() + 40.0f64
+    let hits: u32 = 0u32
+    let i: u64 = 0u64
+    while i < c.n {
+        let ty: f64 = (c.y[i].to_f64() - oy) * ey
+        let tz: f64 = (c.z[i].to_f64() - oz) * ez
+        let t: f64 = maxd(0.0f64, maxd(ty, tz))
+        let te: f64 = mind(SHADOW_DISTANCE, mind(ty + ey, tz + ez))
+        if t < te {
+            let a: f64 = f + dx * te
+            let b: f64 = f + dx * t
+            let from: u64 = a.to_u64()
+            let row: u64 = c.row[i]
+            if (row >> from) & ((2u64 << ((b + 0.75f64).to_u64() - from)) - 1u64) != 0u64 {
+                for l in 0u64..4u64 {
+                    let p: u64 = (a + l.to_f64() * 0.25f64).to_u64()
+                    let q: u64 = (b + l.to_f64() * 0.25f64).to_u64()
+                    let met: u64 = (row >> p) & ((2u64 << (q - p)) - 1u64)
+                    if met != 0u64 && ((hits >> l.to_u32()) & 1u32) == 0u32
+                        && row_stops(sc, lk, met, x - 40i32 + p.to_i32(), c.y[i], c.z[i], x.to_f64() + fx0.to_f64() + l.to_f64() * 0.25f64, oy, oz, dx, lo.sun_y, lo.sun_z + JITTER_Z[d]) {
+                        hits = hits | (1u32 << l.to_u32())
+                    }
+                }
+                if hits == 15u32 {
+                    return hits
+                }
+            }
+        }
+        i += 1u64
+    }
+    hits
+}
+
+/// Which of four points a quarter block apart, from `x + fx0` east, have a full block or a smaller one's
+/// box between them and the sun, a bit each. Nothing solid stands below `lo_y` or from `hi_y` up. The four
+/// rays cross the same rows of blocks, so each row is read once, 64 blocks at a time.
+@overflow(wrap)
+fn in_shadow(w: Work, sc: Scene, lk: Looks, lo: Look, x: i32, fx0: f32, oy: f64, oz: f64, d: u64, lo_y: i32, hi_y: i32) -> u32 {
+    let dx: f64 = lo.sun_x + JITTER_X[d]
+    let dy: f64 = lo.sun_y
+    let dz: f64 = lo.sun_z + JITTER_Z[d]
+    let ey: f64 = 1.0f64 / dy
+    let ez: f64 = 1.0f64 / dz
+    let cy: i32 = fl(oy)
+    let t: f64 = 0.0f64
+    if lo_y > cy {
+        cy = lo_y
+        t = (cy.to_f64() - oy) * ey
+    }
+    let cz: i32 = fl(oz + dz * t)
+    let ty: f64 = ((cy + 1i32).to_f64() - oy) * ey
+    let tz: f64 = ((cz + 1i32).to_f64() - oz) * ez
+    let base: i32 = x - 40i32
+    let f: f64 = fx0.to_f64() + 40.0f64
+    let hits: u32 = 0u32
+    let end: i32 = mini(hi_y, w.ray_top)
+    while cy < end && t < SHADOW_DISTANCE {
+        let row: u64 = w.run(base, cy, cz)
+        let te: f64 = mind(SHADOW_DISTANCE, mind(ty, tz))
+        if row != 0u64 {
+            // The blocks each ray crosses in this row: from where it leaves it, further west, to where it came in.
+            let a: f64 = f + dx * te
+            let b: f64 = f + dx * t
+            let from: u64 = a.to_u64()
+            if (row >> from) & ((2u64 << ((b + 0.75f64).to_u64() - from)) - 1u64) != 0u64 {
+                for l in 0u64..4u64 {
+                    let p: u64 = (a + l.to_f64() * 0.25f64).to_u64()
+                    let q: u64 = (b + l.to_f64() * 0.25f64).to_u64()
+                    let met: u64 = (row >> p) & ((2u64 << (q - p)) - 1u64)
+                    if met != 0u64 && ((hits >> l.to_u32()) & 1u32) == 0u32
+                        && row_stops(sc, lk, met, base + p.to_i32(), cy, cz, x.to_f64() + fx0.to_f64() + l.to_f64() * 0.25f64, oy, oz, dx, dy, dz) {
+                        hits = hits | (1u32 << l.to_u32())
+                    }
+                }
+                if hits == 15u32 {
+                    return hits
+                }
+            }
+        }
+        t = te
+        if ty < tz {
+            cy += 1i32
+            ty += ey
+        } else {
+            cz += 1i32
+            tz += ez
+        }
+    }
+    hits
+}
+
+/// Whether one of the solid blocks a ray crosses, the bits of `met` from `x` east, is a full one or a
+/// smaller one with a box in its way.
+@overflow(wrap)
+fn row_stops(sc: Scene, lk: Looks, met: u64, x: i32, y: i32, z: i32, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64) -> bool {
+    let left: u64 = met
+    let bx: i32 = x
+    while left != 0u64 {
+        if (left & 1u64) != 0u64 && (sc.solid(bx, y, z) != 2i32 || meets_shape(sc, lk, bx, y, z, ox, oy, oz, dx, dy, dz)) {
+            return true
+        }
+        left = left >> 1u64
+        bx += 1i32
+    }
+    false
+}
+
+/// Bits of a mask word's rows `r0..=r1`, columns `x0..=x1`.
+@inline(always) @overflow(wrap)
+fn rect(x0: i32, x1: i32, r0: i32, r1: i32) -> u64 {
+    let row: u64 = ((1u64 << (x1 - x0 + 1i32).to_u64()) - 1u64) << x0.to_u64()
+    let m: u64 = 0u64
+    let r: i32 = r0
+    while r <= r1 {
+        m = m | (row << (r << 4).to_u64())
+        r += 1i32
+    }
+    m
+}
+
+@overflow(wrap)
+fn layer_full(sc: Scene, y: i32, bx0: i32, bx1: i32, bz0: i32, bz1: i32, ox0: i32, ox1: i32, oz0: i32, oz1: i32) -> bool {
+    let cx: i32 = bx0 >> 4
+    while cx <= (bx1 >> 4) {
+        let cz: i32 = bz0 >> 4
+        while cz <= (bz1 >> 4) {
+            let c: i32 = sc.chunk(cx, cz)
+            if c < 0i32 || sc.solid_top[c.to_u64()] <= y {
+                return false
+            }
+            let s: u64 = (c * sc.secs + (y >> 4) - sc.min_sec).to_u64()
+            if (y & 15) > sc.max_ly[s] {
+                return false
+            }
+            let x0: i32 = maxi(0i32, bx0 - (cx << 4))
+            let x1: i32 = mini(15i32, bx1 - (cx << 4))
+            let z0: i32 = maxi(0i32, bz0 - (cz << 4))
+            let z1: i32 = mini(15i32, bz1 - (cz << 4))
+            let q: i32 = z0 >> 2
+            while q <= (z1 >> 2) {
+                let i: u32 = (((y & 15) << 2) | q).to_u32()
+                let want: u64 = rect(x0, x1, maxi(0i32, z0 - (q << 2)), mini(3i32, z1 - (q << 2)))
+                let full: u64 = sc.masks[(sc.solid_at[s] + i).to_u64()] & ~sc.masks[(sc.partial_at[s] + i).to_u64()]
+                if (full & want) != want {
+                    return false
+                }
+                q += 1i32
+            }
+            cz += 1i32
+        }
+        cx += 1i32
+    }
+    let cx: i32 = mini(bx0 >> 4, ox0)
+    while cx <= maxi(bx1 >> 4, ox1) {
+        let cz: i32 = mini(bz0 >> 4, oz0)
+        while cz <= maxi(bz1 >> 4, oz1) {
+            if sc.chunk(cx, cz) < 0i32 {
+                return false
+            }
+            cz += 1i32
+        }
+        cx += 1i32
+    }
+    true
+}
+
+/// Whether a ray meets the solid block in this cell: any of its boxes, for one smaller than a cube.
+@overflow(wrap)
+fn meets_shape(sc: Scene, lk: Looks, cx: i32, cy: i32, cz: i32, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64) -> bool {
+    let id: i32 = sc.state(cx, cy, cz)
+    if id < 0i32 || lk.shape[id.to_u64()] == 0u32 {
+        return true
+    }
+    let p: [f64; 3] = [ox - cx.to_f64(), oy - cy.to_f64(), oz - cz.to_f64()]
+    let d: [f64; 3] = [dx, dy, dz]
+    let shape: u64 = lk.shape[id.to_u64()].to_u64()
+    let i: u64 = lk.shape_at[shape].to_u64()
+    let end: u64 = lk.shape_at[shape + 1u64].to_u64()
+    while i < end {
+        let near: f64 = 0.0f64
+        let far: f64 = FAR
+        let a: u64 = 0u64
+        while a < 3u64 && near <= far {
+            let lo: f64 = lk.boxes[i + a].to_f64()
+            let hi: f64 = lk.boxes[i + 3u64 + a].to_f64()
+            if d[a] == 0.0f64 {
+                if p[a] < lo || p[a] > hi {
+                    far = -1.0f64
+                }
+            } else {
+                let inv: f64 = 1.0f64 / d[a]
+                let t0: f64 = (lo - p[a]) * inv
+                let t1: f64 = (hi - p[a]) * inv
+                near = maxd(near, mind(t0, t1))
+                far = mind(far, maxd(t0, t1))
+            }
+            a += 1u64
+        }
+        if near <= far {
+            return true
+        }
+        i += 6u64
+    }
+    false
+}
+
+/// Share of the sky seen from a block corner, 0..1, from thirteen short rays upward.
+@inline @overflow(wrap)
+fn sky_at(mut w: Work, lo: Look, x: i32, y: i32, z: i32) -> f32 {
+    let yy: i32 = y - w.vy
+    if yy >= w.vh || yy < 0i32 {
+        return 1.0f32
+    }
+    let b: i32 = x - w.vx
+    let i: u64 = ((yy * w.vd + z - w.vz) * w.vw + (b >> 6)).to_u64()
+    let at: u64 = w.sky_slot[i].to_u64()
+    if at == 0u64 {
+        at = sky_word(mut w, lo, x - (b & 63), y, z)
+        w.sky_slot[i] = at.to_u32()
+    }
+    let bit: u64 = (b & 63).to_u64()
+    let low: u64 = 0u64
+    let high: u64 = 0u64
+    let k: u64 = 0u64
+    while k < 6u64 {
+        low += (w.sky_rays[at + k] >> bit) & 1u64
+        high += (w.sky_rays[at + 6u64 + k] >> bit) & 1u64
+        k += 1u64
+    }
+    lo.sky_share[low * 14u64 + high * 2u64 + ((w.sky_rays[at + 12u64] >> bit) & 1u64)]
+}
+
+/// Works out which sky rays are blocked for the 64 corners from `x` east: every corner's ray crosses
+/// the same cells relative to it, so a whole run of corners is a shift and an or per cell.
+@overflow(wrap)
+fn sky_word(mut w: Work, lo: Look, x: i32, y: i32, z: i32) -> u64 {
+    let at: u64 = w.sky_rays.len()
+    let i: u64 = 0u64
+    while i < 12u64 {
+        let k: u64 = lo.sky_at[i].to_u64()
+        let end: u64 = lo.sky_at[i + 1u64].to_u64()
+        let hit: u64 = 0u64
+        while k < end {
+            hit = hit | w.run(x + lo.sky_cells[k], y + lo.sky_cells[k + 1u64], z + lo.sky_cells[k + 2u64])
+            k += 3u64
+        }
+        w.sky_rays.push(hit)
+        i += 1u64
+    }
+    let hit: u64 = 0u64
+    let k: i32 = 0i32
+    while k <= SKY_REACH {
+        hit = hit | w.run(x, y + k, z)
+        k += 1i32
+    }
+    w.sky_rays.push(hit)
+    at
+}
+
+/// -1..1, fixed per block position.
+@overflow(wrap)
+fn block_noise(x: i32, y: i32, z: i32) -> f32 {
+    let h: u32 = (x * 73856093i32).to_u32() ^ (y * 19349663i32).to_u32() ^ (z * 83492791i32).to_u32()
+    h = h ^ (h >> 13)
+    h = h * 0x5bd1e995u32
+    h = h ^ (h >> 15)
+    ((h & 0xFFFFu32).to_f32() / 32767.5f32) - 1.0f32
+}
+
+/// Linear light graded by the style, as an sRGB ABGR pixel.
+@inline
+fn Look.pack(lo: Look, r: f32, g: f32, b: f32, alpha: u32) -> u32 {
+    let l: f32 = lum(r, g, b)
+    (alpha << 24) | (lo.level(l + (b - l) * lo.saturation) << 16) | (lo.level(l + (g - l) * lo.saturation) << 8) | lo.level(l + (r - l) * lo.saturation)
+}
+
+@inline(always)
+fn Look.level(lo: Look, v: f32) -> u32 {
+    lo.srgb[mini(4095i32, maxi(0i32, (v * lo.exposure * 4095.0f32).to_i32())).to_u64()]
+}
+
+/// Darkens pixels just behind an edge and writes the tile row by row from the column-major work area.
+@overflow(wrap)
+pub fn Look.outline_rows(lo: Look, px: [u32], depth: [f32], water: [f32], y0: i32, y1: i32, mut out: [u32]) {
+    let y: i32 = y0
+    while y < y1 {
+        let x: i32 = 0i32
+        while x < TILE_PIXELS {
+            let i: u64 = ((x + 1i32) * WORK + y + 1i32).to_u64()
+            let p: u32 = px[i]
+            if p != 0u32 {
+                let here: f32 = depth[i]
+                let near: f32 = maxf(maxf(edge(depth[i - 514u64], here), edge(depth[i + 514u64], here)), maxf(edge(depth[i - 1u64], here), edge(depth[i + 1u64], here)))
+                if near > 0.0f32 {
+                    let fade: f32 = if water[i] == 0.0f32 { 1.0f32 } else { std.f64.exp((-water[i] / 6.0f32).to_f64()).to_f32() }
+                    let keep: f32 = 1.0f32 - lo.outline * (fade * near)
+                    p = (p & 0xFF000000u32) | (dim(p >> 16, keep) << 16) | (dim(p >> 8, keep) << 8) | dim(p, keep)
+                }
+            }
+            out[((y - y0) * TILE_PIXELS + x).to_u64()] = p
+            x += 1i32
+        }
+        y += 1i32
+    }
+}
+
+@inline(always)
+fn dim(c: u32, keep: f32) -> u32 { std.f32.floor((c & 0xFFu32).to_f32() * keep + 0.5f32).to_u32() }
+
+/// How strongly a neighbour outlines a pixel: not at all unless it's much nearer.
+@inline(always)
+fn edge(there: f32, here: f32) -> f32 {
+    let drop: f32 = here - there
+    if !(drop > 1.5f32) {
+        return 0.0f32
+    }
+    0.55f32 + (1.0f32 - 0.55f32) * minf(1.0f32, maxf(0.0f32, (drop - 5.0f32) / 5.0f32))
+}
+
+/// Bakes the whole tile on this thread: 512 x 512 ABGR pixels, row by row.
+pub fn bake(mut w: Work, sc: Scene, lk: Looks, lo: Look, mut out: [u32]) {
+    let n: u64 = WORK.to_u64() * WORK.to_u64()
+    let px: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let depth: Vec<f32> = Vec.filled<f32>(n, std.f32.NAN)
+    let water: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    w.trace_columns(sc, lk, lo, -1i32, 129i32, mut px, mut depth, mut water)
+    lo.outline_rows(px, depth, water, 0i32, TILE_PIXELS, mut out)
+}

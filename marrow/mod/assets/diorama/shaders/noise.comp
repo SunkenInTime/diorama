@@ -1,0 +1,27 @@
+// Tileable value noise for the fog, a coarser scale in each channel. Made once.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8, binding = 0) writeonly uniform image2DArray to;
+
+float cell(ivec2 p, int cells, uint seed) {
+	uvec2 q = uvec2((p % cells + cells) % cells);
+	uint h = q.x * 374761393u + q.y * 668265263u + seed * 2246822519u;
+	h = (h ^ (h >> 13)) * 1274126177u;
+	return float((h ^ (h >> 16)) & 0xFFFFFFu) / 16777215.0;
+}
+
+float value(vec2 uv, int cells, uint seed) {
+	vec2 p = uv * float(cells);
+	ivec2 i = ivec2(floor(p));
+	vec2 t = p - vec2(i);
+	t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+	return mix(mix(cell(i, cells, seed), cell(i + ivec2(1, 0), cells, seed), t.x), mix(cell(i + ivec2(0, 1), cells, seed), cell(i + ivec2(1, 1), cells, seed), t.x), t.y);
+}
+
+float fractal(vec2 uv, int cells, uint seed) { return value(uv, cells, seed) * 0.7 + value(uv, cells * 2, seed * 31u + 7u) * 0.3; }
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	vec2 uv = vec2(px) / 256.0;
+	imageStore(to, ivec3(px, 0), vec4(fractal(uv, 6, 1u), fractal(uv, 12, 2u), fractal(uv, 24, 3u), fractal(uv, 48, 4u)));
+}

@@ -1,0 +1,27 @@
+// How much of the map is known around a view, coarsely, for the fog. BLUR softens it: the fog's banks
+// reach well over the edge of known land.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8, binding = 0) writeonly uniform image2DArray to;
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	vec2 at = (vec2(px) + 0.5) / 256.0;
+#ifdef BLUR
+	float sharp = textureLod(extra, vec3(at, chunk.w), 0.0).r, near = 0.0, wide = 0.0;
+	float r = mask.w / mask.z;
+	for (int i = 0; i < 12; i++) {
+		float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 12.0);
+		vec2 o = vec2(cos(a), sin(a)) * d * r;
+		near += textureLod(extra, vec3(at + o, chunk.w), 0.0).r;
+		wide += textureLod(extra, vec3(at + o * 2.0, chunk.w), 0.0).r;
+	}
+	imageStore(to, ivec3(px, base.z), vec4(sharp, (near + wide) / 24.0, 0.0, 1.0));
+#else
+	vec2 p = mask.xy + at * mask.z, uv;
+	int got, layer = find(p, size.w, uv, got);
+	float known = 0.0;
+	if (layer >= 0) known = textureLod(pictures, vec3(uv, layer), clamp(log2(max(mask.z / 64.0, 1.0)) - float(got), 0.0, 5.0)).a;
+	imageStore(to, ivec3(px, chunk.w), vec4(known, known, 0.0, 1.0));
+#endif
+}

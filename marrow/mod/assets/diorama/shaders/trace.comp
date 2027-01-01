@@ -1,0 +1,470 @@
+// Traces a tile: every pixel's four rays, down and north from the camera to what they meet, then the
+// light there. The same rules as Java's TileBaker, on the card: nothing is meshed, so a tile costs the
+// processor nothing and a changed block only its own section's upload.
+
+//
+// Runs four times over. WIPE empties the list of corners, MARK finds what the rays meet and lists the block corners those faces need;
+// SKY works out how much sky each corner sees, once however many pixels share it; then the light.
+
+#if defined(SKY) || defined(WIPE)
+layout(local_size_x = 64) in;
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+
+layout(std430, binding = 8) readonly buffer Sky { uint sky[]; };   // where each ray's cells start, then the cells
+struct Traced { uint colour; float depth; float water; uint ground; };
+layout(std430, binding = 9) writeonly buffer Work { Traced work[]; };
+// Corners by place, hashed: which one, then its share of the sky.
+struct Corner { uint key; float open; };
+layout(std430, binding = 10) coherent buffer Corners { Corner corners[]; };
+const uint CORNERS = 131072u;
+layout(std430, binding = 11) readonly buffer Glow { uint glow[]; }; // block light, 4 bits a block, then as much sky light
+
+const int EDGE = 514;
+const vec2 SAMPLES[4] = vec2[4](vec2(0.375, 0.125), vec2(0.875, 0.375), vec2(0.125, 0.625), vec2(0.625, 0.875));
+const vec2 JITTER[5] = vec2[5](vec2(0.03, -0.02), vec2(-0.02, 0.03), vec2(0.02, 0.02), vec2(-0.03, -0.03), vec2(0.0));
+
+float srgb_in(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+vec3 linear(uint c) { return vec3(srgb_in(float((c >> 16) & 0xFFu) / 255.0), srgb_in(float((c >> 8) & 0xFFu) / 255.0), srgb_in(float(c & 0xFFu) / 255.0)); }
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+/// The block's linear colour for its top or front face at this column.
+vec3 albedo(int id, int x, int z, bool top) {
+	int i = id * LOOK + (top ? 4 : 7);
+	uint base = looks[i], tinted = looks[i + 1];
+	float p = uintBitsToFloat(looks[i + 2]);
+	vec3 plain = linear(base);
+	if (p == 0.0) return plain;
+	uint kind = (looks[id * LOOK] >> 8) & 0xFFu;
+	uint tint = 0xFFFFFFu;
+	if (kind == 0u || kind == 5u) {
+		int own = int(looks[id * LOOK + 3]);
+		if (own >= 0) tint = uint(own);
+	} else {
+		int c = chunk_at(x >> 4, z >> 4);
+		if (c >= 0) tint = tints[(c << 10) + ((int(kind) - 1) << 8) + ((z & 15) << 4) + (x & 15)];
+	}
+	return plain * (1.0 - p) + linear(tinted) * linear(tint) * p;
+}
+
+uint corner_key(ivec3 p) { return 1u + uint(p.x - tile.x + 1) + (uint(p.z - tile.y + 64) << 8) + (uint(p.y - tile.w) << 19); }
+uint corner_slot(uint key) { key *= 0x9E3779B1u; return (key ^ (key >> 15)) & (CORNERS - 1u); }
+
+/// Share of the sky seen from a block corner: twelve slanted rays and one straight up.
+float sky_from(ivec3 p) {
+	int top = -2147483647;
+	for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+		int c = chunk_at((p.x + dx * 12) >> 4, (p.z + dz * 12) >> 4);
+		if (c >= 0) top = max(top, chunks[c].w);
+	}
+	if (p.y >= top) return 1.0;
+	float open = 0.0;
+	for (int r = 0; r < 12; r++) {
+		bool hit = false;
+		for (uint i = sky[r], end = sky[r + 1]; i < end && !hit; i++) {
+			uint o = sky[i];
+			ivec3 q = p + ivec3(int(o & 0xFFu) - 128, int((o >> 8) & 0xFFu), int((o >> 16) & 0xFFu) - 128);
+			if (q.y >= top) break;
+			hit = is_solid(q);
+		}
+		if (!hit) open += r < 6 ? 0.42261826 : 0.81915204;
+	}
+	bool roofed = false;
+	for (int k = 0; k <= 12 && p.y + k < top && !roofed; k++) roofed = is_solid(p + ivec3(0, k, 0));
+	return (open + (roofed ? 0.0 : 1.5)) / 8.95062180;
+}
+
+void mark(ivec3 p) {
+	uint key = corner_key(p), i = corner_slot(key);
+	for (int k = 0; k < 24; k++, i = (i + 1u) & (CORNERS - 1u)) {
+		uint was = corners[i].key;
+		if (was == key) return;
+		if (was == 0u) {
+			was = atomicCompSwap(corners[i].key, 0u, key);
+			if (was == 0u || was == key) return;
+		}
+	}
+}
+
+float sky_at(ivec3 p) {
+	uint key = corner_key(p), i = corner_slot(key);
+	for (int k = 0; k < 24; k++, i = (i + 1u) & (CORNERS - 1u)) {
+		uint was = corners[i].key;
+		if (was == key) return corners[i].open;
+		if (was == 0u) break;
+	}
+	return sky_from(p);
+}
+
+void mark_face(ivec3 p, bool top) {
+	ivec3 a = top ? p + ivec3(0, 1, 0) : p + ivec3(0, 1, 1), b = p + ivec3(0, top ? 1 : 0, 1);
+	mark(a); mark(a + ivec3(1, 0, 0)); mark(b); mark(b + ivec3(1, 0, 0));
+}
+
+/// Whether anything stands between a point and the sun. `o` is relative to the tile's corner, its height absolute.
+int lid = 2147483647; // the top of the open space a ray under a roof got into
+
+bool in_shadow(vec3 o, int jitter) {
+	vec3 d = vec3(sun.x + JITTER[jitter].x, sun.y, sun.z + JITTER[jitter].y);
+	ivec3 c = ivec3(floor(o));
+	ivec3 step = ivec3(-1, 1, 1);
+	vec3 inv = abs(1.0 / d);
+	vec3 t = vec3(o.x - float(c.x), float(c.y + 1) - o.y, float(c.z + 1) - o.z) * inv;
+	ivec3 base = ivec3(tile.x, 0, tile.y);
+	float at = 0.0;
+	int end = min(target.z, lid);
+	for (int i = 0; i < 110 && at < SHADOW_DISTANCE && c.y < end; i++) {
+		ivec3 p = c + base;
+		if (is_solid(p) && (!is_partial(p) || meets_shape(p, o - vec3(c), d))) return true;
+		if (t.x < t.y && t.x < t.z) { at = t.x; t.x += inv.x; c.x--; }
+		else if (t.y < t.z) { at = t.y; t.y += inv.y; c.y++; }
+		else { at = t.z; t.z += inv.z; c.z++; }
+	}
+	return false;
+}
+
+struct Face { ivec4 at; bool top; vec3 colour; vec4 ao; vec4 sky; };
+Face face = Face(ivec4(-2147483647), false, vec3(0.0), vec4(0.0), vec4(0.0));
+Face pool = Face(ivec4(-2147483647), false, vec3(0.0), vec4(0.0), vec4(0.0));
+
+float corner(bool a, bool b, bool c) {
+	int n = int(a) + int(b) + int(c);
+	return n == 0 ? 1.0 : a && b || n == 3 ? 0.6 : n == 1 ? 0.87 : 0.74;
+}
+
+float block_noise(ivec3 p) {
+	uint h = uint(p.x * 73856093) ^ uint(p.y * 19349663) ^ uint(p.z * 83492791);
+	h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+	return float(h & 0xFFFFu) / 32767.5 - 1.0;
+}
+
+void load_face(int id, ivec3 p, bool top) {
+	if (face.at == ivec4(p, id) && face.top == top) return;
+	face.at = ivec4(p, id);
+	face.top = top;
+	face.colour = albedo(id, p.x, p.z, top);
+	if (look_kind(id) == LAVA) {
+		float crust = 1.0 + 0.3 * block_noise(p);
+		face.colour *= vec3(crust, crust * crust, crust);
+	}
+	ivec3 f = top ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
+	ivec3 up = top ? ivec3(0, 0, -1) : ivec3(0, 1, 0);
+	ivec3 q = p + f;
+	bool w = is_solid(q + ivec3(-1, 0, 0)), e = is_solid(q + ivec3(1, 0, 0)), n = is_solid(q + up), s = is_solid(q - up);
+	face.ao = vec4(corner(w, n, is_solid(q + up + ivec3(-1, 0, 0))), corner(e, n, is_solid(q + up + ivec3(1, 0, 0))),
+		corner(w, s, is_solid(q - up + ivec3(-1, 0, 0))), corner(e, s, is_solid(q - up + ivec3(1, 0, 0))));
+	ivec3 a = top ? q : q + ivec3(0, 1, 0);
+	ivec3 b = top ? q + ivec3(0, 0, 1) : q;
+	face.sky = vec4(sky_at(a), sky_at(a + ivec3(1, 0, 0)), sky_at(b), sky_at(b + ivec3(1, 0, 0)));
+}
+
+float mix4(vec4 c, vec2 f) { return mix(mix(c.x, c.y, f.x), mix(c.z, c.w, f.x), f.y); }
+
+/// The light on a spot of a block's face. `hit` is relative to the tile's corner.
+vec3 shade(int id, ivec3 p, vec3 hit, bool top, bool partial, int s) {
+	load_face(id, p, top);
+	float lambert = top ? 1.0 : max(0.0, sun.z + JITTER[s].y) / sun.y;
+	bool dark = false;
+	vec3 local = hit - vec3(p - ivec3(tile.x, 0, tile.y));
+	if (lambert > 0.0) {
+		vec3 o = hit;
+		if (top) o.y = (partial ? hit.y : float(p.y + 1)) + 1e-3;
+		else o.z = (partial ? hit.z : float(p.z - tile.y + 1)) + 1e-3;
+		dark = in_shadow(o, s);
+	}
+	vec2 f = vec2(local.x, top ? local.z : 1.0 - local.y);
+	float ao = mix4(face.ao, f), open = mix4(face.sky, f);
+	float ao_sun = max(0.0, 1.0 - light.w * (1.0 - ao));
+	float direct = dark ? 0.0 : light.y * lambert * ao_sun;
+	float ambient = light.x * min(ao, ao_sun) * (1.0 - grade.w * (0.85 - 0.85 * open));
+	float side = top ? 1.0 : SIDE;
+	float h = (1.0 + light.z * clamp((hit.y - 64.0) / 64.0, -1.0, 1.0)) * side;
+	float e = look_emission(id);
+	float glow = e > 0.0 ? (0.35 + e / 15.0 * 0.85) * side : 0.0;
+	return face.colour * max(vec3(glow), (ambient * sky_tint.xyz + direct * sun_tint.xyz) * h);
+}
+
+/// Where a ray has got to, and what it came through.
+struct Ray {
+	float y0, z0, t;
+	ivec2 cell;      // height, then z from the tile's base
+	bool top;
+	vec3 over;
+	float through;
+	int water;
+	float water_t;
+	ivec2 water_at;
+};
+
+int open_at(int x, int z) {
+	int wz = z + tile.y;
+	int c = chunk_at(x >> 4, wz >> 4);
+	if (c >= 0) return bitfieldExtract(columns[(c << 8) + ((wz & 15) << 4) + (x & 15)], 0, 16);
+	// Where the map has no chunk, as tall as the land a ray meets next. Rays below that show nothing.
+	for (int k = 1; k <= 21; k++) {
+		c = chunk_at(x >> 4, (wz >> 4) - k);
+		if (c >= 0) return bitfieldExtract(columns[(c << 8) + 240 + (x & 15)], 16, 16) + 1;
+	}
+	return 32767;
+}
+
+/// Moves a ray over the columns it crosses above their blocks, to the first cell with something in it or below.
+void skip(inout Ray r, int x) {
+	int z = r.cell.y;
+	int open = open_at(x, z);
+	bool moved = false;
+	for (int i = 0; i < 700; i++) {
+		if (r.y0 - (r.z0 - float(z)) / camera.y * camera.x < float(open)) break;
+		z--;
+		moved = true;
+		open = open_at(x, z);
+	}
+	if (moved) {
+		r.t = max(0.0, (r.z0 - float(z + 1)) / camera.y);
+		r.top = false;
+		r.cell = ivec2(int(ceil(r.y0 - r.t * camera.x)) - 1, z);
+	}
+	if (r.cell.x >= open) {
+		r.cell.x = open - 1;
+		r.t = (r.y0 - float(open)) / camera.x;
+		r.top = true;
+	}
+}
+
+void step_ray(inout Ray r) {
+	float ty = (r.y0 - float(r.cell.x)) / camera.x, tz = (r.z0 - float(r.cell.y)) / camera.y;
+	if (ty < tz) { r.t = ty; r.cell.x--; r.top = true; }
+	else { r.t = tz; r.cell.y--; r.top = false; }
+}
+
+/// Whether the ray meets one of a smaller block's boxes in its cell.
+bool enter_shape(int shape, float fx, inout Ray r) {
+	float ty = (r.y0 - float(r.cell.x)) / camera.x, tz = (r.z0 - float(r.cell.y)) / camera.y;
+	float t_out = min(ty, tz), best = 1e30;
+	bool top = r.top;
+	float py = r.y0 - float(r.cell.x), pz = r.z0 - float(r.cell.y);
+	for (uint i = boxes[shape], end = boxes[shape + 1]; i < end; i += 6u) {
+		if (fx < uintBitsToFloat(boxes[i]) || fx >= uintBitsToFloat(boxes[i + 3u])) continue;
+		float t_top = (py - uintBitsToFloat(boxes[i + 4u])) / camera.x, t_south = (pz - uintBitsToFloat(boxes[i + 5u])) / camera.y;
+		float enter = max(r.t, max(t_top, t_south));
+		float leave = min(t_out, min((py - uintBitsToFloat(boxes[i + 1u])) / camera.x, (pz - uintBitsToFloat(boxes[i + 2u])) / camera.y));
+		if (enter < leave && enter < best) { best = enter; top = enter == r.t ? r.top : t_top >= t_south; }
+	}
+	if (best == 1e30) return false;
+	r.t = best;
+	r.top = top;
+	return true;
+}
+
+/// Lays the water a ray came through over what it met below.
+vec3 mix_water(vec3 below, Ray r, int x, float fx, float t_hit, out float depth) {
+	ivec3 p = ivec3(x, r.water_at.x, r.water_at.y + tile.y);
+	if (pool.at != ivec4(p, r.water)) {
+		pool.at = ivec4(p, r.water);
+		pool.colour = albedo(r.water, p.x, p.z, true);
+		pool.sky = vec4(sky_at(p + ivec3(0, 1, 0)), sky_at(p + ivec3(1, 1, 0)), sky_at(p + ivec3(0, 1, 1)), sky_at(p + ivec3(1, 1, 1)));
+	}
+	vec3 o = vec3(float(x - tile.x) + fx, r.y0 - r.water_t * camera.x + 1e-3, r.z0 - r.water_t * camera.y);
+	bool dark = in_shadow(o, 4);
+	depth = max(0.0, t_hit - r.water_t);
+	vec3 c = pool.colour;
+	float peak = max(1e-4, max(c.x, max(c.y, c.z)));
+	vec3 pass = exp(-depth * (0.45 * (1.0 - c / peak) + 0.16));
+	float deep = (0.3 + 0.7 * exp(-depth / 18.0)) * (1.0 + light.z * clamp((float(p.y + 1) - 64.0) / 64.0, -1.0, 1.0));
+	float g = luma(c);
+	vec3 tint = max(vec3(0.0), g + (c - g) * 1.2) * (1.0 - pass) * deep;
+	float open = mix4(pool.sky, vec2(fx, o.z - float(r.water_at.y)));
+	return below * pass + tint * (light.x * (1.0 - grade.w * (0.85 - 0.85 * open)) + (dark ? 0.0 : light.y));
+}
+
+/// What the map wants to know of the spot a pixel shows, besides its colour: its height, the light on
+/// it at night, and whether a monster could stand there.
+uint ground = 0u;
+
+const int CAVE = 1, LID = 2; // window.w: a slice through the ground, or a dimension with a roof seen from under it
+
+/// The game's own light in a block: from blocks, then from the sky.
+ivec2 light_at(ivec3 p) {
+	if (p.y < tile.w || p.y >= world.z || chunk_at(p.x >> 4, p.z >> 4) < 0) return ivec2(0);
+	int s = place(p.x >> 4, p.z >> 4) * world.y + (p.y >> 4) - world.x;
+	int i = ((p.y & 15) << 8) | ((p.z & 15) << 4) | (p.x & 15), at = (s << 9) + (i >> 3), sh = (i & 7) << 2;
+	return ivec2((glow[at] >> sh) & 15u, (glow[at + 1024 * world.y * 512] >> sh) & 15u);
+}
+
+/// How a slice through the ground is lit: caves stay readable, light makes them glow, and lower ground fades to slate.
+vec3 shade_cave(int id, ivec3 p, vec3 hit, bool top) {
+	load_face(id, p, top);
+	vec3 local = hit - vec3(p - ivec3(tile.x, 0, tile.y));
+	float ao = mix4(face.ao, vec2(local.x, top ? local.z : 1.0 - local.y));
+	ivec2 l = light_at(top ? p + ivec3(0, 1, 0) : p + ivec3(0, 0, 1));
+	float warm = pow(float(l.x) / 15.0, 1.5), cool = pow(float(l.y) / 15.0 * 0.8, 1.5), e = look_emission(id);
+	float side = top ? 1.0 : SIDE;
+	if (window.w == LID) {
+		float lambert = top ? 1.0 : max(0.0, sun.z) / sun.y, ao_sun = max(0.0, 1.0 - light.w * (1.0 - ao));
+		vec3 o = hit;
+		if (top) o.y = float(p.y + 1) + 1e-3; else o.z = float(p.z - tile.y + 1) + 1e-3;
+		float key = lambert > 0.0 && !in_shadow(o, 4) ? 0.52 * lambert * ao_sun : 0.0;
+		vec3 c = 0.26 * min(ao, ao_sun) * vec3(1.0, 0.86, 0.84) + key * vec3(1.1, 1.0, 0.88) + pow(float(l.x) / 15.0, 1.5) * 0.7 * vec3(0.9, 0.75, 0.5) * ao;
+		if (e > 0.0) c = max(c, vec3(0.35 + e / 15.0 * 0.85));
+		return face.colour * c * side;
+	}
+	float fade = exp(min(0.0, hit.y - float(window.z) + 6.0) / 12.0);
+	vec3 c = (0.42 * vec3(0.92, 0.96, 1.08) + warm * vec3(0.9, 0.75, 0.5) + cool * vec3(0.6, 0.65, 0.75)) * ao * fade;
+	float peak = max(c.x, max(c.y, c.z));
+	if (peak > 0.5) c *= (0.5 + 0.3 * (1.0 - exp(-(peak - 0.5) / 0.3))) / peak;
+	if (e > 0.0) c = max(c, vec3(0.35 + e / 15.0 * 0.85));
+	return face.colour * c * side + vec3(0.008, 0.010, 0.015) * (1.0 - fade);
+}
+
+int block_light(ivec3 p) {
+	if (p.y < tile.w || p.y >= world.z || chunk_at(p.x >> 4, p.z >> 4) < 0) return 0;
+	int s = place(p.x >> 4, p.z >> 4) * world.y + (p.y >> 4) - world.x;
+	int i = ((p.y & 15) << 8) | ((p.z & 15) << 4) | (p.x & 15);
+	return int((glow[(s << 9) + (i >> 3)] >> ((i & 7) << 2)) & 15u);
+}
+
+void survey(ivec3 p, bool top, bool wet, bool whole) {
+	int lit = max(block_light(top ? p + ivec3(0, 1, 0) : p + ivec3(0, 0, 1)), int(look_emission(state(p))));
+	bool spawn = top && !wet && whole && lit == 0;
+	ground = uint(p.y + 2048) | (uint(lit) << 16) | (spawn ? 1u << 20 : 0u) | (wet ? 1u << 21 : 0u) | (1u << 31);
+}
+
+ivec3 marked = ivec3(-2147483647), marked_water = marked;
+bool marked_top = false;
+
+/// One ray's colour, distance and depth of water. False where the map has no data.
+bool trace(int x, float fx, float v, int s, out vec3 colour, out float far, out float water) {
+	Ray r;
+	r.y0 = float(tile.z);
+	r.z0 = camera.z + (v + r.y0 * camera.y) / camera.x;
+	r.t = 0.0;
+	r.cell = ivec2(tile.z - 1, int(floor(r.z0)));
+	r.top = true;
+	r.over = vec3(0.0);
+	r.through = 1.0;
+	r.water = NONE;
+	r.water_t = 0.0;
+	r.water_at = ivec2(0);
+	colour = vec3(0.0);
+	far = 0.0;
+	water = 0.0;
+	bool cut = window.w != 0, rock = cut;
+	int lowest = window.w == CAVE ? max(tile.w, window.z - 48) : tile.w;
+	if (!cut) skip(r, x);
+	for (int i = 0; i < 1200 && r.cell.x >= lowest; i++) {
+		ivec3 p = ivec3(x, r.cell.x, r.cell.y + tile.y);
+		int id = state(p);
+		if (id < 0) return false;
+		int kind = look_kind(id);
+		if (rock) {
+			// From where it's cut, through the rock to the first open space, but not far: deeper caves aren't here.
+			if (kind == SOLID || kind == LAVA) {
+				if (window.w == CAVE && r.cell.x < window.z - 10) break;
+				step_ray(r);
+				continue;
+			}
+			rock = false;
+			lid = r.cell.x + 1;
+		}
+		int shape = kind == SOLID || kind == GLASS ? look_shape(id) : 0;
+		if (shape != 0) {
+			float t_in = r.t;
+			bool hit = enter_shape(shape, fx, r);
+			if (look_wet(id) >= 0 && r.water < 0 && (!hit || r.t > t_in)) {
+				r.water = look_wet(id);
+				r.water_t = t_in;
+				r.water_at = r.cell;
+			}
+			if (!hit) kind = AIR;
+		}
+#ifdef MARK
+		if (kind == SOLID || kind == LAVA) {
+			if (p != marked || r.top != marked_top) mark_face(p, r.top);
+			marked = p;
+			marked_top = r.top;
+			return true;
+		}
+		if (kind == WATER && r.water < 0 && p != marked_water) {
+			mark_face(p, true);
+			marked_water = p;
+		}
+#endif
+		if (kind == SOLID || kind == LAVA) {
+			vec3 at = vec3(float(x - tile.x) + fx, r.y0 - r.t * camera.x, r.z0 - r.t * camera.y);
+			far = -(camera.x * at.y + camera.y * at.z) - camera.w;
+			colour = cut ? shade_cave(id, p, at, r.top) : shade(id, p, at, r.top, shape != 0, s);
+			if (r.through < 1.0) {
+				float own = max(0.05, luma(face.colour));
+				colour = colour * r.through + r.over * (luma(colour) / own);
+			}
+			if (s == 2) survey(r.water >= 0 ? ivec3(x, r.water_at.x, r.water_at.y + tile.y) : p, r.top || r.water >= 0, r.water >= 0, shape == 0 && kind == SOLID);
+			if (r.water >= 0) colour = mix_water(colour, r, x, fx, r.t, water);
+			return true;
+		}
+		if (kind == WATER) {
+			if (r.water < 0) { r.water = id; r.water_t = r.t; r.water_at = r.cell; }
+		} else if (kind == PLANT || kind == GLASS) {
+			float a = kind == PLANT ? 0.4 : 0.25;
+			r.over += r.through * a * albedo(id, p.x, p.z, true);
+			r.through *= 1.0 - a;
+		}
+		step_ray(r);
+		if (!cut) skip(r, x);
+	}
+	far = -(camera.x * (r.y0 - r.t * camera.x) + camera.y * (r.z0 - r.t * camera.y)) - camera.w;
+	colour = r.water >= 0 ? vec3(0.0) : rock ? vec3(0.022, 0.023, 0.027) : vec3(0.01, 0.01, 0.015);
+	if (r.water >= 0) colour = mix_water(colour, r, x, fx, r.water_t + 64.0, water);
+	return true;
+}
+
+uint level(float v) {
+	float c = clamp(v * grade.y, 0.0, 1.0);
+	return uint(floor((c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055) * 255.0 + 0.5));
+}
+
+#ifdef WIPE
+void main() { corners[gl_GlobalInvocationID.x].key = 0u; }
+#elif defined(SKY)
+void main() {
+	uint i = gl_GlobalInvocationID.x, key = corners[i].key;
+	if (key == 0u) return;
+	key--;
+	corners[i].open = sky_from(ivec3(int(key & 0xFFu) - 1 + tile.x, int(key >> 19) + tile.w, int((key >> 8) & 0x7FFu) - 64 + tile.y));
+}
+#else
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (px.x >= EDGE || px.y >= EDGE) return;
+	int gx = px.x - 1;
+	int x = tile.x + (gx >> 2);
+	vec3 sum = vec3(0.0);
+	float far = 0.0, wet = 0.0;
+	int known = 0;
+	for (int s = 0; s < 4; s++) {
+		vec3 c;
+		float d, w;
+		if (trace(x, (float(gx & 3) + SAMPLES[s].x) * 0.25, (float(px.y - 1) + SAMPLES[s].y) * 0.25, s, c, d, w)) {
+			sum += c;
+			far += d;
+			wet += w;
+			known++;
+		}
+	}
+#ifdef MARK
+	return;
+#endif
+	Traced o = Traced(0u, uintBitsToFloat(0x7FC00000u), 0.0, 0u);
+	if (known > 0) {
+		float k = float(known);
+		sum /= k;
+		float l = luma(sum);
+		vec3 c = l + (sum - l) * grade.x;
+		o.colour = (uint(known * 255 / 4) << 24) | (level(c.z) << 16) | (level(c.y) << 8) | level(c.x);
+		o.depth = far / k;
+		o.water = wet / k;
+		o.ground = ground;
+	}
+	work[target.y * EDGE * EDGE + px.y * EDGE + px.x] = o;
+}
+#endif

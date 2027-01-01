@@ -1,0 +1,133 @@
+// Draws a view of the map: its tiles at any zoom and turn, night and the lights in it, the chunk grid and
+// other overlays, and fog over what isn't known. The fog is a height field looked at through the same tilted
+// camera as the map, as in Java's fog.fsh.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8, binding = 0) writeonly uniform image2DArray to;
+layout(std430, binding = 1) readonly buffer Slime { uint slime[]; }; // the 256 by 256 chunks around the view, a bit each
+
+const vec3 MOON = vec3(0.27, 0.33, 0.49), WARM = vec3(1.15, 0.82, 0.50);
+const float NOISE_PERIOD = 512.0;
+
+vec4 known_at(vec2 p) { return textureLod(extra, vec3(clamp((p - mask.xy) / mask.z, vec2(0.002), vec2(0.998)), base.z), 0.0); }
+
+float noise_layer(vec2 n) {
+	float s = air.x / 1200.0;
+	return textureLod(extra, vec3(fract(n + vec2(5.0, 2.0) * s), 0.0), 0.0).r * 0.55 + textureLod(extra, vec3(fract(n + vec2(-8.0, 3.0) * s), 0.0), 0.0).g * 0.3
+		+ textureLod(extra, vec3(fract(n + vec2(13.0, -9.0) * s), 0.0), 0.0).b * 0.15;
+}
+
+float noise_at(vec2 p) {
+	float steps = floor(log2(air.y)), part = log2(air.y) - steps;
+	vec2 coarse = air.zw + p / (NOISE_PERIOD * exp2(steps + 1.0));
+	float fine = noise_layer(coarse * 2.0);
+	return part < 0.01 ? fine : mix(fine, noise_layer(coarse), part);
+}
+
+float tall;
+
+float thickness(vec2 p, float known) {
+	if (known >= 0.95) return 0.0;
+	float n = noise_at(p), unknown = 1.0 - known;
+	float amount = smoothstep(0.12, 0.75, unknown + (n - 0.5) * 1.5 * smoothstep(0.0, 0.35, unknown));
+	return tall * amount * (0.45 + 0.75 * n);
+}
+
+vec4 fog(vec2 p, float night) {
+	bool cave = (base.w & CAVE) != 0, smoke = (base.w & SMOKE) != 0;
+	tall = cave ? 4.0 : 10.0;
+	vec4 k = known_at(p);
+	vec4 far = known_at(p + vec2(0.0, tall * COS));
+	if (k.g >= 0.998 && far.g >= 0.998) return vec4(0.0);
+	vec3 lit = cave ? vec3(0.24, 0.26, 0.33) : smoke ? vec3(0.26, 0.22, 0.21) : vec3(0.97, 0.97, 0.99);
+	vec3 shade = cave ? vec3(0.035, 0.04, 0.055) : smoke ? vec3(0.07, 0.055, 0.055) : vec3(0.48, 0.55, 0.67);
+	vec2 q = floor(p / max(place.z, 0.05));
+	float jitter = fract(sin(dot(mod(q, 1024.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+	vec2 to_sun = vec2(-9.0, -3.6) * air.y;
+	vec3 colour = vec3(0.0);
+	float alpha = 0.0;
+	int layers = (base.w & FAST) != 0 ? 2 : 8;
+	for (int i = 0; i < layers && alpha < 0.985; i++) {
+		float h = tall * (1.0 - (float(i) + 0.5 + jitter * 0.6) / float(layers));
+		vec2 g = p + vec2(0.0, h * COS);
+		float th = thickness(g, known_at(g).g);
+		float a = smoothstep(h - 1.4, h + 1.4, th) * smoothstep(0.0, 0.15, th);
+		if (a <= 0.002) continue;
+		float shadow = 0.0;
+		if (layers > 2) shadow = clamp((thickness(g + to_sun, known_at(g + to_sun).r) - th) / tall * 2.2, 0.0, 1.0);
+		float l = clamp(0.5 + 0.7 * (h / tall) - shadow * 0.7, 0.0, 1.0);
+		float own = (1.0 - alpha) * a * (layers > 2 ? 0.45 : 0.85);
+		colour += own * mix(shade, lit, l);
+		alpha += own;
+	}
+	float low = smoothstep(0.5, 2.5, thickness(p, k.g));
+	colour += (1.0 - alpha) * low * shade;
+	alpha += (1.0 - alpha) * low;
+	alpha *= 1.0 - 0.85 * smoothstep(0.45, 0.95, cave ? k.r : k.g);
+	float empty = 1.0 - smoothstep(0.3, 0.85, k.r);
+	vec3 cover = alpha > 0.02 ? colour / max(alpha, 1e-3) : mix(shade, lit, 0.7);
+	cover = min(cover, vec3(1.0));
+	alpha += (1.0 - alpha) * empty;
+	return vec4(cover * mix(vec3(1.0), vec3(0.27, 0.33, 0.49), night), alpha);
+}
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (px.x >= size.x || px.y >= size.y) return;
+	vec2 half_size = vec2(size.xy) * 0.5, d = vec2(px) + 0.5 - half_size;
+	float cover = 1.0;
+	if ((base.w & ROUND) != 0) {
+		cover = clamp(half_size.x - length(d) + 0.5, 0.0, 1.0);
+		if (cover == 0.0) { imageStore(to, ivec3(px, size.z), vec4(0.0)); return; }
+	}
+	vec2 p = place.xy + vec2(turn.x * d.x + turn.y * d.y, turn.x * d.y - turn.y * d.x) * place.z;
+	float night = turn.z;
+	vec2 uv;
+	int got, layer = find(p, size.w, uv, got);
+	vec4 c = vec4(0.0);
+	if (layer >= 0) {
+		float level = log2(max(place.z * 4.0, 1e-4)) - float(got);
+		vec2 at = uv * 512.0;
+		if (level < 0.0) {
+			// Magnified: whole pixels with a screen pixel's blend between them.
+			vec2 i = floor(at), f = at - i;
+			at = i + 0.5 + clamp((f - 0.5) * exp2(-level), -0.5, 0.5);
+		}
+		float edge = 0.5 * exp2(max(level, 0.0));
+		c = textureLod(pictures, vec3(clamp(at, vec2(edge), vec2(512.0 - edge)) / 512.0, layer), clamp(level, 0.0, 5.0));
+		if (got == 0 && (night > 0.0 || lines.x > 0.0 || lines.y > 0.0 || lines.z > 0.0)) {
+			vec2 s = uv * 256.0 - 0.5, i = floor(s), f = s - i;
+			float glow = 0.0;
+			uint here = 0u;
+			for (int k = 0; k < 4; k++) {
+				ivec2 o = ivec2(k & 1, k >> 1);
+				uint g = packUnorm4x8(texelFetch(spots, ivec3(clamp(ivec2(i) + o, ivec2(0), ivec2(255)), layer), 0));
+				glow += float((g >> 16) & 15u) / 15.0 * (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+				if (k == int(f.x > 0.5) + 2 * int(f.y > 0.5)) here = g;
+			}
+			if ((here >> 31) != 0u) {
+				float y = float(int(here & 0xFFFFu) - 2048 + 1);
+				vec2 block = vec2(p.x, (p.y + float(base.y) * 128.0 + y * COS) / SIN);
+				vec2 in_chunk = vec2(mod(block.x + float(chunk.x & 15), 16.0), mod(block.y, 16.0));
+				ivec2 ch = ivec2((chunk.x + int(floor(block.x))) >> 4, int(floor(block.y / 16.0)));
+				if (lines.y > 0.0) {
+					ivec2 t = ch - chunk.yz;
+					if (all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, ivec2(256))) && ((slime[t.y * 8 + (t.x >> 5)] >> (t.x & 31)) & 1u) != 0u) c.rgb = mix(c.rgb, vec3(0.36, 0.85, 0.30), 0.38);
+				}
+				if (lines.z > 0.0 && ((here >> 20) & 1u) != 0u) c.rgb = mix(c.rgb, vec3(1.0, 0.25, 0.2), 0.42);
+				if (lines.x > 0.0) {
+					float w = max(place.z * 0.75, 0.06);
+					vec2 e = min(in_chunk, 16.0 - in_chunk);
+					float on = max(1.0 - smoothstep(w * 0.5, w, e.x), 1.0 - smoothstep(w * 0.5, w * 1.3, e.y));
+					c.rgb = mix(c.rgb, vec3(0.05), on * 0.45);
+				}
+			}
+			c.rgb = min(c.rgb * (mix(vec3(1.0), MOON, night) + WARM * (pow(glow, 0.9) * 1.35 * night)), vec3(1.0));
+		} else c.rgb *= mix(vec3(1.0), MOON, night);
+	}
+	if ((base.w & NO_FOG) == 0) {
+		vec4 f = fog(p, night);
+		c = vec4(mix(c.rgb, f.rgb, f.a), max(c.a, f.a));
+	}
+	imageStore(to, ivec3(px, size.z), vec4(c.rgb, c.a * cover * place.w));
+}

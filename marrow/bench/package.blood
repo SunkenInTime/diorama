@@ -1,0 +1,4 @@
+Package {
+    name: "diorama"
+    entry: "diorama.bench.main"
+}
