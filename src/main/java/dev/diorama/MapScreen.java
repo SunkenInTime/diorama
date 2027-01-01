@@ -549,10 +549,11 @@ public final class MapScreen extends Screen {
 		Projection.setFacing(now);
 		this.closeOtherMap();
 		MapSession.facingChanged();
-		// The block under the mouse was the old facing's.
+		// The block under the mouse was the old facing's, and so were the chunks picks read.
 		this.spotU = Integer.MIN_VALUE;
 		this.spot = null;
 		this.spotRequest = null;
+		this.liftedSource = null;
 		this.centerU = Projection.u(worldX, worldZ);
 		this.centerV = Projection.v(worldX, y, worldZ);
 		this.facingButton.setMessage(facingLetter());
@@ -1211,20 +1212,24 @@ public final class MapScreen extends Screen {
 	/** The map's chunks with the floating land taken off, for picks; see {@link #lifted}. */
 	private @Nullable LiftedSource liftedSource;
 	private long liftedAt;
-	/** A lifted source answers for this long: it keeps the chunks as it first read them. */
+	private int liftedChanges;
+	/** A lifted source is made again this long after the last at the soonest: finding the land is a bake thread's work, not a frame's. */
 	private static final long LIFTED_MS = 1000;
 
 	/**
 	 * The map's chunks with the floating land taken off, as the ground behind it was drawn from.
-	 * Kept for a moment, so moving the mouse over the ground doesn't find the land again for
-	 * every block.
+	 * It keeps the chunks as it first read them, so it's made again once blocks have changed, a
+	 * chunk has arrived or the map has turned ({@link UnderMap#changes}), and kept as long as none has.
 	 */
 	private LiftedSource lifted(MapLevel map, BlockLooks looks) {
 		long now = System.currentTimeMillis();
-		if (this.liftedSource == null || now - this.liftedAt > LIFTED_MS) {
+		UnderMap under = map.under();
+		int changes = under == null ? 0 : under.changes();
+		if (this.liftedSource == null || changes != this.liftedChanges && now - this.liftedAt > LIFTED_MS) {
 			PinnedSource pinned = new PinnedSource(map);
 			this.liftedSource = new LiftedSource(pinned, new FloatingLand(pinned, looks));
 			this.liftedAt = now;
+			this.liftedChanges = changes;
 		}
 		return this.liftedSource;
 	}

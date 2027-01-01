@@ -76,6 +76,7 @@ public final class GroundOpening {
 		if (under == null || this.radius <= 0 || Math.abs(u - this.u) > MapViewport.OPENING_REACH || Math.abs(v - this.v) > MapViewport.OPENING_REACH) {
 			return false;
 		}
-		return (Double.isInfinite(this.radius) || Math.hypot(u - this.u, v - this.v) < this.radius) && under.landOver(u, v) >= this.fromY;
+		// By the block's middle, as the opening is drawn along whole blocks.
+		return (Double.isInfinite(this.radius) || Math.hypot(Math.floor(u) + 0.5 - this.u, Math.floor(v) + 0.5 - this.v) < this.radius) && under.landOver(u, v) >= this.fromY;
 	}
 }
