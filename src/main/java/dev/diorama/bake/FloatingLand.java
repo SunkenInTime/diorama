@@ -217,8 +217,17 @@ public final class FloatingLand {
 	}
 
 	/**
+	 * How many columns into the ground it stands on a floating piece's own blocks are followed: a
+	 * pillar up to an island runs on up through it, and those top blocks are the island's.
+	 */
+	private static final int CAP_REACH = 2;
+
+	/**
 	 * From what height up each column of a chunk is floating land, indexed {@code (z << 4) | x},
-	 * {@link Short#MAX_VALUE} where none is; null when nothing in the chunk floats.
+	 * {@link Short#MAX_VALUE} where none is; null when nothing in the chunk floats. A column a
+	 * floating piece stands on, as a pillar built up to an island, is that piece's from its underside
+	 * up, as far as {@link #CAP_REACH} columns in: otherwise the island's blocks over the pillar
+	 * would stay behind as a cap on it.
 	 */
 	public short @Nullable [] lift(int chunkX, int chunkZ) {
 		long key = key(chunkX, chunkZ);
@@ -226,15 +235,56 @@ public final class FloatingLand {
 			return this.lifts.get(key);
 		}
 		short[] lift = null;
-		Columns columns = this.columns(chunkX, chunkZ);
-		if (columns != null && columns.any) {
+		boolean any = false;
+		for (int side = 0; side < 9 && !any; side++) {
+			Columns beside = this.columns(chunkX + side % 3 - 1, chunkZ + side / 3 - 1);
+			any = beside != null && beside.any;
+		}
+		if (any && this.columns(chunkX, chunkZ) != null) {
+			int edge = 16 + 2 * CAP_REACH;
+			int x0 = (chunkX << 4) - CAP_REACH;
+			int z0 = (chunkZ << 4) - CAP_REACH;
+			short[] from = new short[edge * edge];
+			// One above the highest solid block of the columns that stand on the ground, the lowest there is for the rest.
+			short[] ground = new short[edge * edge];
+			Arrays.fill(from, Short.MAX_VALUE);
+			Arrays.fill(ground, Short.MIN_VALUE);
+			for (int g = 0; g < edge * edge; g++) {
+				int x = x0 + g % edge;
+				int z = z0 + g / edge;
+				Columns columns = this.columns(x >> 4, z >> 4);
+				if (columns == null) {
+					continue;
+				}
+				int i = ((z & 15) << 4) | (x & 15);
+				if (columns.bottom[i] == Short.MAX_VALUE) {
+					ground[g] = columns.top[i];
+				} else if (this.decide(x, z) == FLOATING) {
+					from[g] = columns.bottom[i];
+				}
+			}
+			for (int ring = 0; ring < CAP_REACH; ring++) {
+				short[] next = from.clone();
+				for (int gz = 1; gz < edge - 1; gz++) {
+					for (int gx = 1; gx < edge - 1; gx++) {
+						int g = gz * edge + gx;
+						// Ground only, and the lowest underside that reaches it: two pieces can stand on one pillar.
+						int low = Math.min(Math.min(from[g - 1], from[g + 1]), Math.min(from[g - edge], from[g + edge]));
+						if (low < ground[g] && low < from[g]) {
+							next[g] = (short) low;
+						}
+					}
+				}
+				from = next;
+			}
 			for (int i = 0; i < 256; i++) {
-				if (columns.bottom[i] != Short.MAX_VALUE && this.decide((chunkX << 4) + (i & 15), (chunkZ << 4) + (i >> 4)) == FLOATING) {
+				short height = from[((i >> 4) + CAP_REACH) * edge + (i & 15) + CAP_REACH];
+				if (height != Short.MAX_VALUE) {
 					if (lift == null) {
 						lift = new short[256];
 						Arrays.fill(lift, Short.MAX_VALUE);
 					}
-					lift[i] = columns.bottom[i];
+					lift[i] = height;
 				}
 			}
 		}
@@ -288,11 +338,17 @@ public final class FloatingLand {
 					continue;
 				}
 				Columns columns = this.columns(chunkX, chunkZ);
-				if (columns == null || !columns.any) {
+				if (columns == null) {
+					continue;
+				}
+				short[] lift = this.lift(chunkX, chunkZ);
+				if (lift == null && !columns.any) {
 					continue;
 				}
 				for (int i = 0; i < 256; i++) {
-					int bottom = columns.bottom[i];
+					// Floating from where the chunk's columns are lifted; else its own land, if that may yet float.
+					boolean floats = lift != null && lift[i] != Short.MAX_VALUE;
+					int bottom = floats ? lift[i] : columns.bottom[i];
 					if (bottom == Short.MAX_VALUE) {
 						continue;
 					}
@@ -308,7 +364,7 @@ public final class FloatingLand {
 					if (row1 < -1 || row0 > size) {
 						continue;
 					}
-					byte state = this.decide(x, z);
+					byte state = floats ? FLOATING : this.decide(x, z);
 					if (state != FLOATING && state != UNDECIDED) {
 						continue;
 					}
