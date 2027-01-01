@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Check out the tagged commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check the tag names the API version
         run: |
@@ -52,13 +52,13 @@ jobs:
           fi
 
       - name: Check out gh-pages
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: gh-pages
           path: pages
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "25"
