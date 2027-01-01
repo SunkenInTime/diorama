@@ -77,6 +77,8 @@ public final class UnderMap {
 		/** {@link FloatingLand.Cast#floating} as the picture was last made for; null before the first. Never written to. */
 		long @Nullable [] floating;
 		boolean baked;
+		/** A bake has landed, so the saved picture has been read: one that failed leaves it for the next to read. */
+		boolean read;
 		boolean baking;
 		/** Land that may float once more chunks are known is drawn on the tile. */
 		boolean undecided;
@@ -290,7 +292,7 @@ public final class UnderMap {
 				continue;
 			}
 			BitSet blocks = entry.dirtyAll ? null : (BitSet) entry.dirty.clone();
-			boolean first = !entry.baked;
+			boolean first = !entry.read;
 			entry.dirtyAll = false;
 			entry.recast = false;
 			entry.dirty.clear();
@@ -337,6 +339,7 @@ public final class UnderMap {
 			return;
 		}
 		entry.failures = 0;
+		entry.read = true;
 		entry.undecided = baked.undecided;
 		entry.floating = baked.floating;
 		if (baked.same) {
