@@ -101,7 +101,7 @@ public final class Settings {
 	/** Whether the sky view is drawn by day, at night, or as the world's time has it; see {@code NightLook}. */
 	public DayNight dayNight = DayNight.FOLLOW;
 	public boolean autoCaves = true;
-	/** The minimap shows the ground the player is on while land floating far above is drawn over them; see {@code UnderMap}. */
+	/** The minimap and the map show the ground the player is on while land floating far above is drawn over them; see {@code UnderMap}. */
 	public boolean groundUnderFloating = true;
 	/** Keep the surface view while only a roof is overhead; see {@link MapSession#autoLayer}. */
 	public boolean preferSurface = true;

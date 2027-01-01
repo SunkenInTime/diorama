@@ -160,11 +160,12 @@ public final class UnderMap {
 
 	/**
 	 * The y of the lowest block of the floating land drawn over map point {@code (u, v)}, or
-	 * {@link Integer#MIN_VALUE} where none is, or none that a picture shows the ground behind.
+	 * {@link Integer#MIN_VALUE} where none is, or none that a picture shows the ground behind. Asks
+	 * for nothing: see {@link #wantAround}.
 	 */
 	public int landOver(double u, double v) {
-		Entry entry = this.ask((int) Math.floor(u / Projection.TILE_UNITS), (int) Math.floor(v / Projection.TILE_UNITS));
-		if (entry.shown == null) {
+		Entry entry = this.entries.get(place((int) Math.floor(u / Projection.TILE_UNITS), (int) Math.floor(v / Projection.TILE_UNITS)));
+		if (entry == null || entry.shown == null) {
 			return Integer.MIN_VALUE;
 		}
 		int column = (int) Math.floor(u) - Math.floorDiv((int) Math.floor(u), Projection.TILE_UNITS) * Projection.TILE_UNITS;

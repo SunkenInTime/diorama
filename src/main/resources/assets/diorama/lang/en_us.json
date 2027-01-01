@@ -309,7 +309,7 @@
 	"diorama.settings.game_time.tooltip": "Shows the time of day under the minimap, with or without the day number. It turns blue once it's dark enough to sleep. In the Nether and the End it's the Overworld's time.",
 	"diorama.settings.auto_caves.tooltip": "When you're underground, the minimap and the map show the cave you're in instead of the surface above.",
 	"diorama.settings.prefer_surface.tooltip": "Keep the surface view while only a roof is over your head, like in a house, and switch to caves once you're really below ground.",
-	"diorama.settings.ground_under_floating.tooltip": "The map is drawn at an angle, so an island or a build floating far above can land right on top of you. When it does, the minimap shows the ground you're standing on instead.",
+	"diorama.settings.ground_under_floating.tooltip": "The map is drawn at an angle, so an island or a build floating far above can land right on top of you. When it does, the minimap and the map show the ground you're standing on instead.",
 	"diorama.settings.legible_caves.tooltip": "Shade caves by depth: ground further below you fades to dark slate, and the map shows your own cave instead of seeing through the rock. Off, it shows caves, mineshafts and lava in the rock below you.",
 	"diorama.settings.position.tooltip": "Where the minimap sits on the screen. Drag it anywhere, or put it in a corner.",
 	"diorama.settings.corner.tooltip": "Puts the minimap in the next corner of the screen.",

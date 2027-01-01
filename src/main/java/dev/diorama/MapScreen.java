@@ -1,6 +1,11 @@
 package dev.diorama;
 
 import dev.diorama.bake.BlockLooks;
+import dev.diorama.bake.FloatingLand;
+import dev.diorama.bake.LiftedSource;
+import dev.diorama.bake.PinnedSource;
+import dev.diorama.render.GroundOpening;
+import dev.diorama.render.UnderMap;
 import dev.diorama.api.DimensionId;
 import dev.diorama.render.AddonOverlay;
 import dev.diorama.bake.MapPick;
@@ -122,6 +127,8 @@ public final class MapScreen extends Screen {
 	private static final Component[] TAB_NAMES = {Component.translatable("diorama.map.surface"), Component.translatable("diorama.map.caves")};
 
 	private final MapViewport viewport = new MapViewport();
+	/** The ground behind floating land, open around the player while that land is drawn over them, as on the minimap. */
+	private final GroundOpening opening = new GroundOpening();
 	private double centerU;
 	private double centerV;
 	private double zoom = 2.0;
@@ -649,6 +656,7 @@ public final class MapScreen extends Screen {
 			// already this frame's, which the measuring tool picks its block through.
 			this.draw.follow(view, this.font, this.dimension(), graphics.mouseX(), graphics.mouseY());
 		}
+		this.opening.update(this.viewport, this.underMap(session), playerU, playerV, pos.y, MapViewport.OPENING_REACH);
 		// Held lights belong to this dimension's map, not one shown from elsewhere.
 		this.viewport.draw(graphics, shown, view, elsewhere ? 0 : overlayBits(session), !elsewhere && Settings.get().claims != Settings.ClaimsShown.OFF, !elsewhere,
 			elsewhere ? null : () -> session.lights().draw(graphics, view, graphics.partialTicks(), 1, ServerRules.radarAllowed() && Settings.get().radarOnMap));
@@ -1195,6 +1203,32 @@ public final class MapScreen extends Screen {
 		return items;
 	}
 
+	/** The ground behind floating land for the map shown, or null where it shows none: a cave view, another dimension, the setting off. */
+	private @Nullable UnderMap underMap(MapSession session) {
+		return this.otherDimension == null && this.layer == TileKey.SURFACE && Settings.get().groundUnderFloating ? session.map().under() : null;
+	}
+
+	/** The map's chunks with the floating land taken off, for picks; see {@link #lifted}. */
+	private @Nullable LiftedSource liftedSource;
+	private long liftedAt;
+	/** A lifted source answers for this long: it keeps the chunks as it first read them. */
+	private static final long LIFTED_MS = 1000;
+
+	/**
+	 * The map's chunks with the floating land taken off, as the ground behind it was drawn from.
+	 * Kept for a moment, so moving the mouse over the ground doesn't find the land again for
+	 * every block.
+	 */
+	private LiftedSource lifted(MapLevel map, BlockLooks looks) {
+		long now = System.currentTimeMillis();
+		if (this.liftedSource == null || now - this.liftedAt > LIFTED_MS) {
+			PinnedSource pinned = new PinnedSource(map);
+			this.liftedSource = new LiftedSource(pinned, new FloatingLand(pinned, looks));
+			this.liftedAt = now;
+		}
+		return this.liftedSource;
+	}
+
 	/** How long a right-click waits for a spot from a saved tile before opening the menu without it. */
 	private static final long SPOT_WAIT_MS = 50;
 
@@ -1225,7 +1259,9 @@ public final class MapScreen extends Screen {
 			return this.shownMap(session).savedSpot(this.layer, u, v, looks, false);
 		}
 		TileKey tile = new TileKey(this.layer, (int) Math.floor(u / Projection.TILE_UNITS), (int) Math.floor(v / Projection.TILE_UNITS));
-		MapPick pick = new MapPick(session.map(), looks, tile, session.map().fogOfWar());
+		// Where the map shows the ground behind floating land, that ground is what's picked.
+		boolean ground = this.opening.shows(this.underMap(session), u, mapV);
+		MapPick pick = new MapPick(ground ? this.lifted(session.map(), looks) : session.map(), looks, tile, session.map().fogOfWar());
 		if (session.map().savedMap() != null) {
 			// Where the chunks are gone, the saved tile answers, off this thread.
 			pick.withoutGuesses();
