@@ -268,11 +268,9 @@ public final class FloatingLand {
 				for (int gz = 1; gz < edge - 1; gz++) {
 					for (int gx = 1; gx < edge - 1; gx++) {
 						int g = gz * edge + gx;
-						if (from[g] != Short.MAX_VALUE) {
-							continue;
-						}
+						// Ground only, and the lowest underside that reaches it: two pieces can stand on one pillar.
 						int low = Math.min(Math.min(from[g - 1], from[g + 1]), Math.min(from[g - edge], from[g + edge]));
-						if (low < ground[g]) {
+						if (low < ground[g] && low < from[g]) {
 							next[g] = (short) low;
 						}
 					}
