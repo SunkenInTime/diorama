@@ -98,8 +98,9 @@ final class FloatingLandTest {
 		}
 
 		int[] mapOff = fullMap(context, "floating-01-off-map");
-		if (!lime(mapOff[0]) || mapOff[1] != top + 1) {
-			throw new AssertionError("With See under islands off, the map should show the island by the arrow and pick it at y " + (top + 1) + ", got " + hex(mapOff[0]) + " and y " + mapOff[1]);
+		if (!lime(mapOff[0]) || mapOff[1] != top + 1 || mapOff[2] != top + 1) {
+			throw new AssertionError("With See under islands off, the map should show the island by the arrow and pick it at y " + (top + 1) + ", got " + hex(mapOff[0]) + " and y " + mapOff[1]
+				+ ", and y " + mapOff[2] + " at the arrow");
 		}
 
 		context.runOnClient(mc -> Settings.get().groundUnderFloating = true);
@@ -129,6 +130,10 @@ final class FloatingLandTest {
 		int[] mapOn = fullMap(context, "floating-02-on-map");
 		if (!red(mapOn[0]) || mapOn[1] != g) {
 			throw new AssertionError("With See under islands on, the map should show the red floor by the arrow and pick it at y " + g + ", got " + hex(mapOn[0]) + " and y " + mapOn[1]);
+		}
+		// Right at the arrow the island's middle is drawn, where the pillar runs up through it: those blocks are the island's, and go with it.
+		if (mapOn[2] != g) {
+			throw new AssertionError("The island's blocks over the pillar up to it should go with the island, and the map pick the floor at y " + g + " at the arrow, got y " + mapOn[2]);
 		}
 		if (System.getenv("DIORAMA_GIF") != null) {
 			walk(context, world, x0, g, z0);
@@ -305,8 +310,9 @@ final class FloatingLandTest {
 
 	/**
 	 * The full map, opened on the player and zoomed in: the screen's colour a little up and left of
-	 * the arrow (three and a half blocks west, two and a half map rows up), and the y a player
-	 * would stand at on what the map picks there, as its right-click menu and tooltip do.
+	 * the arrow (three and a half blocks west, two and a half map rows up), the y a player would
+	 * stand at on what the map picks there, as its right-click menu and tooltip do, and the same
+	 * right at the arrow.
 	 */
 	private static int[] fullMap(ClientGameTestContext context, String name) {
 		context.setScreen(MapScreen::new);
@@ -332,21 +338,26 @@ final class FloatingLandTest {
 			double scale = mc.getWindow().getGuiScale();
 			return new int[] {(int) ((mc.getWindow().getGuiScaledWidth() / 2.0 - 14) * scale), (int) ((mc.getWindow().getGuiScaledHeight() / 2.0 - 10) * scale)};
 		});
-		int y = context.computeOnClient(mc -> {
-			try {
-				java.lang.reflect.Method pick = MapScreen.class.getDeclaredMethod("spotAtMap", double.class, double.class, boolean.class);
-				pick.setAccessible(true);
-				double u = Projection.u(mc.player.getX(), mc.player.getZ()) - 3.5;
-				double v = Projection.v(mc.player.getX(), mc.player.getY(), mc.player.getZ()) - 2.5;
-				MapLevel.Spot spot = ((java.util.concurrent.CompletableFuture<MapLevel.Spot>) pick.invoke(mc.gui.screen(), u, v, false)).getNow(null);
-				return spot == null || spot.pos() == null ? Integer.MIN_VALUE : spot.pos().getY();
-			} catch (ReflectiveOperationException e) {
-				throw new AssertionError("MapScreen has no method spotAtMap", e);
-			}
-		});
+		int[] y = new int[2];
+		for (int i = 0; i < 2; i++) {
+			double west = i == 0 ? 3.5 : 0;
+			double up = i == 0 ? 2.5 : 0;
+			y[i] = context.computeOnClient(mc -> {
+				try {
+					java.lang.reflect.Method pick = MapScreen.class.getDeclaredMethod("spotAtMap", double.class, double.class, boolean.class);
+					pick.setAccessible(true);
+					double u = Projection.u(mc.player.getX(), mc.player.getZ()) - west;
+					double v = Projection.v(mc.player.getX(), mc.player.getY(), mc.player.getZ()) - up;
+					MapLevel.Spot spot = ((java.util.concurrent.CompletableFuture<MapLevel.Spot>) pick.invoke(mc.gui.screen(), u, v, false)).getNow(null);
+					return spot == null || spot.pos() == null ? Integer.MIN_VALUE : spot.pos().getY();
+				} catch (ReflectiveOperationException e) {
+					throw new AssertionError("MapScreen has no method spotAtMap", e);
+				}
+			});
+		}
 		context.setScreen(() -> null);
 		context.waitTicks(5);
-		return new int[] {shot.getRGB(at[0], at[1]) & 0xFFFFFF, y};
+		return new int[] {shot.getRGB(at[0], at[1]) & 0xFFFFFF, y[0], y[1]};
 	}
 
 	/** The y of the lowest block of the floating land drawn over the player, as the minimap asks. */
