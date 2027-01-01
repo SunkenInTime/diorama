@@ -117,6 +117,8 @@ final class LanRejoinTest {
 		}
 		Path from = context.computeOnClient(mc -> WorldKey.folder(key));
 		Path to = context.computeOnClient(mc -> WorldKey.folder(WorldKey.key("server", address) + key.substring(joined.length())));
+		// The next client tick starts the background save that awaitFolder waits for.
+		context.waitFor(mc -> MapSession.get() == null, 1200);
 		dev.diorama.render.MapLevel.awaitFolder(from);
 		try {
 			java.nio.file.Files.move(from, to);
