@@ -2,11 +2,14 @@ package dev.diorama.test;
 
 import dev.diorama.Diorama;
 import dev.diorama.Facing;
+import dev.diorama.MapScreen;
 import dev.diorama.MapSession;
 import dev.diorama.MinimapHud;
 import dev.diorama.Projection;
 import dev.diorama.Settings;
 import dev.diorama.data.TileStore;
+import dev.diorama.render.GroundOpening;
+import dev.diorama.render.MapLevel;
 import dev.diorama.render.UnderMap;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -94,6 +97,11 @@ final class FloatingLandTest {
 			throw new AssertionError("With See under islands off, the minimap should show the island by the arrow, got " + hex(off));
 		}
 
+		int[] mapOff = fullMap(context, "floating-01-off-map");
+		if (!lime(mapOff[0]) || mapOff[1] != top + 1) {
+			throw new AssertionError("With See under islands off, the map should show the island by the arrow and pick it at y " + (top + 1) + ", got " + hex(mapOff[0]) + " and y " + mapOff[1]);
+		}
+
 		context.runOnClient(mc -> Settings.get().groundUnderFloating = true);
 		int over = Integer.MIN_VALUE;
 		for (int i = 0; i < 600 && over == Integer.MIN_VALUE; i++) {
@@ -116,6 +124,11 @@ final class FloatingLandTest {
 		context.runOnClient(mc -> Settings.get().minimapShape = shape);
 		if (!red(round)) {
 			throw new AssertionError("On a round minimap too the red floor should show by the arrow, got " + hex(round));
+		}
+		// The map shows the same ground, and what's picked there is the floor, not the island over it.
+		int[] mapOn = fullMap(context, "floating-02-on-map");
+		if (!red(mapOn[0]) || mapOn[1] != g) {
+			throw new AssertionError("With See under islands on, the map should show the red floor by the arrow and pick it at y " + g + ", got " + hex(mapOn[0]) + " and y " + mapOn[1]);
 		}
 		if (System.getenv("DIORAMA_GIF") != null) {
 			walk(context, world, x0, g, z0);
@@ -222,11 +235,11 @@ final class FloatingLandTest {
 	/** How long the minimap takes to open the ground, which has no setter: set here only. */
 	private static void openMs(long ms) {
 		try {
-			java.lang.reflect.Field field = MinimapHud.class.getDeclaredField("openMs");
+			java.lang.reflect.Field field = GroundOpening.class.getDeclaredField("openMs");
 			field.setAccessible(true);
 			field.setLong(null, ms);
 		} catch (ReflectiveOperationException e) {
-			throw new AssertionError("MinimapHud has no field openMs", e);
+			throw new AssertionError("GroundOpening has no field openMs", e);
 		}
 	}
 
@@ -288,6 +301,52 @@ final class FloatingLandTest {
 		int bx = facing.worldBlockX(tx1, tz1);
 		int bz = facing.worldBlockZ(tx1, tz1);
 		return Math.min(ax, bx) + (y0 == null ? " " : " " + y0 + " ") + Math.min(az, bz) + " " + Math.max(ax, bx) + (y1 == null ? " " : " " + y1 + " ") + Math.max(az, bz);
+	}
+
+	/**
+	 * The full map, opened on the player and zoomed in: the screen's colour a little up and left of
+	 * the arrow (three and a half blocks west, two and a half map rows up), and the y a player
+	 * would stand at on what the map picks there, as its right-click menu and tooltip do.
+	 */
+	private static int[] fullMap(ClientGameTestContext context, String name) {
+		context.setScreen(MapScreen::new);
+		context.waitTicks(5);
+		context.runOnClient(mc -> {
+			try {
+				java.lang.reflect.Field zoom = MapScreen.class.getDeclaredField("zoom");
+				zoom.setAccessible(true);
+				zoom.setDouble(mc.gui.screen(), 4);
+			} catch (ReflectiveOperationException e) {
+				throw new AssertionError("MapScreen has no field zoom", e);
+			}
+		});
+		// The ground opens over a third of a second.
+		context.waitTicks(40);
+		BufferedImage shot;
+		try {
+			shot = ImageIO.read(context.takeScreenshot(name).toFile());
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+		int[] at = context.computeOnClient(mc -> {
+			double scale = mc.getWindow().getGuiScale();
+			return new int[] {(int) ((mc.getWindow().getGuiScaledWidth() / 2.0 - 14) * scale), (int) ((mc.getWindow().getGuiScaledHeight() / 2.0 - 10) * scale)};
+		});
+		int y = context.computeOnClient(mc -> {
+			try {
+				java.lang.reflect.Method pick = MapScreen.class.getDeclaredMethod("spotAtMap", double.class, double.class, boolean.class);
+				pick.setAccessible(true);
+				double u = Projection.u(mc.player.getX(), mc.player.getZ()) - 3.5;
+				double v = Projection.v(mc.player.getX(), mc.player.getY(), mc.player.getZ()) - 2.5;
+				MapLevel.Spot spot = ((java.util.concurrent.CompletableFuture<MapLevel.Spot>) pick.invoke(mc.gui.screen(), u, v, false)).getNow(null);
+				return spot == null || spot.pos() == null ? Integer.MIN_VALUE : spot.pos().getY();
+			} catch (ReflectiveOperationException e) {
+				throw new AssertionError("MapScreen has no method spotAtMap", e);
+			}
+		});
+		context.setScreen(() -> null);
+		context.waitTicks(5);
+		return new int[] {shot.getRGB(at[0], at[1]) & 0xFFFFFF, y};
 	}
 
 	/** The y of the lowest block of the floating land drawn over the player, as the minimap asks. */

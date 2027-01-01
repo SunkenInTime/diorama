@@ -516,7 +516,13 @@ public final class MapViewport {
 				float sy = view.screenY((double) tv * units);
 				boolean all = picture.lowest() >= this.openFromY;
 				if (everywhere && all) {
-					drawPart(canvas, picture.tile(), sampling, circle, sx, sy, size, 0, 0, 1, 1, tint, night);
+					// As far as the opening reaches and no further, so what's picked there is what's drawn.
+					float left = (float) Math.max(0, u0 - (double) tu * units);
+					float top = (float) Math.max(0, v0 - (double) tv * units);
+					float right = (float) Math.min(units, u1 - (double) tu * units);
+					float bottom = (float) Math.min(units, v1 - (double) tv * units);
+					drawRect(canvas, picture.tile(), sampling, circle, sx + left * zoom, sy + top * zoom, sx + right * zoom, sy + bottom * zoom,
+						left / units, top / units, right / units, bottom / units, tint, night);
 					continue;
 				}
 				int row0 = Math.max(0, (int) Math.floor(v0 - (double) tv * units));
